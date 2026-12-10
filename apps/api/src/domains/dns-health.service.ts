@@ -2,7 +2,7 @@ import { isIP } from 'node:net';
 import { Inject, Injectable } from '@nestjs/common';
 import { type AppConfig, CONFIG } from '../config/config';
 import { dkimRecordValue } from './dkim.service';
-import { DnsLookupError, DnsResolver } from './dns-resolver';
+import { DnsLookupError, DnsResolver, reverseName } from './dns-resolver';
 
 export type DnsStatus = 'ok' | 'missing' | 'mismatch';
 
@@ -42,19 +42,8 @@ export function parseTags(record: string): Map<string, string> {
   return tags;
 }
 
-export function reverseName(ip: string): string {
-  if (isIP(ip) === 4) return `${ip.split('.').reverse().join('.')}.in-addr.arpa`;
-  // Expand the IPv6 address to 32 nibbles, then reverse them.
-  const [head = '', tail = ''] = ip.split('::');
-  const headParts = head ? head.split(':') : [];
-  const tailParts = tail ? tail.split(':') : [];
-  const missing = Math.max(0, 8 - headParts.length - tailParts.length);
-  const groups = ip.includes('::')
-    ? [...headParts, ...Array<string>(missing).fill('0'), ...tailParts]
-    : ip.split(':');
-  const nibbles = groups.map((g) => g.padStart(4, '0')).join('');
-  return `${nibbles.split('').reverse().join('.')}.ip6.arpa`;
-}
+// Defined next to the resolver, which needs it; re-exported for existing callers.
+export { reverseName };
 
 /** True when an SPF record authorises this server by MX, hostname or address. */
 export function spfAuthorises(record: string, hostname: string, ips: string[]): boolean {

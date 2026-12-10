@@ -1,4 +1,5 @@
 import { Resolver } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { Inject, Injectable } from '@nestjs/common';
 import { type AppConfig, CONFIG } from '../config/config';
 
@@ -19,6 +20,21 @@ const EMPTY_CODES = new Set(['ENODATA', 'ENOTFOUND', 'ENONAME', 'NXDOMAIN']);
 export interface MxAnswer {
   exchange: string;
   priority: number;
+}
+
+/** The in-addr.arpa or ip6.arpa name that holds an address's reverse DNS. */
+export function reverseName(ip: string): string {
+  if (isIP(ip) === 4) return `${ip.split('.').reverse().join('.')}.in-addr.arpa`;
+  // Expand the IPv6 address to 32 nibbles, then reverse them.
+  const [head = '', tail = ''] = ip.split('::');
+  const headParts = head ? head.split(':') : [];
+  const tailParts = tail ? tail.split(':') : [];
+  const missing = Math.max(0, 8 - headParts.length - tailParts.length);
+  const groups = ip.includes('::')
+    ? [...headParts, ...Array<string>(missing).fill('0'), ...tailParts]
+    : ip.split(':');
+  const nibbles = groups.map((g) => g.padStart(4, '0')).join('');
+  return `${nibbles.split('').reverse().join('.')}.ip6.arpa`;
 }
 
 /**
@@ -84,7 +100,11 @@ export class DnsResolver {
   }
 
   async ptr(ip: string): Promise<string[]> {
-    const rows = await this.ask(ip, (r) => r.reverse(ip));
+    // resolvePtr rather than reverse(): reverse() reports every failure,
+    // including a server failure, as "not found", which would show a broken
+    // lookup as a missing record.
+    const name = reverseName(ip);
+    const rows = await this.ask(name, (r) => r.resolvePtr(name));
     return rows.map((host) => host.toLowerCase().replace(/\.$/, ''));
   }
 }
