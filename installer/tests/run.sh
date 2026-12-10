@@ -114,7 +114,10 @@ case "$url" in
     [ -n "${STUB_TARBALL:-}" ] || exit 22
     cp "$STUB_TARBALL" "$out"; exit 0 ;;
   *icanhazip*|*ipify*|*ifconfig*)
-    [ "$six" = 1 ] && exit 7
+    if [ "$six" = 1 ]; then
+      [ -n "${STUB_PUBLIC_IPV6:-}" ] || exit 7
+      echo "$STUB_PUBLIC_IPV6"; exit 0
+    fi
     echo "${STUB_PUBLIC_IP:-203.0.113.25}" ;;
   *) [ "${STUB_OFFLINE:-0}" = 1 ] && exit 6; exit 0 ;;
 esac
@@ -124,6 +127,7 @@ stub "$STUBS" dig <<'EOF'
 type=""; for a in "$@"; do case "$a" in A|AAAA|PTR) type="$a" ;; esac; done
 case "$type" in
   A) [ -n "${STUB_A-203.0.113.25}" ] && echo "${STUB_A-203.0.113.25}" ;;
+  AAAA) [ -n "${STUB_AAAA:-}" ] && echo "$STUB_AAAA" ;;
   PTR) [ -n "${STUB_PTR-mail.example.org.}" ] && echo "${STUB_PTR-mail.example.org.}" ;;
 esac
 exit 0
@@ -198,6 +202,9 @@ case "$all" in
   *"ps -aq postgres"*) echo abc123; exit 0 ;;
   "inspect --format {{.Image}} abc123") echo sha256:helperimage; exit 0 ;;
   "volume inspect"*) exit 0 ;;
+  run*"rexo_postfix_spool:/data:ro"*)
+    [ -d "${STUB_SPOOL_DIR:-}" ] && tar -C "$STUB_SPOOL_DIR" -cf - deferred; exit 0 ;;
+  run*"rexo_postfix_spool:/data "*) cat >"$STUB_LOG.queue-restore"; exit 0 ;;
   run*"--entrypoint tar"*) tar -C "$STUB_VOLUME_DIR" -cf - . ; exit 0 ;;
   run*"--entrypoint sh"*) cat >/dev/null; exit 0 ;;
   "ps -aq --filter"*) echo c1; exit 0 ;;
@@ -233,6 +240,9 @@ run_installer() {
     REXO_BIN_PATH="$WORK/bin/rexo" \
     REXO_MEMINFO="${TEST_MEMINFO:-$MEMINFO_4G}" \
     REXO_SYSTEMD_DIR="${TEST_SYSTEMD_DIR:-$WORK/systemd}" \
+    REXO_SYSTEMD_UNIT_DIR="$WORK/units" \
+    REXO_PERIODIC_DIR="${TEST_PERIODIC_DIR:-$WORK/periodic/daily}" \
+    REXO_BACKUP_LOG="$WORK/backup.log" \
     REXO_TTY="${TEST_TTY:-$WORK/no-tty}" \
     NO_COLOR=1 \
     bash "$INSTALLER_DIR/install.sh" "$@" 2>&1 | tee -a "$TRANSCRIPT"
@@ -249,12 +259,20 @@ run_cli() {
     REXO_LOG_FILE="$WORK/cli.log" \
     REXO_LOCK_DIR="$WORK/cli-lock" \
     REXO_BIN_PATH="$WORK/bin/rexo" \
+    REXO_SYSTEMD_DIR="${TEST_SYSTEMD_DIR:-$WORK/systemd}" \
+    REXO_SYSTEMD_UNIT_DIR="$WORK/units" \
+    REXO_PERIODIC_DIR="${TEST_PERIODIC_DIR:-$WORK/periodic/daily}" \
+    REXO_BACKUP_LOG="$WORK/backup.log" \
     REXO_TTY="${TEST_TTY:-$WORK/no-tty}" \
     NO_COLOR=1 \
     bash "$INSTALLER_DIR/rexo" "$@" 2>&1 | tee -a "$TRANSCRIPT"
 }
 
-# Load the installer as a library for the unit tests.
+# Load the installer as a library for the unit tests, pointed away from the
+# real system folders.
+REXO_SYSTEMD_UNIT_DIR="$WORK/lib-units"
+REXO_PERIODIC_DIR="$WORK/lib-periodic/daily"
+REXO_BACKUP_LOG="$WORK/lib-backup.log"
 REXO_INSTALL_SOURCED=1
 # shellcheck source=../install.sh
 . "$INSTALLER_DIR/install.sh"
@@ -1237,6 +1255,314 @@ test_cli_uninstall_keeps_data() {
   out="$(TEST_TTY="$tty" run_cli uninstall --purge-data)" && fail "purge went ahead without its own confirmation"
   assert_contains "$out" "Nothing was removed"
   [[ -f "$CLI_HOME/.env" ]] || fail "purge removed files without its second confirmation"
+}
+
+# ---------------------------------------------------------------------------
+# Scheduled backups and retention
+# ---------------------------------------------------------------------------
+
+test_valid_keep() {
+  local n
+  for n in 1 7 30 1000; do valid_keep "$n" || fail "$n should be accepted"; done
+  for n in "" 0 007 -1 1001 abc 3x " 7"; do
+    if valid_keep "$n"; then fail "[$n] should be refused"; fi
+  done
+}
+
+test_backup_schedule_systemd() {
+  local unit="$REXO_SYSTEMD_UNIT_DIR" first
+  rm -rf "$unit"
+  STUB_LOG="$WORK/sched-systemd.log"
+  : >"$STUB_LOG"
+  systemctl() { echo "systemctl $*" >>"$STUB_LOG"; }
+  LOG_ENABLED=0 OPT_DRY_RUN=0 SERVICE_MGR=systemd REXO_TOOLS_DIR=/opt/rexo/installer
+  install_backup_schedule 7 || fail "installing the timer failed"
+  [[ -f "$unit/rexo-backup.service" && -f "$unit/rexo-backup.timer" ]] || fail "unit files were not written"
+  assert_contains "$(cat "$unit/rexo-backup.service")" "ExecStart=/opt/rexo/installer/rexo backup --keep 7"
+  assert_contains "$(cat "$unit/rexo-backup.service")" "Type=oneshot"
+  assert_contains "$(cat "$unit/rexo-backup.timer")" "OnCalendar=*-*-* 03:30:00"
+  assert_contains "$(cat "$unit/rexo-backup.timer")" "Persistent=true"
+  assert_contains "$(cat "$unit/rexo-backup.timer")" "WantedBy=timers.target"
+  assert_contains "$(cat "$STUB_LOG")" "systemctl daemon-reload"
+  assert_contains "$(cat "$STUB_LOG")" "systemctl enable --now rexo-backup.timer"
+  assert_contains "$BACKUP_SCHEDULE_WHERE" "journalctl -u rexo-backup.service"
+  # Running it again changes nothing and leaves no temporary files.
+  first="$(cat "$unit"/rexo-backup.*)"
+  install_backup_schedule 7 || fail "second run failed"
+  assert_eq "$(cat "$unit"/rexo-backup.*)" "$first" "a second run writes the same files"
+  assert_eq "$(ls -A "$unit" | tr '\n' ' ')" "rexo-backup.service rexo-backup.timer " "only the two unit files"
+
+  : >"$STUB_LOG"
+  remove_backup_schedule
+  [[ ! -e "$unit/rexo-backup.timer" && ! -e "$unit/rexo-backup.service" ]] || fail "unit files were not removed"
+  assert_contains "$(cat "$STUB_LOG")" "systemctl disable --now rexo-backup.timer"
+  # A file of the same name that somebody else wrote is left alone.
+  printf '[Timer]\nOnCalendar=daily\n' >"$unit/rexo-backup.timer"
+  : >"$STUB_LOG"
+  remove_backup_schedule
+  [[ -f "$unit/rexo-backup.timer" ]] || fail "a timer Rexo did not write was removed"
+  assert_not_contains "$(cat "$STUB_LOG")" "disable"
+}
+
+test_backup_schedule_alpine_periodic() {
+  local dir="$REXO_PERIODIC_DIR" tools="$WORK/sched-tools"
+  rm -rf "$(dirname "$dir")" "$tools" "$REXO_BACKUP_LOG"
+  mkdir -p "$(dirname "$dir")" "$tools"
+  STUB_LOG="$WORK/sched-openrc.log"
+  : >"$STUB_LOG"
+  rc-update() { echo "rc-update $*" >>"$STUB_LOG"; }
+  rc-service() { echo "rc-service $*" >>"$STUB_LOG"; [[ "$2" != status ]]; }
+  # A stand-in for the installed CLI that only records how it was called.
+  printf '#!/bin/sh\necho "fake rexo $*"\n' >"$tools/rexo"
+  chmod +x "$tools/rexo"
+  LOG_ENABLED=0 OPT_DRY_RUN=0 SERVICE_MGR=openrc REXO_TOOLS_DIR="$tools"
+  assert_eq "$(backup_schedule_kind)" periodic
+  install_backup_schedule 3 || fail "installing the daily script failed"
+  [[ -x "$dir/rexo-backup" ]] || fail "the daily script is missing or not executable"
+  assert_contains "$(cat "$dir/rexo-backup")" "$tools/rexo backup --keep 3"
+  assert_contains "$(cat "$STUB_LOG")" "rc-update add crond default"
+  assert_contains "$(cat "$STUB_LOG")" "rc-service crond start"
+  assert_contains "$BACKUP_SCHEDULE_WHERE" "$REXO_BACKUP_LOG"
+  # What crond would run: output goes to the backup log.
+  sh "$dir/rexo-backup" || fail "the daily script failed"
+  assert_contains "$(cat "$REXO_BACKUP_LOG")" "fake rexo backup --keep 3"
+  assert_contains "$(cat "$REXO_BACKUP_LOG")" "finished with status 0"
+  remove_backup_schedule
+  [[ ! -e "$dir/rexo-backup" ]] || fail "the daily script was not removed"
+}
+
+test_backup_schedule_unavailable() {
+  local out
+  LOG_ENABLED=0 OPT_DRY_RUN=0 SERVICE_MGR=sysv SCHEDULED_BACKUPS_VALUE=1 BACKUP_KEEP_VALUE=7
+  assert_eq "$(backup_schedule_kind)" none
+  out="$(apply_backup_schedule 2>&1)"
+  assert_contains "$out" "neither systemd nor Alpine's daily job folder, so no daily backup was scheduled"
+  assert_contains "$out" "crontab -e"
+  assert_contains "$out" "backup --keep 7"
+  # OpenRC without Alpine's /etc/periodic folders cannot run it either.
+  rm -rf "$(dirname "$REXO_PERIODIC_DIR")"
+  SERVICE_MGR=openrc
+  assert_eq "$(backup_schedule_kind)" none
+}
+
+test_install_schedules_backups() {
+  local out home="$WORK/h-sched" units="$WORK/units" first
+  rm -rf "$home" "$units" "${WORK:?}/bin"
+  make_source_tarball "$WORK/sched.tar.gz" sched
+  out="$(EXTRA_STUBS="$DOCKER_STUBS" STUB_TARBALL="$WORK/sched.tar.gz" STUB_PUBLIC_IPV6=2001:db8::25 \
+    run_installer debian-12 "$home" --yes --hostname mail.example.org --ref main)" || fail "install failed: $out"
+  assert_contains "$out" "A daily backup around 03:30 (systemd timer), keeping the newest 7"
+  assert_contains "$out" "Daily backup scheduled, keeping the newest 7"
+  assert_contains "$(cat "$units/rexo-backup.service")" "ExecStart=$home/installer/rexo backup --keep 7"
+  [[ -f "$units/rexo-backup.timer" ]] || fail "no timer was written"
+  assert_contains "$(cat "$STUB_LOG")" "systemctl enable --now rexo-backup.timer"
+  assert_eq "$(env_get "$home/.install-state" scheduled_backups)" 1
+  assert_eq "$(env_get "$home/.install-state" backup_keep)" 7
+  # The IPv6 address is not offered as a mail record.
+  assert_not_contains "$out" "mail over IPv6"
+  assert_not_contains "$out" "AAAA  mail.example.org"
+  assert_contains "$out" "this release"
+  assert_contains "$out" "uses IPv4 for mail. Do not add an AAAA record for mail.example.org yet."
+
+  # A re-run writes the same files again.
+  first="$(cat "$units"/rexo-backup.*)"
+  out="$(EXTRA_STUBS="$DOCKER_STUBS" STUB_TARBALL="$WORK/sched.tar.gz" \
+    run_installer debian-12 "$home" --yes --ref main)" || fail "re-run failed: $out"
+  assert_eq "$(cat "$units"/rexo-backup.*)" "$first" "re-run keeps the same schedule"
+  assert_eq "$(ls -A "$units" | tr '\n' ' ')" "rexo-backup.service rexo-backup.timer "
+  assert_not_contains "$out" "uses IPv4 for mail" "no IPv6 note without public IPv6"
+
+  # Turned off by the flag, and it stays off on the next plain re-run.
+  out="$(EXTRA_STUBS="$DOCKER_STUBS" STUB_TARBALL="$WORK/sched.tar.gz" \
+    run_installer debian-12 "$home" --yes --ref main --no-scheduled-backups)" || fail "re-run with --no-scheduled-backups failed: $out"
+  assert_contains "$out" "Daily backups are off"
+  [[ ! -e "$units/rexo-backup.timer" && ! -e "$units/rexo-backup.service" ]] || fail "the timer was not removed"
+  assert_contains "$(cat "$STUB_LOG")" "systemctl disable --now rexo-backup.timer"
+  assert_eq "$(env_get "$home/.install-state" scheduled_backups)" 0
+  out="$(EXTRA_STUBS="$DOCKER_STUBS" STUB_TARBALL="$WORK/sched.tar.gz" \
+    run_installer debian-12 "$home" --yes --ref main)" || fail "plain re-run failed: $out"
+  assert_contains "$out" "No daily backup (turned off"
+  [[ ! -e "$units/rexo-backup.timer" ]] || fail "a plain re-run turned the daily backup back on"
+
+  out="$(EXTRA_STUBS="$DOCKER_STUBS" STUB_TARBALL="$WORK/sched.tar.gz" \
+    run_installer debian-12 "$home" --yes --ref main --scheduled-backups)" || fail "re-run with --scheduled-backups failed: $out"
+  [[ -f "$units/rexo-backup.timer" ]] || fail "--scheduled-backups did not turn it back on"
+}
+
+test_dry_run_schedule() {
+  local out
+  rm -rf "$WORK/units" "$WORK/periodic"
+  out="$(run_installer debian-12 "$WORK/h-dry-sched" --dry-run --yes --hostname mail.example.org --ref main)" || fail "dry run failed: $out"
+  assert_contains "$out" "would write: $WORK/units/rexo-backup.timer"
+  assert_contains "$out" "would run: systemctl enable --now rexo-backup.timer"
+  [[ ! -e "$WORK/units" ]] || fail "a dry run wrote the timer"
+
+  mkdir -p "$WORK/periodic"
+  out="$(TEST_SYSTEMD_DIR="$WORK/no-systemd" run_installer alpine-3.20 "$WORK/h-dry-alpine" --dry-run --yes --hostname mail.example.org --ref main)" || fail "alpine dry run failed: $out"
+  assert_contains "$out" "would write: $WORK/periodic/daily/rexo-backup"
+  assert_contains "$out" "would run: rc-update add crond default"
+  [[ ! -e "$WORK/periodic/daily/rexo-backup" ]] || fail "a dry run wrote the daily script"
+  rm -rf "$WORK/periodic"
+
+  out="$(run_installer debian-12 "$WORK/h-dry-sched" --dry-run --yes --hostname mail.example.org --ref main --no-scheduled-backups)" || fail "dry run failed: $out"
+  assert_contains "$out" "No daily backup (turned off"
+  assert_not_contains "$out" "rexo-backup.timer"
+}
+
+test_aaaa_record_is_flagged() {
+  local out
+  out="$(STUB_AAAA=2001:db8::25 STUB_PUBLIC_IPV6=2001:db8::25 \
+    run_installer debian-12 "$WORK/h-aaaa" --dry-run --yes --hostname mail.example.org --ref main)" || fail "dry run failed: $out"
+  assert_contains "$out" "mail.example.org has an AAAA (IPv6) record: 2001:db8::25"
+  assert_contains "$out" "This release uses IPv4 for mail"
+  assert_contains "$out" "Remove the AAAA record for mail.example.org"
+}
+
+test_cli_backup_keep() {
+  local out rc=0 d="$CLI_HOME/backups" name
+  setup_cli_home
+  mkdir -p "$d"
+  for name in rexo-backup-20250101-020000 rexo-backup-20250102-020000 rexo-backup-20250103-020000 rexo-db-20250101-020000; do
+    printf 'old' >"$d/$name.tar"
+    printf 'sum  %s.tar\n' "$name" >"$d/$name.tar.sha256"
+  done
+  # Files that only look like backups, or are not backups at all.
+  printf 'x' >"$d/notes.txt"
+  printf 'x' >"$d/rexo-backup-latest.tar"
+  printf 'x' >"$d/rexo-backup-20240101-020000.tar.sha256"
+  printf 'x' >"$d/my-rexo-backup-20240101-020000.tar"
+  out="$(run_cli backup --keep 2)" || fail "backup --keep failed: $out"
+  assert_contains "$out" "Deleted 2 older backup(s), keeping the newest 2"
+  assert_eq "$(ls "$d"/rexo-backup-2*.tar | wc -l | tr -d ' ')" 2 "two full backups left"
+  [[ -f "$d/rexo-backup-20250103-020000.tar" && -f "$d/rexo-backup-20250103-020000.tar.sha256" ]] || fail "the newest old backup was deleted"
+  [[ ! -e "$d/rexo-backup-20250101-020000.tar" && ! -e "$d/rexo-backup-20250101-020000.tar.sha256" ]] || fail "the oldest backup was kept"
+  [[ ! -e "$d/rexo-backup-20250102-020000.tar" && ! -e "$d/rexo-backup-20250102-020000.tar.sha256" ]] || fail "the second oldest backup was kept"
+  for name in notes.txt rexo-backup-latest.tar rexo-backup-20240101-020000.tar.sha256 my-rexo-backup-20240101-020000.tar rexo-db-20250101-020000.tar rexo-db-20250101-020000.tar.sha256; do
+    [[ -f "$d/$name" ]] || fail "$name is not a full backup and must not be deleted"
+  done
+  assert_contains "$(cat "$WORK/cli.log")" "old backup deleted: rexo-backup-20250101-020000.tar"
+
+  # Database-only backups are counted on their own.
+  out="$(run_cli backup --db-only --keep 1)" || fail "db-only --keep failed: $out"
+  [[ ! -e "$d/rexo-db-20250101-020000.tar" ]] || fail "the old database backup was kept"
+  assert_eq "$(ls "$d"/rexo-backup-2*.tar | wc -l | tr -d ' ')" 2 "full backups untouched by a database-only run"
+
+  out="$(run_cli backup --keep 0)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "whole number from 1 to 1000"
+  rc=0
+  out="$(run_cli backup --keep)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "--keep needs a number"
+}
+
+test_cli_backup_queue() {
+  local out archive spool="$WORK/spool"
+  setup_cli_home
+  rm -rf "$spool"
+  mkdir -p "$spool/deferred/A"
+  printf 'queued message\n' >"$spool/deferred/A/ABC123"
+
+  out="$(STUB_SPOOL_DIR="$spool" run_cli backup)" || fail "backup failed: $out"
+  assert_contains "$out" "Outgoing mail still waiting in the queue is not included"
+  assert_contains "$out" "rexo backup --offline"
+  if grep -q rexo_postfix_spool "$STUB_LOG"; then fail "the queue was read while Postfix was running"; fi
+
+  rm -f "$CLI_HOME"/backups/rexo-backup-*
+  out="$(STUB_SPOOL_DIR="$spool" run_cli backup --offline)" || fail "offline backup failed: $out"
+  assert_contains "$out" "It also holds the queue of outgoing mail"
+  archive="$(ls "$CLI_HOME"/backups/rexo-backup-*.tar | head -n 1)"
+  assert_eq "$(tar -tf "$archive" | sort | tr '\n' ' ')" "db.dump dkim.tar.gz env maildata.tar.gz manifest.txt postfix-queue.tar.gz "
+  assert_contains "$(tar -xOf "$archive" manifest.txt)" "contents=db maildata queue dkim env"
+  assert_contains "$(tar -xOf "$archive" postfix-queue.tar.gz | gzip -dc | tar -tf -)" "deferred/A/ABC123"
+  # The queue is copied only between stopping and starting Postfix.
+  local stop_at copy_at start_at
+  stop_at="$(grep -n 'stop postfix dovecot' "$STUB_LOG" | head -n 1 | cut -d: -f1)"
+  copy_at="$(grep -n 'rexo_postfix_spool:/data:ro' "$STUB_LOG" | head -n 1 | cut -d: -f1)"
+  start_at="$(grep -n 'start postfix dovecot' "$STUB_LOG" | head -n 1 | cut -d: -f1)"
+  [[ -n "$stop_at" && -n "$copy_at" && -n "$start_at" ]] || fail "stop, copy and start were not all logged: $(cat "$STUB_LOG")"
+  [[ "$stop_at" -lt "$copy_at" && "$copy_at" -lt "$start_at" ]] || fail "the queue was not copied while Postfix was stopped"
+
+  # An empty queue is not added.
+  rm -rf "$spool"
+  rm -f "$CLI_HOME"/backups/rexo-backup-*
+  out="$(run_cli backup --offline)" || fail "offline backup with an empty queue failed: $out"
+  assert_contains "$out" "No outgoing mail was waiting in the queue"
+  archive="$(ls "$CLI_HOME"/backups/rexo-backup-*.tar | head -n 1)"
+  assert_not_contains "$(tar -tf "$archive")" "postfix-queue"
+}
+
+test_cli_restore_queue() {
+  local out archive spool="$WORK/spool" tty="$WORK/restore-tty3" bad="$WORK/bad-queue"
+  setup_cli_home
+  rm -rf "$spool" "$bad"
+  mkdir -p "$spool/deferred/A"
+  printf 'queued message\n' >"$spool/deferred/A/ABC123"
+  STUB_SPOOL_DIR="$spool" run_cli backup --offline >/dev/null || fail "offline backup failed"
+  archive="$(ls "$CLI_HOME"/backups/rexo-backup-*.tar | head -n 1)"
+  printf 'restore\n' >"$tty"
+  out="$(TEST_TTY="$tty" run_cli restore "$archive")" || fail "restore failed: $out"
+  assert_contains "$out" "the queue of outgoing mail that was waiting to be delivered"
+  assert_contains "$out" "Mail queue restored"
+  assert_contains "$(tar -tf "$STUB_LOG.queue-restore")" "deferred/A/ABC123"
+  assert_contains "$(cat "$STUB_LOG")" "run --rm --no-deps -T --entrypoint postsuper postfix -s"
+
+  # A queue archive with anything outside the queue folders is not restored.
+  mkdir -p "$bad/stage" "$bad/q/private"
+  printf 'x' >"$bad/q/private/evil"
+  tar -C "$bad/q" -cf - private | gzip >"$bad/stage/postfix-queue.tar.gz"
+  tar -xf "$archive" -C "$bad/stage" manifest.txt db.dump
+  tar -C "$bad/stage" -cf "$bad/backup.tar" manifest.txt db.dump postfix-queue.tar.gz
+  printf '%s  backup.tar\n' "$(sha256_of "$bad/backup.tar")" >"$bad/backup.tar.sha256"
+  rm -f "$STUB_LOG.queue-restore"
+  out="$(TEST_TTY="$tty" run_cli restore "$bad/backup.tar")" || fail "restore failed: $out"
+  assert_contains "$out" "holds files outside Postfix's queue folders, so it was not restored"
+  [[ ! -e "$STUB_LOG.queue-restore" ]] || fail "the unsafe queue was written to the volume"
+}
+
+test_cli_backup_schedule_on_off() {
+  local out rc=0 units="$WORK/units"
+  setup_cli_home
+  rm -rf "$units"
+  out="$(run_cli backup --schedule on)" || fail "--schedule on failed: $out"
+  assert_contains "$out" "Daily backup scheduled, keeping the newest 7"
+  assert_contains "$(cat "$units/rexo-backup.service")" "ExecStart=$CLI_HOME/installer/rexo backup --keep 7"
+  assert_eq "$(env_get "$CLI_HOME/.install-state" scheduled_backups)" 1
+  [[ -z "$(ls "$CLI_HOME"/backups/rexo-backup-*.tar 2>/dev/null || true)" ]] || fail "--schedule made a backup"
+
+  out="$(run_cli backup --schedule on --keep 14)" || fail "--schedule on --keep 14 failed: $out"
+  assert_contains "$(cat "$units/rexo-backup.service")" "backup --keep 14"
+  assert_eq "$(env_get "$CLI_HOME/.install-state" backup_keep)" 14
+  assert_contains "$(run_cli status)" "Daily backup: on, keeping the newest 14"
+
+  out="$(run_cli backup --schedule off)" || fail "--schedule off failed: $out"
+  assert_contains "$out" "Daily backups are off"
+  [[ ! -e "$units/rexo-backup.timer" ]] || fail "the timer was not removed"
+  assert_eq "$(env_get "$CLI_HOME/.install-state" scheduled_backups)" 0
+  assert_eq "$(env_get "$CLI_HOME/.install-state" backup_keep)" 14 "the count is remembered for next time"
+  assert_contains "$(run_cli status)" "Daily backup: off"
+
+  out="$(run_cli backup --schedule maybe)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "takes on or off"
+  rc=0
+  out="$(run_cli backup --schedule on --db-only)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "cannot be combined"
+}
+
+test_cli_uninstall_removes_schedule() {
+  local out tty="$WORK/uninstall-tty3" units="$WORK/units"
+  setup_cli_home
+  rm -rf "$units"
+  run_cli backup --schedule on >/dev/null || fail "--schedule on failed"
+  [[ -f "$units/rexo-backup.timer" ]] || fail "no timer to remove"
+  printf 'uninstall\n' >"$tty"
+  out="$(TEST_TTY="$tty" run_cli uninstall)" || fail "uninstall failed: $out"
+  assert_contains "$out" "the daily backup job"
+  assert_contains "$out" "Daily backup job removed"
+  [[ ! -e "$units/rexo-backup.timer" && ! -e "$units/rexo-backup.service" ]] || fail "uninstall left the daily backup behind"
+  assert_contains "$(cat "$STUB_LOG")" "systemctl disable --now rexo-backup.timer"
 }
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,5 @@
 import { ImapFlow } from "imapflow";
-import type { FetchMessageObject, FetchQueryObject, ListResponse, MessageAddressObject, SearchObject } from "imapflow";
+import type { FetchMessageObject, FetchQueryObject, ListResponse, MessageAddressObject, QuotaResponse, SearchObject } from "imapflow";
 import type {
   Address,
   AttachmentInfo,
@@ -10,6 +10,7 @@ import type {
   MessageList,
   MessageSummary,
   SearchQuery,
+  StorageQuota,
 } from "@/lib/shared/types";
 import { imapEndpoint, imapIdleMs, imapPoolSize } from "./env";
 import { HttpError } from "./errors";
@@ -244,6 +245,29 @@ export async function emptyFolder(client: ImapFlow, path: string): Promise<numbe
     if (count > 0) await client.messageDelete("1:*");
     return count;
   });
+}
+
+/* --------------------------------- Quota --------------------------------- */
+
+/**
+ * The storage figures worth showing, or null when there are none: the server
+ * has no QUOTA extension, reports no STORAGE resource, or sets no limit
+ * (Dovecot leaves the limit out, or sends 0, for an unlimited mailbox).
+ */
+export function storageFromQuota(quota: QuotaResponse | false | null | undefined): StorageQuota | null {
+  const storage = quota ? quota.storage : undefined;
+  if (!storage || typeof storage.limit !== "number" || typeof storage.usage !== "number") return null;
+  if (!Number.isFinite(storage.limit) || storage.limit <= 0 || !Number.isFinite(storage.usage) || storage.usage < 0) return null;
+  return { usedBytes: storage.usage, limitBytes: storage.limit };
+}
+
+/** GETQUOTAROOT INBOX (and GETQUOTA if needed). A failure means "nothing to show", never an error page. */
+export async function storageQuota(client: ImapFlow): Promise<StorageQuota | null> {
+  try {
+    return storageFromQuota(await client.getQuota("INBOX"));
+  } catch {
+    return null;
+  }
 }
 
 /* -------------------------------- Messages ------------------------------- */

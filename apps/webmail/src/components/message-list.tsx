@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { api, messageOf } from "@/lib/client/api";
-import { displayName, shortDate, type ThreadRow } from "@/lib/client/format";
+import { displayName, messageCount, shortDate, type ThreadRow } from "@/lib/client/format";
 import type { Folder, MessageAction, MessageSummary, SearchQuery } from "@/lib/shared/types";
 import { folderIcon } from "./folder-rail";
 import { Avatar, Button, ConfirmDialog, cx, EmptyState, ErrorState, IconButton, InlineError, inputClass, Menu, useToast } from "./ui";
@@ -399,11 +399,14 @@ export function MessageList({ searchInput, ...props }: Props) {
         danger
         busy={emptying}
         title={`Empty ${folderName}?`}
-        confirmLabel={`Delete ${props.total === 1 ? "1 message" : `${props.total} messages`}`}
+        confirmLabel={`Delete ${messageCount(props.total)}`}
         onClose={() => setConfirmEmpty(false)}
         onConfirm={() => void emptyFolder()}
       >
-        <p>Everything in {folderName} will be deleted for good. This cannot be undone.</p>
+        <p>
+          {props.total === 1 ? `The 1 message in ${folderName}` : `All ${messageCount(props.total)} in ${folderName}`} will be deleted for good. This cannot be
+          undone.
+        </p>
         <div className="mt-3">
           <InlineError>{emptyError}</InlineError>
         </div>

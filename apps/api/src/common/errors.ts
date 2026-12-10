@@ -47,7 +47,11 @@ export const notFound = (what: string): ApiError =>
 export const conflict = (code: string, message: string, fields?: FieldErrors): ApiError =>
   new ApiError(409, code, message, fields);
 
-export const tooManyRequests = (message: string, retryAfterSeconds: number, code = 'rate_limited'): ApiError =>
+/** The request is well formed but asks for something this server will not do (yet). */
+export const unprocessable = (code: string, message: string, fields?: FieldErrors): ApiError =>
+  new ApiError(422, code, message, fields);
+
+export const tooManyRequests =(message: string, retryAfterSeconds: number, code = 'rate_limited'): ApiError =>
   new ApiError(429, code, message, undefined, undefined, {
     'Retry-After': String(Math.max(1, Math.ceil(retryAfterSeconds))),
   });

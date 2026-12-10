@@ -18,7 +18,17 @@ export class AliasesController {
     return this.aliases.list(actor, query);
   }
 
-  /** Create an alias. Loops are refused, and so is a catch-all unless the domain allows it. */
+  /**
+   * Create an alias. Every destination must be an existing mailbox or alias in
+   * the same organisation as the alias, and a catch-all may only deliver to a
+   * mailbox there. Forwarding to addresses on other servers arrives in a later
+   * release (it needs sender rewriting so forwarded mail passes SPF); until
+   * then such destinations are refused with 422 `destination_not_local`. An
+   * address in this organisation that does not exist yet gets 422
+   * `destination_not_found`, and a catch-all pointed at an alias gets 422
+   * `catch_all_needs_mailbox`. Loops are refused with 400 `alias_loop`, and a
+   * catch-all with 400 `catch_all_disabled` unless the domain allows it.
+   */
   @Post()
   create(@CurrentActor() actor: Actor, @Body() dto: CreateAliasDto, @ReqCtx() ctx: RequestContext): Promise<AliasDto> {
     return this.aliases.create(actor, dto, ctx);

@@ -111,6 +111,12 @@ export interface SessionInfo {
   maxAttachmentBytes: number;
 }
 
+/** The signed-in mailbox's storage use, from IMAP QUOTA. Absent when the server sets no limit. */
+export interface StorageQuota {
+  usedBytes: number;
+  limitBytes: number;
+}
+
 export interface UploadInfo {
   id: string;
   filename: string;

@@ -37,7 +37,11 @@ REXO_INSTALL_SOURCED=1
 
 VOL_MAIL="${REXO_PROJECT}_maildata"
 VOL_DKIM="${REXO_PROJECT}_dkim"
-BACKUP_MEMBERS="manifest.txt db.dump maildata.tar.gz dkim.tar.gz env"
+VOL_SPOOL="${REXO_PROJECT}_postfix_spool"
+# Postfix's queue folders inside its spool volume. The rest (pid, sockets,
+# private, public) is recreated by Postfix and must not be copied.
+POSTFIX_QUEUE_DIRS="active bounce corrupt defer deferred flush hold incoming maildrop saved trace"
+BACKUP_MEMBERS="manifest.txt db.dump maildata.tar.gz dkim.tar.gz postfix-queue.tar.gz env"
 BACKUP_FILE=""
 MAIL_PAUSED=0
 
@@ -59,7 +63,11 @@ Usage: rexo <command> [options]
   update [--ref <ref>]   Back up the database, fetch a newer version, rebuild, check health
   backup                 Save the database, all mail and the DKIM keys to one archive
                          (--db-only for just the database, --offline to pause mail
-                         services while mail is copied)
+                         services while mail is copied, which also saves the queue
+                         of outgoing mail; --keep N to delete all but the newest N)
+  backup --schedule on|off
+                         Turn the daily backup on or off (with --keep N: how many
+                         the daily backup keeps, 7 by default)
   restore <file>         Replace the current data with a backup archive
   doctor                 Re-run the server checks and say how to fix what is wrong
   setup-link             Show the one-time link that creates the owner account
@@ -194,7 +202,7 @@ start_and_wait() {
 # ---------------------------------------------------------------------------
 
 cmd_status() {
-  local verdict cert expiry host docker_root
+  local verdict cert expiry host docker_root keep
   require_installed
   host="$(env_get "$REXO_ENV_FILE" REXO_HOSTNAME)"
   say "${C_BOLD}Rexo.email${C_RESET} on $host, version $(env_get "$REXO_ENV_FILE" REXO_VERSION)"
@@ -233,6 +241,12 @@ cmd_status() {
   fi
   if [[ -d "$REXO_BACKUP_DIR" ]]; then
     info "Backups in $REXO_BACKUP_DIR: $(du -sh "$REXO_BACKUP_DIR" 2>/dev/null | awk '{print $1}' || echo unknown)"
+  fi
+  if is_schedule_file "$REXO_SYSTEMD_UNIT_DIR/$REXO_BACKUP_UNIT.timer" || is_schedule_file "$REXO_PERIODIC_DIR/$REXO_BACKUP_UNIT"; then
+    keep="$(state_get backup_keep || true)"
+    info "Daily backup: on, keeping the newest ${keep:-$REXO_BACKUP_KEEP_DEFAULT}"
+  else
+    info "Daily backup: off (turn on with: rexo backup --schedule on)"
   fi
 }
 
@@ -381,9 +395,75 @@ gzip_to_volume() {
     -c 'find /data -mindepth 1 -delete && tar -C /data -xf -'
 }
 
+# Copies Postfix's queue folders to a gzip file. Only call this while Postfix
+# is stopped: copied while Postfix moves a message from one folder to the
+# next, the copy could hold it twice or not at all. Writes nothing (an empty
+# gzip stream) when the volume has no queue folders yet.
+queue_to_gzip() {
+  local dest="$1" image="$2"
+  # shellcheck disable=SC2016  # expanded by the shell inside the container
+  docker run --rm --network none --user 0:0 -v "$VOL_SPOOL:/data:ro" --entrypoint sh "$image" -c '
+    cd /data || exit 1
+    set --
+    for d in '"$POSTFIX_QUEUE_DIRS"'; do
+      if [ -d "$d" ]; then set -- "$@" "$d"; fi
+    done
+    if [ "$#" -gt 0 ]; then tar -cf - "$@"; fi' </dev/null | gzip >"$dest"
+}
+
+# True when every entry of a queue archive sits inside one of the queue
+# folders, so restoring it cannot write anywhere else in the spool volume.
+queue_archive_is_clean() {
+  local entry dir ok
+  while IFS= read -r entry; do
+    entry="${entry#./}"
+    [[ -n "$entry" ]] || continue
+    case "$entry" in /* | *..*) return 1 ;; esac
+    ok=0
+    for dir in $POSTFIX_QUEUE_DIRS; do
+      if [[ "$entry" == "$dir" || "$entry" == "$dir/"* ]]; then ok=1; fi
+    done
+    [[ "$ok" == "1" ]] || return 1
+  done < <(gzip -dc "$1" | tar -tf - 2>/dev/null || true)
+  return 0
+}
+
+# Replaces the queue folders in the spool volume with the ones in the archive.
+gzip_queue_to_volume() {
+  local src="$1" image="$2"
+  # shellcheck disable=SC2016  # expanded by the shell inside the container
+  gzip -dc "$src" | docker run --rm -i --network none --user 0:0 -v "$VOL_SPOOL:/data" --entrypoint sh "$image" \
+    -c 'for d in '"$POSTFIX_QUEUE_DIRS"'; do rm -rf "/data/${d:?}"; done && tar -C /data -xpf -'
+}
+
+# Deletes all but the newest <keep> archives of one kind (prefix rexo-backup
+# or rexo-db) and their checksum files. Only names that Rexo gives its
+# backups are considered; every other file in the folder is left alone. Sets
+# PRUNED_COUNT.
+PRUNED_COUNT=0
+prune_backups() {
+  local prefix="$1" keep="$2" name count=0
+  PRUNED_COUNT=0
+  # Newest first: the timestamp in the name sorts in time order.
+  while IFS= read -r name; do
+    [[ -f "$REXO_BACKUP_DIR/$name" && ! -L "$REXO_BACKUP_DIR/$name" ]] || continue
+    count=$((count + 1))
+    if [[ "$count" -le "$keep" ]]; then continue; fi
+    if rm -f "${REXO_BACKUP_DIR:?}/${name:?}" "${REXO_BACKUP_DIR:?}/${name:?}.sha256"; then
+      log_line "old backup deleted: $name"
+      PRUNED_COUNT=$((PRUNED_COUNT + 1))
+    else
+      warn "Could not delete the old backup $REXO_BACKUP_DIR/$name."
+    fi
+  done < <(ls -1 "$REXO_BACKUP_DIR" 2>/dev/null | grep -E "^${prefix}-[0-9]{8}-[0-9]{6}\.tar\$" | sort -r || true)
+}
+
 # Makes a backup archive and sets BACKUP_FILE. Mode is "full" or "db".
+# BACKUP_HAS_QUEUE says whether the Postfix queue went in.
+BACKUP_HAS_QUEUE=0
 do_backup() {
   local mode="$1" offline="${2:-0}" ts stage archive image sum members="manifest.txt db.dump" contents="db"
+  BACKUP_HAS_QUEUE=0
   ts="$(date -u +%Y%m%d-%H%M%S)"
   mkdir -p "$REXO_BACKUP_DIR" || die "Could not create $REXO_BACKUP_DIR."
   chmod 700 "$REXO_BACKUP_DIR"
@@ -424,12 +504,22 @@ do_backup() {
       fi
       exit 1
     fi
+    members="$members maildata.tar.gz"
+    contents="$contents maildata"
     if [[ "$offline" == "1" ]]; then
+      # Postfix is stopped, so its queue is still: safe to copy.
+      if volume_exists "$VOL_SPOOL"; then
+        info "Saving the queue of outgoing mail"
+        queue_to_gzip "$stage/postfix-queue.tar.gz" "$image" || die "Copying the mail queue failed."
+        if [[ -n "$(gzip -dc "$stage/postfix-queue.tar.gz" | head -c 1)" ]]; then
+          members="$members postfix-queue.tar.gz"
+          contents="$contents queue"
+          BACKUP_HAS_QUEUE=1
+        fi
+      fi
       compose_all start postfix dovecot </dev/null >/dev/null 2>&1 || warn "Could not start the mail services again. Run: rexo start"
       MAIL_PAUSED=0
     fi
-    members="$members maildata.tar.gz"
-    contents="$contents maildata"
     if volume_exists "$VOL_DKIM"; then
       info "Saving DKIM keys"
       volume_to_gzip "$VOL_DKIM" "$stage/dkim.tar.gz" "$image" || die "Copying the DKIM keys failed."
@@ -464,16 +554,59 @@ do_backup() {
   log_line "backup written: $archive ($contents)"
 }
 
+# rexo backup --schedule on|off [--keep N]
+backup_schedule_command_line() {
+  local want="$1" keep="$2"
+  case "$want" in
+    on | off) : ;;
+    *) die "--schedule takes on or off, for example: rexo backup --schedule off" ;;
+  esac
+  require_installed
+  begin_change "backup --schedule $want"
+  SERVICE_MGR="$(detect_service_manager)"
+  if [[ -z "$keep" ]]; then keep="$(state_get backup_keep)"; fi
+  valid_keep "$keep" || keep="$REXO_BACKUP_KEEP_DEFAULT"
+  BACKUP_KEEP_VALUE="$keep"
+  if [[ "$want" == "on" ]]; then SCHEDULED_BACKUPS_VALUE=1; else SCHEDULED_BACKUPS_VALUE=0; fi
+  step "Daily backup"
+  apply_backup_schedule
+  # Remembered, so running the installer again keeps this choice.
+  state_set scheduled_backups "$SCHEDULED_BACKUPS_VALUE"
+  state_set backup_keep "$BACKUP_KEEP_VALUE"
+}
+
 cmd_backup() {
-  local mode="full" offline=0
+  local mode="full" offline=0 keep="" schedule="" prefix
   while [[ "$#" -gt 0 ]]; do
     case "$1" in
       --db-only) mode="db" ;;
       --offline) offline=1 ;;
+      --keep)
+        [[ "$#" -ge 2 ]] || die "--keep needs a number, for example: rexo backup --keep 7"
+        keep="$2"
+        shift
+        ;;
+      --keep=*) keep="${1#*=}" ;;
+      --schedule)
+        [[ "$#" -ge 2 ]] || die "--schedule takes on or off, for example: rexo backup --schedule off"
+        schedule="$2"
+        shift
+        ;;
+      --schedule=*) schedule="${1#*=}" ;;
       *) die "Unknown option for backup: $1" ;;
     esac
     shift
   done
+  if [[ -n "$keep" ]] && ! valid_keep "$keep"; then
+    die "--keep needs a whole number from 1 to 1000, for example: rexo backup --keep 7"
+  fi
+  if [[ -n "$schedule" ]]; then
+    if [[ "$mode" != "full" || "$offline" == "1" ]]; then
+      die "--schedule cannot be combined with --db-only or --offline."
+    fi
+    backup_schedule_command_line "$schedule" "$keep"
+    return 0
+  fi
   require_installed
   begin_change backup
   step "Backing up"
@@ -485,9 +618,24 @@ cmd_backup() {
     info "That file contains this server's passwords and keys: treat the archive as secret."
     if [[ "$offline" != "1" ]]; then
       info "Mail that arrived while the copy was running may not be in it."
+      info "Outgoing mail still waiting in the queue is not included. To include it, run"
+      info "rexo backup --offline (mail is paused while the copy runs)."
+    elif [[ "$BACKUP_HAS_QUEUE" == "1" ]]; then
+      info "It also holds the queue of outgoing mail that was waiting to be delivered."
+    else
+      info "No outgoing mail was waiting in the queue, so there was none to include."
     fi
   else
     info "It holds the database only (no mail, no DKIM keys)."
+  fi
+  if [[ -n "$keep" ]]; then
+    if [[ "$mode" == "full" ]]; then prefix="rexo-backup"; else prefix="rexo-db"; fi
+    prune_backups "$prefix" "$keep"
+    if [[ "$PRUNED_COUNT" -gt 0 ]]; then
+      ok "Deleted $PRUNED_COUNT older backup(s), keeping the newest $keep"
+    else
+      info "No older backups to delete (keeping the newest $keep)."
+    fi
   fi
   info "A backup on the same server does not protect against losing the server. Copy both files somewhere else."
 }
@@ -573,6 +721,7 @@ cmd_restore() {
   case " $contents " in *" db "*) say "  - the whole database (accounts, domains, mailboxes, settings)" ;; esac
   case " $contents " in *" maildata "*) say "  - all mail in every mailbox" ;; esac
   case " $contents " in *" dkim "*) say "  - the DKIM signing keys" ;; esac
+  case " $contents " in *" queue "*) say "  - the queue of outgoing mail that was waiting to be delivered" ;; esac
   say "Anything created since the backup was made will be lost. Mail is paused during the restore."
   say ""
   confirm_typed "restore" "Type restore to continue:" || die "Nothing was changed."
@@ -628,7 +777,7 @@ SQL
   fi
   ok "Database restored"
 
-  if [[ -f "$stage/maildata.tar.gz" || -f "$stage/dkim.tar.gz" ]]; then
+  if [[ -f "$stage/maildata.tar.gz" || -f "$stage/dkim.tar.gz" || -f "$stage/postfix-queue.tar.gz" ]]; then
     image="$(helper_image)" || die "Could not find the database container, which is needed to write the mail volume."
   fi
   if [[ -f "$stage/maildata.tar.gz" ]]; then
@@ -640,6 +789,23 @@ SQL
     step "Restoring DKIM keys"
     gzip_to_volume "$stage/dkim.tar.gz" "$VOL_DKIM" "$image" || die "Restoring the DKIM keys failed. Rexo has been left stopped; run the restore again."
     ok "DKIM keys restored"
+  fi
+  if [[ -f "$stage/postfix-queue.tar.gz" ]]; then
+    step "Restoring the queue of outgoing mail"
+    if ! queue_archive_is_clean "$stage/postfix-queue.tar.gz"; then
+      warn "The mail queue in the backup holds files outside Postfix's queue folders, so it was not restored."
+    elif gzip_queue_to_volume "$stage/postfix-queue.tar.gz" "$image"; then
+      # Postfix names queue files after where they sit on disk. After a copy
+      # the names must be checked, and fixed, before Postfix starts.
+      if compose run --rm --no-deps -T --entrypoint postsuper postfix -s </dev/null 2>&1 | log_stream; then
+        ok "Mail queue restored"
+      else
+        warn "The mail queue was restored, but Postfix could not check it. If queued mail is not sent, run:"
+        info "  docker compose --project-name $REXO_PROJECT exec postfix postsuper -s"
+      fi
+    else
+      warn "Restoring the mail queue failed. Everything else was restored; mail that was waiting to be sent is lost."
+    fi
   fi
   if [[ -f "$stage/env" ]]; then
     # Stored secrets in the database are encrypted with this key, so the key
@@ -710,6 +876,15 @@ cmd_update() {
   write_env_file
   write_state_file
   install_cli
+  # The new version may write the schedule differently; keep it as it was.
+  SERVICE_MGR="$(detect_service_manager)"
+  SCHEDULED_BACKUPS_VALUE="$(state_get scheduled_backups)"
+  BACKUP_KEEP_VALUE="$(state_get backup_keep)"
+  valid_keep "$BACKUP_KEEP_VALUE" || BACKUP_KEEP_VALUE="$REXO_BACKUP_KEEP_DEFAULT"
+  if [[ "$SCHEDULED_BACKUPS_VALUE" != "0" ]]; then
+    SCHEDULED_BACKUPS_VALUE=1
+    apply_backup_schedule
+  fi
 
   step "Rebuilding and restarting"
   if start_and_wait --build; then
@@ -887,6 +1062,7 @@ cmd_uninstall() {
   say "  - Rexo's containers, their network and the images built for them"
   say "  - the installed source and tools in $REXO_HOME"
   say "  - the rexo command ($REXO_BIN_PATH)"
+  say "  - the daily backup job"
   if [[ "$purge" == "1" ]]; then
     say "  - ALL MAIL, the database, DKIM keys and certificates (Docker volumes rexo_*)"
     say "  - $REXO_ENV_FILE (passwords and keys)"
@@ -940,6 +1116,10 @@ cmd_uninstall() {
     done
     ok "Data volumes deleted"
   fi
+
+  step "Removing the daily backup job"
+  remove_backup_schedule
+  ok "Daily backup job removed"
 
   step "Removing files"
   rm -rf "$REXO_SRC_DIR" "$REXO_HOME/src.previous" "$REXO_TOOLS_DIR" "$REXO_STATE_FILE"

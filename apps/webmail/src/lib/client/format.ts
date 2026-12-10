@@ -29,6 +29,43 @@ export function fileSize(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
 
+/** Storage figures in binary units, the way the mail server counts: "512 MB", "1.2 GB", "5 GB". */
+export function storageSize(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = Math.max(0, bytes);
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  // One decimal below 10 ("1.2 GB"), whole numbers above; never "5.0 GB".
+  const shown = value < 10 && unit > 0 ? Math.round(value * 10) / 10 : Math.round(value);
+  return `${shown} ${units[unit]}`;
+}
+
+/** "1.2 GB of 5 GB", or null when there is no limit to measure against. */
+export function storageLabel(usedBytes: number, limitBytes: number): string | null {
+  if (!(limitBytes > 0) || !(usedBytes >= 0)) return null;
+  return `${storageSize(usedBytes)} of ${storageSize(limitBytes)}`;
+}
+
+/** "1 message", "1,250 messages". */
+export function messageCount(n: number): string {
+  return n === 1 ? "1 message" : `${n.toLocaleString("en")} messages`;
+}
+
+/**
+ * How many of these messages a "Delete" removes for good rather than moving
+ * to Trash: the ones already in Trash or a folder inside it, matching the
+ * server's rule in performAction.
+ */
+export function permanentDeleteCount(messages: Pick<MessageSummary, "folder">[], folders: Folder[]): number {
+  const trash = folders.find((f) => f.role === "trash" && f.selectable) ?? folders.find((f) => f.role === "trash");
+  if (!trash) return 0;
+  const inside = (path: string) => path === trash.path || (trash.delimiter !== "" && path.startsWith(`${trash.path}${trash.delimiter}`));
+  return messages.filter((m) => inside(m.folder)).length;
+}
+
 export function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }

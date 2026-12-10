@@ -2,9 +2,10 @@
 
 import { Archive, FileText, Folder as FolderIcon, FolderPlus, Inbox, Keyboard, LogOut, MoreHorizontal, OctagonAlert, Pencil, PenLine, Send, Settings as SettingsIcon, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { api, ApiError } from "@/lib/client/api";
-import { folderDepth } from "@/lib/client/format";
-import type { Folder, FolderRole, SessionInfo } from "@/lib/shared/types";
+import useSWR from "swr";
+import { api, ApiError, fetcher } from "@/lib/client/api";
+import { folderDepth, storageLabel } from "@/lib/client/format";
+import type { Folder, FolderRole, SessionInfo, StorageQuota } from "@/lib/shared/types";
 import { Avatar, Button, ConfirmDialog, cx, ErrorState, Field, IconButton, InlineError, inputClass, Menu, Modal } from "./ui";
 
 const ROLE_ICONS: Record<Exclude<FolderRole, null>, typeof Inbox> = {
@@ -39,6 +40,42 @@ interface Props {
 }
 
 type Editing = { mode: "create" } | { mode: "rename"; folder: Folder } | { mode: "delete"; folder: Folder } | null;
+
+/**
+ * How full the mailbox is, from the mail server's quota. Shows nothing while
+ * loading, when the mailbox has no limit, or when the server could not say.
+ */
+function StorageMeter() {
+  const { data } = useSWR<{ storage: StorageQuota | null }, ApiError>("/mailapi/quota", fetcher, {
+    refreshInterval: 5 * 60_000,
+    revalidateOnFocus: false,
+    shouldRetryOnError: false,
+  });
+  const storage = data?.storage;
+  const label = storage ? storageLabel(storage.usedBytes, storage.limitBytes) : null;
+  if (!storage || !label) return null;
+  const percent = Math.min(100, Math.round((storage.usedBytes / storage.limitBytes) * 100));
+  const tone = percent >= 95 ? "var(--danger)" : percent >= 80 ? "var(--warn)" : "var(--brand)";
+  return (
+    <div className="px-4 pb-3 pt-1">
+      <div
+        role="meter"
+        aria-label="Storage used"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={percent}
+        aria-valuetext={`${label} used`}
+        className="h-1.5 overflow-hidden rounded-full bg-[var(--line)]"
+      >
+        <div className="h-full rounded-full" style={{ width: `${Math.max(percent, 2)}%`, background: tone }} />
+      </div>
+      <p className="mt-1.5 text-xs text-muted">
+        {label} used
+        {percent >= 95 ? <span className="text-[var(--danger)]">. Almost full: new mail may be refused.</span> : null}
+      </p>
+    </div>
+  );
+}
 
 export function FolderRail(props: Props) {
   const { session, folders, current, open } = props;
@@ -164,6 +201,8 @@ export function FolderRail(props: Props) {
             </>
           )}
         </nav>
+
+        <StorageMeter />
 
         <div className="flex items-center gap-2 border-t border-line px-3 py-2.5">
           <Avatar name={name} seed={session.address} />

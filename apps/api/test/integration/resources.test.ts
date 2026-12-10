@@ -668,7 +668,7 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
         const full = await owner.post('/aliases', { domainId: domain.id, source: 'postmaster@example.org', destinations: ['hana@example.org'] });
         expect(full.status).toBe(201);
         expect(full.body.source).toBe('postmaster@example.org');
-        const byLocal = await owner.post('/aliases', { domainId: domain.id, localPart: 'info', destinations: ['outside@example.net'] });
+        const byLocal = await owner.post('/aliases', { domainId: domain.id, localPart: 'info', destinations: ['hana@example.org'] });
         expect(byLocal.status).toBe(201);
         expect(byLocal.body.source).toBe('info@example.org');
       });
@@ -698,8 +698,13 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
         const self = await owner.post('/aliases', { domainId: domain.id, source: 'loop', destinations: ['loop@example.org'] });
         expect(self.status).toBe(400);
 
+        // Destinations must exist, so a loop can only close through an alias
+        // that was deleted while something still pointed at it.
+        const first = await owner.post('/aliases', { domainId: domain.id, source: 'c', destinations: ['omar@example.org'] });
+        expect(first.status).toBe(201);
         expect((await owner.post('/aliases', { domainId: domain.id, source: 'b', destinations: ['c@example.org'] })).status).toBe(201);
         expect((await owner.post('/aliases', { domainId: domain.id, source: 'a', destinations: ['hana@example.org', 'b@example.org'] })).status).toBe(201);
+        expect((await owner.delete(`/aliases/${first.body.id}`)).status).toBe(200);
         const closing = await owner.post('/aliases', { domainId: domain.id, source: 'c', destinations: ['a@example.org'] });
         expect(closing.status).toBe(400);
         expect(closing.body.error.code).toBe('alias_loop');
@@ -719,10 +724,18 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
         }
         expect((await owner.patch(`/domains/${domain.id}`, { catchAllEnabled: true })).body.catchAllEnabled).toBe(true);
 
-        // A catch-all that forwards to an address nobody owns would feed itself.
-        const loop = await owner.post('/aliases', { domainId: domain.id, source: '*', destinations: ['ghost@example.org'] });
-        expect(loop.status).toBe(400);
-        expect(loop.body.error.code).toBe('alias_loop');
+        // A catch-all that forwards to an address nobody owns would feed itself; it must name a real mailbox.
+        const ghost = await owner.post('/aliases', { domainId: domain.id, source: '*', destinations: ['ghost@example.org'] });
+        expect(ghost.status).toBe(422);
+        expect(ghost.body.error.code).toBe('destination_not_found');
+        expect(ghost.body.error.fields.destinations).toContain('ghost@example.org');
+        // ...and not an alias, nor anything outside this organisation.
+        const toAlias = await owner.post('/aliases', { domainId: domain.id, source: '*', destinations: ['sales@example.org'] });
+        expect(toAlias.status).toBe(422);
+        expect(toAlias.body.error.code).toBe('catch_all_needs_mailbox');
+        const outside = await owner.post('/aliases', { domainId: domain.id, source: '*', destinations: ['someone@example.net'] });
+        expect(outside.status).toBe(422);
+        expect(outside.body.error.code).toBe('destination_not_local');
 
         const ok = await owner.post('/aliases', { domainId: domain.id, source: '*', destinations: ['hana@example.org'] });
         expect(ok.status).toBe(201);
@@ -730,20 +743,21 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
         const second = await owner.post('/aliases', { domainId: domain.id, source: '@example.org', destinations: ['omar@example.org'] });
         expect(second.status).toBe(409);
 
-        // With a catch-all in place, an alias to an unowned address loops through it only if the catch-all comes back.
+        // Even with a catch-all in place, an alias must name an address that exists.
         const viaCatchAll = await owner.post('/aliases', { domainId: domain.id, source: 'viacatch', destinations: ['nobody-here@example.org'] });
-        expect(viaCatchAll.status).toBe(201);
+        expect(viaCatchAll.status).toBe(422);
+        expect(viaCatchAll.body.error.code).toBe('destination_not_found');
       });
 
       it('lists, filters and deletes', async () => {
         const all = await owner.get(`/aliases?domainId=${domain.id}`);
-        expect(all.body.total).toBe(8);
+        expect(all.body.total).toBe(7);
         expect((await owner.get('/aliases?q=sales')).body.items.map((a: { source: string }) => a.source)).toEqual(['sales@example.org']);
-        expect((await owner.get('/aliases?q=outside@example.net')).body.total).toBe(1);
+        expect((await owner.get('/aliases?q=omar@example.org')).body.total).toBe(2);
         const gone = await owner.delete(`/aliases/${salesId}`);
         expect(gone.status).toBe(200);
         expect((await owner.delete(`/aliases/${salesId}`)).status).toBe(404);
-        expect((await owner.get(`/aliases?domainId=${domain.id}`)).body.total).toBe(7);
+        expect((await owner.get(`/aliases?domainId=${domain.id}`)).body.total).toBe(6);
       });
 
       it('removes a deleted mailbox from aliases and drops aliases left empty', async () => {

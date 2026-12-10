@@ -150,7 +150,10 @@ describe('the four mail views', () => {
   });
 
   it('expand aliases to one row per destination and grant send-as only to local mailboxes of the same organisation', async () => {
-    await owner.post('/aliases', { domainId: domainA.id, source: 'sales', destinations: ['hana@example.org', 'omar.k@example.org', 'outside@example.net'] });
+    expect((await owner.post('/aliases', { domainId: domainA.id, source: 'sales', destinations: ['hana@example.org', 'omar.k@example.org'] })).status).toBe(201);
+    // The API no longer accepts outside destinations, but an alias saved by an
+    // earlier version may still have one, and it keeps delivering.
+    await t.db.alias.update({ where: { source: 'sales@example.org' }, data: { destinations: ['hana@example.org', 'omar.k@example.org', 'outside@example.net'] } });
     expect(await aliases()).toEqual([
       'sales@example.org -> hana@example.org',
       'sales@example.org -> omar.k@example.org',
@@ -166,9 +169,11 @@ describe('the four mail views', () => {
 
   it('never let an alias in one organisation grant send-as to a mailbox in another', async () => {
     await owner.post('/mailboxes', { domainId: domainB.id, localPart: 'zoe', password: 'zoe-password-12345' });
-    // Organisation A forwards to a mailbox in organisation B. Forwarding is fine;
-    // B's mailbox sending as A's address would not be.
-    await owner.post('/aliases', { domainId: domainA.id, source: 'partner', destinations: ['zoe@example.com'] });
+    // Organisation A forwards to a mailbox in organisation B. The API refuses
+    // that now, so the row is written as an earlier version could have; B's
+    // mailbox must still never send as A's address.
+    expect((await owner.post('/aliases', { domainId: domainA.id, source: 'partner', destinations: ['zoe@example.com'] })).status).toBe(422);
+    await t.db.alias.create({ data: { domainId: domainA.id, localPart: 'partner', source: 'partner@example.org', destinations: ['zoe@example.com'] } });
     expect(await aliases()).toContain('partner@example.org -> zoe@example.com');
     const rows = await senders();
     expect(rows).toContain('zoe@example.com as zoe@example.com');
@@ -237,6 +242,17 @@ describe('the four mail views', () => {
     expect(rows).toContain('omar.k@example.org -> omar.k@example.org');
     // A catch-all never lets anyone send as any address.
     expect((await senders()).filter((s) => s.startsWith('@'))).toEqual([]);
+
+    // A catch-all only ever delivers to mailboxes of its own organisation, even
+    // if a row written outside the API (or by an earlier version) says otherwise.
+    await t.db.alias.update({ where: { source: '@example.org' }, data: { destinations: ['hana@example.org', 'zoe@example.com', 'outside@example.net', 'sales@example.org'] } });
+    const guarded = (await aliases()).filter((r) => r.startsWith('@'));
+    expect(guarded).toEqual(['@example.org -> hana@example.org']);
+    await t.db.alias.update({ where: { source: '@example.org' }, data: { destinations: ['zoe@example.com'] } });
+    expect((await aliases()).filter((r) => r.startsWith('@'))).toEqual([]);
+    // Mail for the real mailboxes still arrives.
+    expect(await aliases()).toContain('hana@example.org -> hana@example.org');
+    await t.db.alias.update({ where: { source: '@example.org' }, data: { destinations: ['hana@example.org'] } });
 
     await owner.patch(`/domains/${domainA.id}`, { catchAllEnabled: false });
     const after = await aliases();

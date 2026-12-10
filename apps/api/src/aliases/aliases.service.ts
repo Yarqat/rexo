@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { Alias, Prisma } from '@prisma/client';
 import { AuditService, type AuditContext } from '../audit/audit.service';
 import type { Actor } from '../auth/actor';
-import { badRequest, conflict, notFound, validationFailed } from '../common/errors';
+import { badRequest, conflict, notFound, unprocessable, validationFailed } from '../common/errors';
 import { normalizeDomainName, normalizeEmailAddress, normalizeLocalPart } from '../common/names';
 import { pageOf, paging } from '../common/pagination.dto';
 import { PrismaService } from '../infra/prisma.service';
@@ -88,6 +88,62 @@ export class AliasesService {
     };
   }
 
+  /**
+   * Every destination must be a mailbox or an alias in the alias's own
+   * organisation; a catch-all may only deliver to a mailbox there.
+   *
+   * Forwarding to other servers waits for sender rewriting (SRS): without it
+   * the receiving server sees mail from someone else's domain arriving from
+   * this server's address, SPF fails, and this server's reputation suffers.
+   * Addresses in another organisation on this server get the same answer as
+   * outside addresses, so a tenant cannot learn which domains are hosted here.
+   *
+   * Aliases saved before this rule keep working and stay listed; only new
+   * ones are checked.
+   */
+  private async requireLocalDestinations(destinations: string[], organizationId: string, catchAll: boolean): Promise<void> {
+    const [mailboxes, aliases] = await Promise.all([
+      this.prisma.mailbox.findMany({
+        where: { address: { in: destinations }, domain: { organizationId } },
+        select: { address: true },
+      }),
+      this.prisma.alias.findMany({
+        where: { source: { in: destinations }, localPart: { not: '' }, domain: { organizationId } },
+        select: { source: true },
+      }),
+    ]);
+    const mailboxSet = new Set(mailboxes.map((m) => m.address));
+    const aliasSet = new Set(aliases.map((a) => a.source));
+
+    for (const address of destinations) {
+      if (mailboxSet.has(address)) continue;
+      if (aliasSet.has(address)) {
+        if (!catchAll) continue;
+        throw unprocessable(
+          'catch_all_needs_mailbox',
+          `A catch-all can only deliver to a mailbox in this organisation, and ${address} is an alias. Point the catch-all at one of the mailboxes that alias forwards to.`,
+          { destinations: `${address} is an alias. A catch-all can only deliver to a mailbox.` },
+        );
+      }
+
+      const domainName = address.slice(address.lastIndexOf('@') + 1);
+      const ownDomain = (await this.prisma.domain.count({ where: { name: domainName, organizationId } })) > 0;
+      if (ownDomain) {
+        const what = catchAll ? 'mailbox' : 'mailbox or alias';
+        throw unprocessable(
+          'destination_not_found',
+          `${address} does not exist. Create the ${what} first, then point the ${catchAll ? 'catch-all' : 'alias'} at it.`,
+          { destinations: `${address} is not a ${what} yet.` },
+        );
+      }
+      throw unprocessable(
+        'destination_not_local',
+        `Rexo.email cannot forward to ${address} yet. Forwarding to addresses on other servers arrives in a later release. Until then, an alias can only deliver to mailboxes and aliases in this organisation.`,
+        { destinations: `${address} is not a mailbox or alias in this organisation. Forwarding to addresses on other servers arrives in a later release.` },
+      );
+    }
+  }
+
   async create(actor: Actor, dto: CreateAliasDto, ctx: AuditContext): Promise<AliasDto> {
     const domain = await this.prisma.domain.findFirst({
       where: { AND: [actor.domainWhere(), { id: dto.domainId }] },
@@ -133,6 +189,8 @@ export class AliasesService {
         source: 'This address is already a mailbox.',
       });
     }
+
+    await this.requireLocalDestinations(destinations, domain.organizationId, parsed.catchAll);
 
     const loop = await findAliasLoop(source, destinations, this.world());
     if (loop) {

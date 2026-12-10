@@ -4,7 +4,7 @@ import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import { api, ApiError, fetcher, messageOf, setCsrfToken } from "@/lib/client/api";
-import { groupThreads, type ComposeKind } from "@/lib/client/format";
+import { groupThreads, messageCount, permanentDeleteCount, type ComposeKind } from "@/lib/client/format";
 import type { Folder, MessageAction, MessageList as MessageListData, MessageSummary, SearchQuery, SessionInfo, Settings } from "@/lib/shared/types";
 import { ComposeWindow, type ComposeRequest } from "./compose";
 import { FolderRail } from "./folder-rail";
@@ -12,7 +12,7 @@ import { MessageList } from "./message-list";
 import { Reader } from "./reader";
 import { SettingsDialog } from "./settings-dialog";
 import { ShortcutsDialog } from "./shortcuts-dialog";
-import { ErrorState, Spinner, ToastProvider, useToast } from "./ui";
+import { ConfirmDialog, ErrorState, Spinner, ToastProvider, useToast } from "./ui";
 
 const PAGE_SIZE = 50;
 const NOTHING: Set<string> = new Set();
@@ -174,6 +174,7 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
 
   const refresh = useCallback(() => {
     void mutate("/mailapi/folders");
+    void mutate("/mailapi/quota");
     void mutate((key) => typeof key === "string" && (key.startsWith("/mailapi/messages?") || key.startsWith("/mailapi/thread?")));
   }, [mutate]);
 
@@ -201,7 +202,7 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
     }
   }, [go]);
 
-  const act = useCallback(
+  const perform = useCallback(
     async (action: MessageAction, messages: MessageSummary[], target?: string) => {
       if (messages.length === 0) return;
       const removes = ["archive", "delete", "junk", "notjunk", "move"].includes(action);
@@ -252,6 +253,23 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
       }
     },
     [closeReader, currentFolder?.role, currentKey, loc.folder, loc.uid, mutate, refresh, setSelected, toast],
+  );
+
+  // Deleting from Trash cannot be undone, so it is asked about first, wherever it was started
+  // (toolbar, reader or keyboard). Every other action happens straight away.
+  const [confirmDelete, setConfirmDelete] = useState<{ messages: MessageSummary[]; permanent: number } | null>(null);
+  const act = useCallback(
+    async (action: MessageAction, messages: MessageSummary[], target?: string) => {
+      if (action === "delete") {
+        const permanent = permanentDeleteCount(messages, folderList);
+        if (permanent > 0) {
+          setConfirmDelete({ messages, permanent });
+          return;
+        }
+      }
+      await perform(action, messages, target);
+    },
+    [folderList, perform],
   );
 
   const startCompose = useCallback(
@@ -504,6 +522,23 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
         }}
       />
       <ShortcutsDialog open={helpOpen} onClose={() => setHelpOpen(false)} />
+      <ConfirmDialog
+        open={confirmDelete !== null}
+        danger
+        title={`Delete ${messageCount(confirmDelete?.permanent ?? 0)} for good?`}
+        confirmLabel="Delete for good"
+        onClose={() => setConfirmDelete(null)}
+        onConfirm={() => {
+          const pending = confirmDelete;
+          setConfirmDelete(null);
+          if (pending) void perform("delete", pending.messages);
+        }}
+      >
+        <p>
+          {confirmDelete?.permanent === 1 ? "This message" : `These ${messageCount(confirmDelete?.permanent ?? 0)}`} will be removed from Trash
+          permanently. This cannot be undone.
+        </p>
+      </ConfirmDialog>
     </div>
   );
 }

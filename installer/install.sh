@@ -47,6 +47,15 @@ REXO_ISSUES_URL="https://github.com/Yarqat/rexo/issues"
 # Used only when a distribution has no Compose v2 package at all.
 REXO_COMPOSE_FALLBACK_VERSION="${REXO_COMPOSE_FALLBACK_VERSION:-v5.8.1}"
 REXO_CLI_MARKER="Rexo.email host CLI"
+# Scheduled backups: where the timer, the Alpine daily script and their log go.
+REXO_SYSTEMD_UNIT_DIR="${REXO_SYSTEMD_UNIT_DIR:-/etc/systemd/system}"
+REXO_PERIODIC_DIR="${REXO_PERIODIC_DIR:-/etc/periodic/daily}"
+REXO_BACKUP_LOG="${REXO_BACKUP_LOG:-/var/log/rexo-backup.log}"
+REXO_SCHEDULE_MARKER="Rexo.email scheduled backup"
+REXO_BACKUP_UNIT="rexo-backup"
+# A quiet hour, server local time. systemd adds up to 20 minutes at random.
+REXO_BACKUP_TIME="03:30"
+REXO_BACKUP_KEEP_DEFAULT=7
 
 ENV_KEYS="REXO_HOSTNAME REXO_VERSION ACME_EMAIL POSTGRES_PASSWORD REXO_DB_APP_PASSWORD REXO_DB_MAIL_PASSWORD REDIS_PASSWORD REXO_SECRET_KEY REXO_BOOTSTRAP_TOKEN REXO_QUEUE_AGENT_TOKEN RSPAMD_CONTROLLER_PASSWORD REXO_WEBMAIL_SECRET_KEY REDIS_WEBMAIL_PASSWORD REXO_ANTIVIRUS"
 ENV_SECRET_KEYS="POSTGRES_PASSWORD REXO_DB_APP_PASSWORD REXO_DB_MAIL_PASSWORD REDIS_PASSWORD REXO_SECRET_KEY REXO_BOOTSTRAP_TOKEN REXO_QUEUE_AGENT_TOKEN RSPAMD_CONTROLLER_PASSWORD REXO_WEBMAIL_SECRET_KEY REDIS_WEBMAIL_PASSWORD"
@@ -69,6 +78,7 @@ OPT_EMAIL_SET=0
 OPT_REF=""
 OPT_ANTIVIRUS=""
 OPT_CONFIG=""
+OPT_SCHEDULED_BACKUPS=""
 OPT_HELP=0
 OPT_VERSION=0
 
@@ -109,6 +119,8 @@ SOURCE_MODE="remote"
 SOURCE_LOCAL_DIR=""
 SOURCE_VERSION=""
 INSTALL_MODE="fresh"
+SCHEDULED_BACKUPS_VALUE=""
+BACKUP_KEEP_VALUE=""
 
 # ---------------------------------------------------------------------------
 # Small helpers
@@ -550,6 +562,10 @@ Options:
   --ref <ref>         Version to install: a tag, branch or commit (default: main)
   --antivirus         Turn on virus scanning (ClamAV). Needs 4 GB of memory
   --no-antivirus      Turn virus scanning off
+  --no-scheduled-backups
+                      Do not make a daily backup (on by default: 03:30, the
+                      newest 7 are kept). Later: rexo backup --schedule on|off
+  --scheduled-backups Turn the daily backup back on
   --config <file>     Read settings from a file, for unattended installs
   --yes               Do not ask for confirmation
   --dry-run           Check the server and show what would be done; change nothing
@@ -561,6 +577,7 @@ Config file (one setting per line, # starts a comment):
   email = admin@example.org
   ref = main
   antivirus = no
+  scheduled_backups = yes
   yes = true
 
 Running it again is safe: it repairs or updates the existing install and
@@ -597,6 +614,8 @@ parse_args() {
       --yes | -y) OPT_YES=1 ;;
       --antivirus) OPT_ANTIVIRUS=1 ;;
       --no-antivirus) OPT_ANTIVIRUS=0 ;;
+      --scheduled-backups) OPT_SCHEDULED_BACKUPS=1 ;;
+      --no-scheduled-backups) OPT_SCHEDULED_BACKUPS=0 ;;
       --help | -h) OPT_HELP=1 ;;
       --version) OPT_VERSION=1 ;;
       --hostname)
@@ -668,6 +687,10 @@ load_config_file() {
       antivirus | rexo_antivirus)
         b="$(parse_bool "$value")" || usage_error "$file line $n: antivirus must be yes or no."
         if [[ -z "$OPT_ANTIVIRUS" ]]; then OPT_ANTIVIRUS="$b"; fi
+        ;;
+      scheduled_backups | backups)
+        b="$(parse_bool "$value")" || usage_error "$file line $n: scheduled_backups must be yes or no."
+        if [[ -z "$OPT_SCHEDULED_BACKUPS" ]]; then OPT_SCHEDULED_BACKUPS="$b"; fi
         ;;
       yes | assume_yes)
         b="$(parse_bool "$value")" || usage_error "$file line $n: yes must be true or false."
@@ -1516,6 +1539,10 @@ check_hostname_dns() {
       "$HOSTNAME_FQDN currently points to: $(printf '%s' "$resolved" | tr '\n' ' ')"
     return 0
   fi
+  if [[ -n "$aaaa" ]]; then
+    add_finding warn "$HOSTNAME_FQDN has an AAAA (IPv6) record: $(printf '%s' "$aaaa" | tr '\n' ' ')" \
+      "This release uses IPv4 for mail, so other mail servers that try IPv6 first would get no answer. Remove the AAAA record for $HOSTNAME_FQDN and keep only the A record."
+  fi
   wrong="$(lines_not_in "$resolved" "$mine")"
   if [[ -z "$wrong" ]]; then
     READY_DNS="ok"
@@ -2146,13 +2173,27 @@ fetch_source_local() {
 }
 
 write_state_file() {
+  local scheduled keep
+  scheduled="${SCHEDULED_BACKUPS_VALUE:-$(env_get "$REXO_STATE_FILE" scheduled_backups)}"
+  keep="${BACKUP_KEEP_VALUE:-$(env_get "$REXO_STATE_FILE" backup_keep)}"
   {
     printf 'ref=%s\n' "$SOURCE_REF"
     printf 'version=%s\n' "$SOURCE_VERSION"
     printf 'source=%s\n' "$SOURCE_MODE"
     printf 'installer=%s\n' "$REXO_INSTALLER_VERSION"
+    printf 'scheduled_backups=%s\n' "${scheduled:-1}"
+    printf 'backup_keep=%s\n' "${keep:-$REXO_BACKUP_KEEP_DEFAULT}"
     printf 'updated_at=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
   } | write_file "$REXO_STATE_FILE" 644
+}
+
+# Sets one key in the state file, keeping the others.
+state_set() {
+  local key="$1" value="$2"
+  { cat "$REXO_STATE_FILE" 2>/dev/null || true; } | REXO_NEW_VALUE="$value" awk -v k="$key" '
+    index($0, k "=") == 1 { print k "=" ENVIRON["REXO_NEW_VALUE"]; done = 1; next }
+    { print }
+    END { if (!done) print k "=" ENVIRON["REXO_NEW_VALUE"] }' | write_file "$REXO_STATE_FILE" 644
 }
 
 # Installs `rexo` and a private copy of this library from the fetched source.
@@ -2182,6 +2223,177 @@ install_cli() {
     cp "$src_cli" "$REXO_BIN_PATH.new.$$" && chmod 755 "$REXO_BIN_PATH.new.$$" && mv -f "$REXO_BIN_PATH.new.$$" "$REXO_BIN_PATH"
     log_line "installed $REXO_BIN_PATH"
   fi
+}
+
+# ---------------------------------------------------------------------------
+# Scheduled backups
+# ---------------------------------------------------------------------------
+
+# A whole number from 1 to 1000, for --keep.
+valid_keep() {
+  case "$1" in
+    '' | *[!0-9]* | 0*) return 1 ;;
+  esac
+  [[ "$1" -le 1000 ]]
+}
+
+# How a daily job can be run here: systemd (a timer, when systemd is PID 1),
+# periodic (OpenRC with the /etc/periodic folders Alpine's cron runs), none.
+backup_schedule_kind() {
+  local mgr="${SERVICE_MGR:-$(detect_service_manager)}"
+  if [[ "$mgr" == "systemd" ]]; then
+    printf 'systemd'
+  elif [[ "$mgr" == "openrc" && -d "$(dirname "$REXO_PERIODIC_DIR")" ]]; then
+    printf 'periodic'
+  else
+    printf 'none'
+  fi
+}
+
+# The command the schedule runs. The private copy in the install folder, not
+# $REXO_BIN_PATH: that one is left out when another tool owns the path.
+backup_schedule_command() {
+  printf '%s/rexo backup --keep %s' "$REXO_TOOLS_DIR" "$1"
+}
+
+render_backup_service() {
+  cat <<EOF
+# $REXO_SCHEDULE_MARKER. Written by the Rexo installer; changes are replaced
+# on the next install or update. Turn it off with: rexo backup --schedule off
+[Unit]
+Description=Rexo.email daily backup (keeps the newest $1)
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=$(backup_schedule_command "$1")
+Nice=10
+IOSchedulingClass=idle
+EOF
+}
+
+render_backup_timer() {
+  cat <<EOF
+# $REXO_SCHEDULE_MARKER. Written by the Rexo installer; changes are replaced
+# on the next install or update. Turn it off with: rexo backup --schedule off
+[Unit]
+Description=Daily Rexo.email backup at a quiet hour
+
+[Timer]
+OnCalendar=*-*-* $REXO_BACKUP_TIME:00
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+render_backup_periodic() {
+  cat <<EOF
+#!/bin/sh
+# $REXO_SCHEDULE_MARKER. Written by the Rexo installer; changes are replaced
+# on the next install or update. Turn it off with: rexo backup --schedule off
+# Run by crond with the other daily jobs in $REXO_PERIODIC_DIR.
+{
+  echo "---- \$(date '+%Y-%m-%d %H:%M:%S') scheduled backup ----"
+  $(backup_schedule_command "$1")
+  echo "---- finished with status \$? ----"
+} >>$REXO_BACKUP_LOG 2>&1
+EOF
+}
+
+# True when the file exists and was written by us.
+is_schedule_file() {
+  [[ -f "$1" ]] && grep -q "$REXO_SCHEDULE_MARKER" "$1" 2>/dev/null
+}
+
+# Writes the daily backup job for this system. Running it again rewrites the
+# same files, so it is safe to repeat. Sets BACKUP_SCHEDULE_WHERE to a line
+# saying where it runs and where its output goes, or returns 2 when this
+# system has no way to run it.
+BACKUP_SCHEDULE_WHERE=""
+install_backup_schedule() {
+  local keep="${1:-$REXO_BACKUP_KEEP_DEFAULT}" kind unit_dir="$REXO_SYSTEMD_UNIT_DIR"
+  kind="$(backup_schedule_kind)"
+  BACKUP_SCHEDULE_WHERE=""
+  case "$kind" in
+    systemd)
+      if ! is_dry; then mkdir -p "$unit_dir" || return 1; fi
+      render_backup_service "$keep" | write_file "$unit_dir/$REXO_BACKUP_UNIT.service" 644 || return 1
+      render_backup_timer | write_file "$unit_dir/$REXO_BACKUP_UNIT.timer" 644 || return 1
+      run systemctl daemon-reload || return 1
+      run systemctl enable --now "$REXO_BACKUP_UNIT.timer" || return 1
+      BACKUP_SCHEDULE_WHERE="systemd timer $REXO_BACKUP_UNIT.timer, daily around $REXO_BACKUP_TIME; output: journalctl -u $REXO_BACKUP_UNIT.service"
+      ;;
+    periodic)
+      if ! is_dry; then mkdir -p "$REXO_PERIODIC_DIR" || return 1; fi
+      # No dot in the name: run-parts skips files that have one.
+      render_backup_periodic "$keep" | write_file "$REXO_PERIODIC_DIR/$REXO_BACKUP_UNIT" 755 || return 1
+      # The daily folder only runs if crond does.
+      if have rc-update && have rc-service; then
+        run rc-update add crond default || warn "Could not add crond to the default runlevel. Daily backups need it: rc-update add crond default"
+        if ! rc-service crond status >/dev/null 2>&1; then
+          run rc-service crond start || warn "Could not start crond. Daily backups need it: rc-service crond start"
+        fi
+      fi
+      BACKUP_SCHEDULE_WHERE="$REXO_PERIODIC_DIR/$REXO_BACKUP_UNIT, run by crond with the daily jobs (02:00 by default); output: $REXO_BACKUP_LOG"
+      ;;
+    *)
+      return 2
+      ;;
+  esac
+  log_line "scheduled backups on ($kind, keep $keep)"
+  return 0
+}
+
+# Removes the daily backup job, whichever kind was set up. Only files that
+# carry our marker are touched.
+remove_backup_schedule() {
+  local unit_dir="$REXO_SYSTEMD_UNIT_DIR" removed=0
+  if is_schedule_file "$unit_dir/$REXO_BACKUP_UNIT.timer" || is_schedule_file "$unit_dir/$REXO_BACKUP_UNIT.service"; then
+    if have systemctl; then
+      run systemctl disable --now "$REXO_BACKUP_UNIT.timer" || true
+    fi
+    if is_schedule_file "$unit_dir/$REXO_BACKUP_UNIT.timer"; then run rm -f "${unit_dir:?}/${REXO_BACKUP_UNIT:?}.timer"; fi
+    if is_schedule_file "$unit_dir/$REXO_BACKUP_UNIT.service"; then run rm -f "${unit_dir:?}/${REXO_BACKUP_UNIT:?}.service"; fi
+    if have systemctl; then
+      run systemctl daemon-reload || true
+    fi
+    removed=1
+  fi
+  if is_schedule_file "$REXO_PERIODIC_DIR/$REXO_BACKUP_UNIT"; then
+    run rm -f "${REXO_PERIODIC_DIR:?}/${REXO_BACKUP_UNIT:?}"
+    removed=1
+  fi
+  if [[ "$removed" == "1" ]]; then log_line "scheduled backups removed"; fi
+  return 0
+}
+
+# Prints what to do by hand when the system has no scheduler we know.
+print_no_scheduler_note() {
+  local keep="$1"
+  warn "This system has neither systemd nor Alpine's daily job folder, so no daily backup was scheduled."
+  info "Run backups yourself, or add a line like this to root's crontab (crontab -e):"
+  info "  30 3 * * * $(backup_schedule_command "$keep") >>$REXO_BACKUP_LOG 2>&1"
+}
+
+# Puts the schedule in the state SCHEDULED_BACKUPS_VALUE asks for.
+apply_backup_schedule() {
+  local keep="${BACKUP_KEEP_VALUE:-$REXO_BACKUP_KEEP_DEFAULT}" rc=0
+  if [[ "$SCHEDULED_BACKUPS_VALUE" == "0" ]]; then
+    remove_backup_schedule
+    ok "Daily backups are off. Turn them on with: rexo backup --schedule on"
+    return 0
+  fi
+  install_backup_schedule "$keep" || rc=$?
+  case "$rc" in
+    0) ok "Daily backup scheduled, keeping the newest $keep ($BACKUP_SCHEDULE_WHERE)" ;;
+    2) print_no_scheduler_note "$keep" ;;
+    *) warn "The daily backup could not be scheduled. Run backups with 'rexo backup' until this is fixed, or try: rexo backup --schedule on" ;;
+  esac
+  return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -2313,7 +2525,7 @@ print_failed_services() {
 # ---------------------------------------------------------------------------
 
 resolve_settings() {
-  local existing_host existing_email existing_av reason answer tries=0 suggestion=""
+  local existing_host existing_email existing_av existing_sched reason answer tries=0 suggestion=""
   existing_host="$(env_get "$REXO_ENV_FILE" REXO_HOSTNAME)"
   existing_email="$(env_get "$REXO_ENV_FILE" ACME_EMAIL)"
   existing_av="$(env_get "$REXO_ENV_FILE" REXO_ANTIVIRUS)"
@@ -2374,6 +2586,19 @@ resolve_settings() {
     ANTIVIRUS_VALUE="0"
   fi
 
+  # Daily backups: option, then what this server had (a re-run must not turn
+  # back on what `rexo backup --schedule off` turned off), otherwise on.
+  existing_sched="$(env_get "$REXO_STATE_FILE" scheduled_backups)"
+  if [[ -n "$OPT_SCHEDULED_BACKUPS" ]]; then
+    SCHEDULED_BACKUPS_VALUE="$OPT_SCHEDULED_BACKUPS"
+  elif [[ "$existing_sched" == "0" ]]; then
+    SCHEDULED_BACKUPS_VALUE="0"
+  else
+    SCHEDULED_BACKUPS_VALUE="1"
+  fi
+  BACKUP_KEEP_VALUE="$(env_get "$REXO_STATE_FILE" backup_keep)"
+  if ! valid_keep "$BACKUP_KEEP_VALUE"; then BACKUP_KEEP_VALUE="$REXO_BACKUP_KEEP_DEFAULT"; fi
+
   # Source: a local checkout when run from one and no version was asked for.
   if [[ -n "$OPT_REF" ]]; then
     validate_ref "$OPT_REF" || die "\"$OPT_REF\" is not a valid version name. Use a tag, branch or commit, for example --ref main."
@@ -2425,6 +2650,16 @@ print_plan() {
     say "      and ClamAV virus scanning"
   fi
   say "    - The rexo command at $REXO_BIN_PATH"
+  if [[ "$SCHEDULED_BACKUPS_VALUE" == "1" ]]; then
+    case "$(backup_schedule_kind)" in
+      systemd) say "    - A daily backup around $REXO_BACKUP_TIME (systemd timer), keeping the newest $BACKUP_KEEP_VALUE" ;;
+      periodic) say "    - A daily backup with the other daily jobs ($REXO_PERIODIC_DIR), keeping the newest $BACKUP_KEEP_VALUE" ;;
+      *) say "    - No daily backup: this system has neither systemd nor Alpine's daily job folder" ;;
+    esac
+    say "      (turn it off with --no-scheduled-backups)"
+  else
+    say "    - No daily backup (turned off; turn on with --scheduled-backups)"
+  fi
   say ""
   say "  Ports opened to the internet by Rexo's containers"
   say "    25 (mail between servers), 465 and 587 (sending from mail apps),"
@@ -2433,7 +2668,7 @@ print_plan() {
   say "  Where things live"
   say "    $REXO_HOME           install folder"
   say "    $REXO_ENV_FILE      passwords and keys (readable by root only)"
-  say "    $REXO_BACKUP_DIR   backups made with 'rexo backup'"
+  say "    $REXO_BACKUP_DIR   backups made with 'rexo backup' and the daily backup"
   say "    Docker volumes     mail, database, DKIM keys and certificates (names start with rexo_)"
   say "    $REXO_LOG_FILE   install log, with secrets removed"
   say ""
@@ -2477,14 +2712,16 @@ print_summary() {
   say ""
   say "$(printf '     %-5s %-28s %s' Type Name Value)"
   say "$(printf '     %-5s %-28s %s' A "$HOSTNAME_FQDN" "$ip")"
-  if [[ -n "$PUBLIC_IPV6" ]]; then
-    say "$(printf '     %-5s %-28s %s' AAAA "$HOSTNAME_FQDN" "$PUBLIC_IPV6   (only if you want mail over IPv6)")"
-  fi
   say "$(printf '     %-5s %-28s %s' PTR "$ip" "$HOSTNAME_FQDN   (set at your server provider, not in your DNS zone)")"
   say "$(printf '     %-5s %-28s %s' MX "<each mail domain>" "$HOSTNAME_FQDN   (priority 10)")"
   say ""
   say "   For every mail domain you add, the admin panel shows the exact MX, SPF, DKIM"
   say "   and DMARC records to copy, and checks them for you."
+  if [[ -n "$PUBLIC_IPV6" ]]; then
+    say ""
+    say "   This server also has a public IPv6 address ($PUBLIC_IPV6), but this release"
+    say "   uses IPv4 for mail. Do not add an AAAA record for $HOSTNAME_FQDN yet."
+  fi
   say ""
   say "Ready to send mail?"
   readiness_line ok "Rexo is installed and its services are running" "" ""
@@ -2628,6 +2865,9 @@ main() {
     ok "Settings are in $REXO_ENV_FILE (readable by root only)"
   fi
   install_cli
+
+  step "Scheduling daily backups"
+  apply_backup_schedule
 
   step "Building and starting Rexo (the first build takes several minutes)"
   if ! compose_up --build; then

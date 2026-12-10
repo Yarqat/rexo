@@ -195,6 +195,19 @@ describe('tenant isolation', () => {
       // B's administrator can still sign in with the original password.
       expect((await t.client().login('admin@bravo.example.com', 'tenant-admin-pass-1')).status).toBe(200);
     });
+
+    it('cannot forward its own alias into organisation B, and is told nothing that an outside address would not tell it', async () => {
+      const outside = await a.admin.post('/aliases', { domainId: a.domain.id, source: 'probe', destinations: ['someone@example.co.uk'] });
+      expect(outside.status).toBe(422);
+      for (const target of [b.mailbox.address, 'hello@bravo.example.com']) {
+        const res = await a.admin.post('/aliases', { domainId: a.domain.id, source: 'probe', destinations: [target] });
+        expect(res.status, target).toBe(422);
+        expect(res.body.error.code).toBe(outside.body.error.code);
+        expect(res.body.error.message.replaceAll(target, 'X')).toBe(outside.body.error.message.replaceAll('someone@example.co.uk', 'X'));
+        expect(res.body.error.fields.destinations.replaceAll(target, 'X')).toBe(outside.body.error.fields.destinations.replaceAll('someone@example.co.uk', 'X'));
+      }
+      expect(await t.db.alias.count({ where: { source: 'probe@alpha.example.org' } })).toBe(0);
+    });
   });
 
   describe('escalating privileges', () => {
