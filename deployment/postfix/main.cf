@@ -127,6 +127,10 @@ smtpd_relay_restrictions =
 smtpd_sender_restrictions =
     reject_non_fqdn_sender
     reject_unknown_sender_domain
+    # Nobody from outside may use one of this server's own mailbox or alias
+    # addresses as the sender: those can only send after signing in on
+    # 587 or 465.
+    reject_unauthenticated_sender_login_mismatch
 smtpd_recipient_restrictions =
     reject_non_fqdn_recipient
     check_policy_service inet:dovecot-core:12340
@@ -162,7 +166,7 @@ mua_recipient_restrictions =
 
 # --- Spam filtering and DKIM signing (Rspamd) -------------------------------
 
-smtpd_milters = inet:rspamd:11332
+smtpd_milters = inet:rspamd-milter:11332
 non_smtpd_milters =
 milter_protocol = 6
 milter_mail_macros = i {mail_addr} {client_addr} {client_name} {auth_authen}

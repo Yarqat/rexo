@@ -21,6 +21,7 @@ services:
   postgres:
     image: postgres:17.12-alpine
     restart: unless-stopped
+    cap_drop: [NET_RAW]
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in /opt/rexo/.env}
       REXO_DB_APP_PASSWORD: ${REXO_DB_APP_PASSWORD:?Set REXO_DB_APP_PASSWORD in /opt/rexo/.env}
@@ -46,14 +47,24 @@ services:
   redis:
     image: redis:7.4.12-alpine
     restart: unless-stopped
+    cap_drop: [NET_RAW]
     environment:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in /opt/rexo/.env}
-    # The password is read from the environment inside the container so it
-    # does not show up in the container's command line.
+      REDIS_WEBMAIL_PASSWORD: ${REDIS_WEBMAIL_PASSWORD:?Set REDIS_WEBMAIL_PASSWORD in /opt/rexo/.env}
+    # The passwords are read from the environment inside the container so
+    # they do not show up in the container's command line.
+    #
+    # Two users: the default one (API and Rspamd) and "webmail", which may
+    # only touch keys starting rexo:webmail: and cannot run administrative
+    # commands. A compromised webmail cannot read or forge admin sessions.
     command:
       - sh
       - -c
-      - exec redis-server --requirepass "$$REDIS_PASSWORD" --appendonly yes --dir /data
+      - >-
+        exec redis-server
+        --requirepass "$$REDIS_PASSWORD"
+        --user webmail on ">$$REDIS_WEBMAIL_PASSWORD" "~rexo:webmail:*" resetchannels "+@all" "-@admin" "-@dangerous" "+info"
+        --appendonly yes --dir /data
     volumes:
       - redis:/data
     networks: [rexo]
@@ -70,6 +81,7 @@ services:
     build:
       context: ../apps/api
     restart: unless-stopped
+    cap_drop: [NET_RAW]
     environment:
       NODE_ENV: production
       PORT: "4000"
@@ -85,11 +97,16 @@ services:
       REXO_QUEUE_AGENT_TOKEN: ${REXO_QUEUE_AGENT_TOKEN:?Set REXO_QUEUE_AGENT_TOKEN in /opt/rexo/.env}
       RSPAMD_CONTROLLER_PASSWORD: ${RSPAMD_CONTROLLER_PASSWORD:?Set RSPAMD_CONTROLLER_PASSWORD in /opt/rexo/.env}
       REXO_ANTIVIRUS: ${REXO_ANTIVIRUS:-0}
+      REXO_RSPAMD_URL: http://rspamd-ctl:11334
     volumes:
       - dkim:/var/lib/rexo/dkim
       # Mailbox storage usage, written by Dovecot.
       - usage:/var/lib/rexo/usage:ro
-    networks: [rexo]
+    networks:
+      rexo: {}
+      rspamdctl: {}
+      # Only to report whether the virus scanner is up (TCP check on 3310).
+      av: {}
     depends_on:
       postgres:
         condition: service_healthy
@@ -115,6 +132,7 @@ services:
     build:
       context: ../apps/admin
     restart: unless-stopped
+    cap_drop: [NET_RAW]
     environment:
       NODE_ENV: production
       PORT: "3000"
@@ -146,15 +164,18 @@ services:
     build:
       context: ../apps/webmail
     restart: unless-stopped
+    cap_drop: [NET_RAW]
     environment:
       NODE_ENV: production
       PORT: "3001"
       HOSTNAME: 0.0.0.0
       REXO_HOSTNAME: ${REXO_HOSTNAME:?Set REXO_HOSTNAME in /opt/rexo/.env}
       REXO_VERSION: ${REXO_VERSION:-unknown}
-      REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in /opt/rexo/.env}
-      REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
-      REXO_SECRET_KEY: ${REXO_SECRET_KEY:?Set REXO_SECRET_KEY in /opt/rexo/.env}
+      # Webmail has its own Redis user and its own key, so it holds none of
+      # the API's secrets (TOTP seeds and DKIM keys are encrypted with
+      # REXO_SECRET_KEY).
+      REDIS_URL: redis://webmail:${REDIS_WEBMAIL_PASSWORD:?Set REDIS_WEBMAIL_PASSWORD in /opt/rexo/.env}@redis:6379
+      REXO_SECRET_KEY: ${REXO_WEBMAIL_SECRET_KEY:?Set REXO_WEBMAIL_SECRET_KEY in /opt/rexo/.env}
       IMAP_HOST: dovecot
       IMAP_PORT: "143"
       SMTP_HOST: postfix
@@ -189,6 +210,7 @@ services:
     build:
       context: ./postfix
     restart: unless-stopped
+    cap_drop: [NET_RAW]
     # tini reaps the helper processes the entrypoint starts next to Postfix.
     init: true
     environment:
@@ -211,6 +233,8 @@ services:
       # quota check. Nothing else is attached to it.
       mailcore:
         aliases: [postfix-core]
+      # Private link to Rspamd's milter (11332). Only Postfix and Rspamd.
+      milter: {}
     # The database must be ready. Dovecot and Rspamd only need to have been
     # started: Postfix answers "try again later" while either is unreachable,
     # so nothing is lost, and one unhealthy mail service does not stop the
@@ -238,6 +262,7 @@ services:
     build:
       context: ./dovecot
     restart: unless-stopped
+    cap_drop: [NET_RAW]
     init: true
     environment:
       REXO_HOSTNAME: ${REXO_HOSTNAME:?Set REXO_HOSTNAME in /opt/rexo/.env}
@@ -257,6 +282,8 @@ services:
       # this network's address, so only Postfix can reach them.
       mailcore:
         aliases: [dovecot-core]
+      # Rspamd's controller, for training on Junk moves.
+      rspamdctl: {}
     depends_on:
       postgres:
         condition: service_healthy
@@ -272,6 +299,7 @@ services:
   rspamd:
     image: rspamd/rspamd:4.3.2
     restart: unless-stopped
+    cap_drop: [NET_RAW]
     environment:
       # Rspamd only exposes RSPAMD_-prefixed variables to its config
       # templates, with the prefix removed (RSPAMD_REXO_X becomes env.REXO_X).
@@ -291,7 +319,16 @@ services:
       - ./rspamd/local.d:/etc/rspamd/local.d:ro
       - ./rspamd/override.d:/etc/rspamd/override.d:ro
       - ./rspamd/rspamd.local.lua:/etc/rspamd/rspamd.local.lua:ro
-    networks: [rexo]
+    # Rspamd's workers bind only to the addresses below (override.d), never
+    # to its address on rexo_internal, so webmail, admin and Caddy cannot
+    # reach them. rexo_internal is only for Redis and outbound DNS.
+    networks:
+      rexo: {}
+      milter:
+        aliases: [rspamd-milter]
+      rspamdctl:
+        aliases: [rspamd-ctl]
+      av: {}
     depends_on:
       redis:
         condition: service_healthy
@@ -315,11 +352,13 @@ services:
     image: clamav/clamav:1.5.5-debian
     profiles: [antivirus]
     restart: unless-stopped
+    cap_drop: [NET_RAW]
     volumes:
       # Keeps the signature database across restarts; re-downloading it on
       # every start gets a server rate-limited by the ClamAV mirrors.
       - clamav:/var/lib/clamav
-    networks: [rexo]
+    # Only Rspamd talks to it. Not internal: freshclam downloads signatures.
+    networks: [av]
     # clamd holds two copies of the signature database while it reloads.
     # ClamAV's own documentation asks for 3 GiB at least and prefers 4.
     mem_limit: 4g
@@ -329,6 +368,7 @@ services:
   caddy:
     image: caddy:2.11.9-alpine
     restart: unless-stopped
+    cap_drop: [NET_RAW]
     environment:
       REXO_HOSTNAME: ${REXO_HOSTNAME:?Set REXO_HOSTNAME in /opt/rexo/.env}
       ACME_EMAIL: ${ACME_EMAIL:-}
@@ -369,6 +409,17 @@ networks:
     # No route to the outside world; Postfix and Dovecot reach the internet
     # and the other services through rexo_internal.
     internal: true
+  milter:
+    name: rexo_milter
+    driver: bridge
+    internal: true
+  rspamdctl:
+    name: rexo_rspamdctl
+    driver: bridge
+    internal: true
+  av:
+    name: rexo_av
+    driver: bridge
 
 volumes:
   pgdata:

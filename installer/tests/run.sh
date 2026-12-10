@@ -494,7 +494,7 @@ test_env_generation() {
     [[ "$value" =~ ^[0-9a-f]+$ ]] || fail "$key is not hex"
   done
   # Every secret is different from every other one.
-  assert_eq "$(for key in $ENV_SECRET_KEYS; do env_get "$WORK/env1" "$key"; echo; done | sort -u | wc -l | tr -d ' ')" 8 "secrets are unique"
+  assert_eq "$(for key in $ENV_SECRET_KEYS; do env_get "$WORK/env1" "$key"; echo; done | sort -u | wc -l | tr -d ' ')" 10 "secrets are unique"
 }
 
 test_env_idempotent() {
@@ -1000,11 +1000,11 @@ test_full_install_then_rerun() {
   assert_contains "$(cat "$WORK/install.log")" "setup?token=[redacted]"
 
   # Second run: an update. Secrets must survive, the source must move on.
-  first_env="$(grep -E '^(POSTGRES|REDIS|RSPAMD|REXO_DB|REXO_SECRET|REXO_BOOTSTRAP|REXO_QUEUE)' "$home/.env")"
+  first_env="$(grep -E '^(POSTGRES|REDIS|RSPAMD|REXO_DB|REXO_SECRET|REXO_WEBMAIL|REXO_BOOTSTRAP|REXO_QUEUE)' "$home/.env")"
   out="$(EXTRA_STUBS="$DOCKER_STUBS" STUB_TARBALL="$WORK/full-two.tar.gz" \
     run_installer ubuntu-24.04 "$home" --yes --antivirus --ref main)" || fail "re-run failed: $out"
   assert_contains "$out" "already installed here"
-  assert_eq "$(grep -E '^(POSTGRES|REDIS|RSPAMD|REXO_DB|REXO_SECRET|REXO_BOOTSTRAP|REXO_QUEUE)' "$home/.env")" "$first_env" "secrets unchanged by a re-run"
+  assert_eq "$(grep -E '^(POSTGRES|REDIS|RSPAMD|REXO_DB|REXO_SECRET|REXO_WEBMAIL|REXO_BOOTSTRAP|REXO_QUEUE)' "$home/.env")" "$first_env" "secrets unchanged by a re-run"
   assert_eq "$(env_get "$home/.env" REXO_HOSTNAME)" mail.example.org "hostname remembered"
   assert_eq "$(env_get "$home/.env" ACME_EMAIL)" admin@example.org "email remembered"
   assert_eq "$(env_get "$home/.env" REXO_ANTIVIRUS)" 1 "antivirus turned on"

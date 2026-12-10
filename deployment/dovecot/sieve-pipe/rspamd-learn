@@ -44,7 +44,7 @@ if [[ ! -r "$password_file" ]]; then
 fi
 password="$(< "$password_file")"
 
-if ! output="$(rspamc -h rspamd:11334 -P "$password" -t 15 "$command" < "$message" 2>&1)"; then
+if ! output="$(rspamc -h rspamd-ctl:11334 -P "$password" -t 15 "$command" < "$message" 2>&1)"; then
   note "${command} was not accepted: ${output}"
 fi
 exit 0
