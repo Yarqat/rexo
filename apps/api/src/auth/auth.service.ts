@@ -8,6 +8,7 @@ import {
   type MeDto,
   type MfaConfirmedDto,
   type MfaEnrollDto,
+  type MfaRemoveDto,
   toAdminProfile,
   toRoleDto,
 } from './auth.dto';
@@ -37,6 +38,8 @@ export class AuthService {
 
   async login(dto: LoginDto, ctx: LoginContext): Promise<{ me: MeDto; session: NewSession }> {
     const email = dto.email.trim().toLowerCase();
+    // Only locks on this client are checked up front. An account-wide lock
+    // never refuses the right password and code (see LoginThrottleService).
     await this.throttle.assertNotLocked(email, ctx.ip);
 
     const admin = await this.prisma.admin.findUnique({ where: { email }, include: { roles: true } });
@@ -184,7 +187,36 @@ export class AuthService {
     return { mfaEnabled: true, recoveryCodes: recovery.codes };
   }
 
-  async mfaRemove(actor: Actor, ctx: AuditContext): Promise<void> {
+  /**
+   * Turns two-step sign-in off for the caller. Needs the current password or
+   * a current code (a recovery code works too), so someone who finds an
+   * unlocked browser cannot quietly remove the second factor.
+   */
+  async mfaRemove(actor: Actor, dto: MfaRemoveDto, ctx: AuditContext): Promise<void> {
+    const admin = await this.prisma.admin.findUnique({ where: { id: actor.adminId } });
+    if (!admin) throw notFound('Your account');
+    const code = dto.code?.trim();
+    const password = dto.currentPassword ?? '';
+    if (!code && !password) {
+      throw validationFailed(
+        { currentPassword: 'Enter your current password, or a code from your authenticator app, to turn off two-step sign-in.' },
+        'Confirm it is you before turning off two-step sign-in.',
+      );
+    }
+    let confirmed = false;
+    if (password) confirmed = await this.passwords.verifyAdminPassword(admin.passwordHash, password);
+    if (!confirmed && code && admin.totpSecretEnc) {
+      confirmed = await this.checkSecondFactor(admin.id, admin.totpSecretEnc, admin.recoveryCodeHashes, code);
+    }
+    if (!confirmed) {
+      throw validationFailed(
+        {
+          ...(password ? { currentPassword: 'This password is not correct.' } : {}),
+          ...(code ? { code: 'This code is not correct or has expired.' } : {}),
+        },
+        'Two-step sign-in was not turned off: the password or code is not correct.',
+      );
+    }
     await this.prisma.admin.update({
       where: { id: actor.adminId },
       data: { totpSecretEnc: null, totpPendingSecretEnc: null, totpEnabledAt: null, recoveryCodeHashes: [] },

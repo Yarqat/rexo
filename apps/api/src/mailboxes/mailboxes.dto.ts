@@ -106,7 +106,11 @@ export class DeletedMailboxDto {
   ok!: boolean;
   /** Always true: deleting a mailbox never deletes its mail. */
   mailKeptOnDisk!: boolean;
-  /** Where the mail still is, relative to /var/vmail on the server. */
+  /**
+   * Where the mail still is, relative to /var/vmail on the server:
+   * `<domain id>/<mailbox id>/` (mailboxes created before Rexo named folders
+   * by id keep `<domain>/<local part>/`).
+   */
   maildir!: string;
   /** What happened and what to do about the mail that is left. */
   message!: string;

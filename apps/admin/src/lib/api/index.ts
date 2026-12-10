@@ -42,6 +42,7 @@ import type {
   Me,
   MfaConfirmed,
   MfaEnrollment,
+  MfaRemoveInput,
   Ok,
   Organization,
   OrganizationCreateInput,
@@ -79,7 +80,8 @@ export function createApi(http: Http) {
       mfaEnroll: () => http.post<MfaEnrollment>("/auth/mfa/enroll"),
       /** Turns two-step sign-in on and returns the recovery codes, once. */
       mfaConfirm: (code: string) => http.post<MfaConfirmed>("/auth/mfa/confirm", { body: { code } }),
-      mfaRemove: () => http.delete<Ok>("/auth/mfa"),
+      /** Needs the current password, or a current code from the authenticator app (a recovery code also works). */
+      mfaRemove: (input: MfaRemoveInput) => http.delete<Ok>("/auth/mfa", { body: input }),
     },
 
     organizations: {
@@ -140,9 +142,15 @@ export function createApi(http: Http) {
        */
       update: (adminId: string, input: AdminUpdateInput) => http.patch<Admin>(`/admins/${id(adminId)}`, { body: input }),
       remove: (adminId: string) => http.delete<Ok>(`/admins/${id(adminId)}`),
+      /** Another administrator's API tokens, for owners and for organisation administrators within their scope. */
+      tokens: (adminId: string, params?: ListParams) =>
+        http.get<Paged<ApiToken>>(`/admins/${id(adminId)}/api-tokens`, { query: params }),
+      /** Revokes one of another administrator's API tokens. It stops working at once. */
+      removeToken: (adminId: string, tokenId: string) =>
+        http.delete<Ok>(`/admins/${id(adminId)}/api-tokens/${id(tokenId)}`),
     },
 
-    /** The caller's own tokens. */
+    /** The caller's own tokens. Creating one needs the caller's current password. */
     tokens: {
       list: (params?: ListParams) => http.get<Paged<ApiToken>>("/api-tokens", { query: params }),
       create: (input: ApiTokenCreateInput) => http.post<CreatedApiToken>("/api-tokens", { body: input }),

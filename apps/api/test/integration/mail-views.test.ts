@@ -1,5 +1,10 @@
+import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { verify as bcryptVerify } from '@node-rs/bcrypt';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
 import { type Client, startApp, type TestApp, verifyDomain } from './harness';
 
 interface MailboxRow {
@@ -117,7 +122,8 @@ describe('the four mail views', () => {
       email: 'hana@example.org',
       password: expect.stringMatching(/^\{BLF-CRYPT\}\$2b\$12\$[./A-Za-z0-9]{53}$/),
       quota_bytes: 250n * 1024n * 1024n,
-      maildir: 'example.org/hana/',
+      // Named by ids, which are never reused, not by address.
+      maildir: `${domainA.id}/${hana.id}/`,
       can_login: true,
       can_send: true,
     });
@@ -128,7 +134,7 @@ describe('the four mail views', () => {
 
     const second = await mailbox('omar.k@example.org');
     expect(second.quota_bytes).toBe(0n);
-    expect(second.maildir).toBe('example.org/omar.k/');
+    expect(second.maildir).toBe(`${domainA.id}/${omar.id}/`);
   });
 
   it('follow a password change', async () => {
@@ -138,9 +144,10 @@ describe('the four mail views', () => {
     expect(await bcryptVerify('hana-password-123', hash)).toBe(false);
   });
 
-  it('let a mailbox on an unverified domain sign in but not send, and keep the domain out of mail_domains', async () => {
+  it('let a mailbox on an unverified domain neither sign in nor send, and keep the domain out of mail_domains', async () => {
     await owner.post('/mailboxes', { domainId: pending.id, localPart: 'early', password: 'early-password-123' });
-    expect(await mailbox('early@pending.example.org')).toMatchObject({ can_login: true, can_send: false });
+    // Nobody has shown they own the name yet, so nothing on it is usable.
+    expect(await mailbox('early@pending.example.org')).toMatchObject({ can_login: false, can_send: false });
     expect(await domains()).not.toContain('pending.example.org');
     expect(await senders()).not.toContain('early@pending.example.org as early@pending.example.org');
   });
@@ -277,9 +284,90 @@ describe('the four mail views', () => {
     expect(await aliases()).toEqual([]);
   });
 
+  it('give a mailbox re-created on a deleted and re-added domain a new, empty folder, even in another organisation', async () => {
+    const before = await mailbox('zoe@example.com');
+    expect(before.maildir).toMatch(new RegExp(`^${domainB.id}/[0-9a-f-]{36}/$`));
+    await owner.delete(`/domains/${domainB.id}?force=true`);
+    // Someone else adds the same name and the same address. Even once
+    // verified, it must not open the mail the old mailbox left on disk.
+    const again = (await owner.post('/domains', { organizationId: orgA, name: 'example.com' })).body;
+    await owner.post('/mailboxes', { domainId: again.id, localPart: 'zoe', password: 'new-zoe-password-1' });
+    expect(await mailbox('zoe@example.com')).toMatchObject({ can_login: false });
+    await verifyDomain(t, owner, again);
+    const after = await mailbox('zoe@example.com');
+    expect(after.can_login).toBe(true);
+    expect(after.maildir).not.toBe(before.maildir);
+    expect(after.maildir.startsWith(`${domainB.id}/`)).toBe(false);
+    expect(after.maildir.startsWith(`${again.id}/`)).toBe(true);
+  });
+
+  it('keep the folder of a mailbox made before folders were named by id', async () => {
+    const zoe = await t.db.mailbox.findUniqueOrThrow({ where: { address: 'zoe@example.com' } });
+    await t.db.mailbox.update({ where: { id: zoe.id }, data: { legacyMaildir: 'example.com/zoe/' } });
+    expect((await mailbox('zoe@example.com')).maildir).toBe('example.com/zoe/');
+    const deleted = await owner.delete(`/mailboxes/${zoe.id}`);
+    expect(deleted.body.maildir).toBe('example.com/zoe/');
+    // Created again, the address gets a fresh folder.
+    await owner.post('/mailboxes', { domainId: zoe.domainId, localPart: 'zoe', password: 'newer-zoe-password-1' });
+    const fresh = await t.db.mailbox.findUniqueOrThrow({ where: { address: 'zoe@example.com' } });
+    expect(fresh.legacyMaildir).toBeNull();
+    expect((await mailbox('zoe@example.com')).maildir).toBe(`${zoe.domainId}/${fresh.id}/`);
+  });
+
   it('refuse mixed-case or empty data even if something bypassed the API', async () => {
     await expect(t.db.$executeRawUnsafe(`UPDATE domains SET name = 'Example.COM' WHERE name = 'example.com'`)).rejects.toThrow(/domains_name_lowercase/);
     await expect(t.db.$executeRawUnsafe(`UPDATE mailboxes SET address = 'Zoe@example.com' WHERE address = 'zoe@example.com'`)).rejects.toThrow(/mailboxes_address_lowercase/);
     await expect(t.db.$executeRawUnsafe(`UPDATE mailboxes SET quota_mb = -1`)).rejects.toThrow(/mailboxes_quota_not_negative/);
+  });
+});
+
+/**
+ * Upgrading a server that already has mailboxes: their mail is in
+ * <domain>/<local part>/, and it must stay reachable after the migration
+ * that names new folders by id.
+ */
+describe('the migration to folders named by id', () => {
+  const run = promisify(execFile);
+  const migrations = path.resolve(__dirname, '../../prisma/migrations');
+
+  it('keeps existing mailboxes in their old folder and gives new ones an id folder', async () => {
+    const services = inject('services');
+    const psql = path.join(services.pgBin, 'psql');
+    const base = ['-h', '127.0.0.1', '-p', String(services.pgPort), '-v', 'ON_ERROR_STOP=1', '-qAt'];
+    const db = `rexo_up_${randomBytes(6).toString('hex')}`;
+    await run(psql, [...base, '-U', 'postgres', '-d', 'postgres', '-c', `CREATE DATABASE ${db} OWNER rexo_app`]);
+    const sql = async (text: string, user = 'rexo_app'): Promise<string> =>
+      (await run(psql, [...base, '-U', user, '-d', db, '-c', text])).stdout.trim();
+    const apply = (name: string): Promise<unknown> =>
+      run(psql, [...base, '-U', 'rexo_app', '-d', db, '-f', path.join(migrations, name, 'migration.sql')]);
+    try {
+      const names = (await readdir(migrations)).filter((n) => /^\d+_/.test(n)).sort();
+      const target = names.indexOf('20261211000400_maildir_by_id');
+      expect(target).toBeGreaterThan(0);
+      for (const name of names.slice(0, target)) await apply(name);
+
+      await sql(`
+        INSERT INTO organizations (id, name, slug) VALUES ('11111111-1111-4111-8111-111111111111', 'Old', 'old');
+        INSERT INTO domains (id, organization_id, name, verification_token, verified_at)
+          VALUES ('22222222-2222-4222-8222-222222222222', '11111111-1111-4111-8111-111111111111', 'old.example', 't', now());
+        INSERT INTO mailboxes (id, domain_id, local_part, address, password_hash)
+          VALUES ('33333333-3333-4333-8333-333333333333', '22222222-2222-4222-8222-222222222222', 'ann', 'ann@old.example', 'x');`);
+      expect(await sql(`SELECT maildir FROM mail_mailboxes`, 'rexo_mail')).toBe('old.example/ann/');
+
+      for (const name of names.slice(target)) await apply(name);
+      expect(await sql(`SELECT maildir || ' ' || can_login FROM mail_mailboxes`, 'rexo_mail')).toBe('old.example/ann/ true');
+
+      await sql(`
+        INSERT INTO mailboxes (id, domain_id, local_part, address, password_hash)
+          VALUES ('44444444-4444-4444-8444-444444444444', '22222222-2222-4222-8222-222222222222', 'ben', 'ben@old.example', 'x');`);
+      expect(await sql(`SELECT maildir FROM mail_mailboxes WHERE email = 'ben@old.example'`, 'rexo_mail')).toBe(
+        '22222222-2222-4222-8222-222222222222/44444444-4444-4444-8444-444444444444/',
+      );
+      // The mail role still reads the views, and only the views.
+      expect(await sql(`SELECT count(*) FROM mail_domains`, 'rexo_mail')).toBe('1');
+      await expect(sql(`SELECT legacy_maildir FROM mailboxes`, 'rexo_mail')).rejects.toThrow(/permission denied/);
+    } finally {
+      await run(psql, [...base, '-U', 'postgres', '-d', 'postgres', '-c', `DROP DATABASE IF EXISTS ${db} WITH (FORCE)`]);
+    }
   });
 });

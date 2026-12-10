@@ -142,7 +142,8 @@ export function VerifyPanel({ domain, onVerified }: { domain: Domain; onVerified
       <p className="prose-body text-[0.95rem] text-ink/85">
         Sign in to the company where you manage <strong className="font-semibold text-ink">{domain.displayName}</strong> (your domain
         registrar or DNS provider) and add one new record with the values below. It proves the domain is yours. It does not change how your
-        mail or website work.
+        mail or website work. Its mailboxes can sign in only once the domain is verified. A domain that is not verified within 7 days of
+        being added is removed, together with any mailboxes and aliases made for it.
       </p>
       <div className="grid gap-4">
         <CopyValue label="Type" value="TXT" copyLabel="Copy record type" />

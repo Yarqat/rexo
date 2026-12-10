@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { type Client, startApp, type TestApp, verifyDomain } from './harness';
+import { type Client, OWNER, startApp, type TestApp, verifyDomain } from './harness';
 
 interface Tenant {
   orgId: string;
@@ -265,11 +265,11 @@ describe('tenant isolation', () => {
     });
 
     it('cannot change someone else’s API tokens, and a token carries the same limits', async () => {
-      const ownerToken = await owner.post('/api-tokens', { name: 'Owner token' }, { allowSecrets: true });
+      const ownerToken = await owner.post('/api-tokens', { name: 'Owner token', currentPassword: OWNER.password }, { allowSecrets: true });
       expect((await a.admin.get('/api-tokens')).body.total).toBe(0);
       expect((await a.admin.delete(`/api-tokens/${ownerToken.body.id}`)).status).toBe(404);
 
-      const mine = await a.admin.post('/api-tokens', { name: 'Alpha script' }, { allowSecrets: true });
+      const mine = await a.admin.post('/api-tokens', { name: 'Alpha script', currentPassword: 'tenant-admin-pass-1' }, { allowSecrets: true });
       const script = t.client();
       script.bearer = mine.body.token;
       expect((await script.get('/domains')).body.items.map((d: { name: string }) => d.name)).toEqual(['alpha.example.org', 'alpha2.example.org']);
@@ -297,9 +297,81 @@ describe('tenant isolation', () => {
       expect((await a.admin.post(`/domains/${a.domain.id}/dkim/rotate`)).status).toBe(200);
     });
 
-    it('cannot claim a domain name another organisation already has', async () => {
+    it('cannot claim a domain name another organisation has verified, and is not told that it is hosted here', async () => {
       const res = await a.admin.post('/domains', { name: 'bravo.example.com' });
       expect(res.status).toBe(409);
+      expect(res.body.error).toMatchObject({
+        code: 'domain_unavailable',
+        message: 'This domain cannot be added.',
+        fields: { name: 'This domain cannot be added.' },
+      });
+      expect(JSON.stringify(res.body)).not.toMatch(/bravo|server|organi[sz]ation|already/i);
+      // The owner, who sees every organisation anyway, is told the real reason.
+      const asOwner = await owner.post('/domains', { organizationId: a.orgId, name: 'bravo.example.com' });
+      expect(asOwner.status).toBe(409);
+      expect(asOwner.body.error.code).toBe('domain_exists');
+      expect(asOwner.body.error.message).toMatch(/another organisation/);
+      // Its own domains get the plain answer.
+      const own = await a.admin.post('/domains', { name: 'alpha.example.org' });
+      expect(own.status).toBe(409);
+      expect(own.body.error.code).toBe('domain_exists');
+      expect(await t.db.domain.count({ where: { name: 'bravo.example.com', organizationId: b.orgId } })).toBe(1);
+    });
+
+    it('takes over a name another organisation has only added as pending, and tells that organisation without naming who', async () => {
+      const squat = await b.admin.post('/domains', { name: 'squatted.example.net' });
+      expect(squat.status).toBe(201);
+      await b.admin.post('/mailboxes', { domainId: squat.body.id, localPart: 'early', password: 'early-password-123' });
+
+      const claimed = await a.admin.post('/domains', { name: 'squatted.example.net' });
+      expect(claimed.status).toBe(201);
+      expect(claimed.body.organizationId).toBe(a.orgId);
+      expect(claimed.body.status).toBe('pending');
+      expect(claimed.body.verificationToken).not.toBe(squat.body.verificationToken);
+      // Bravo's pending entry is gone, with what was in it.
+      expect((await b.admin.get(`/domains/${squat.body.id}`)).status).toBe(404);
+      expect(await t.db.mailbox.count({ where: { address: 'early@squatted.example.net' } })).toBe(0);
+
+      const released = (await b.admin.get('/audit?action=domain.release')).body.items;
+      expect(released).toHaveLength(1);
+      expect(released[0]).toMatchObject({ actor: 'system', target: 'squatted.example.net', ip: null });
+      expect(JSON.stringify(released[0])).not.toMatch(/alpha/i);
+      const created = await t.db.auditEvent.findFirstOrThrow({ where: { action: 'domain.create', targetId: claimed.body.id } });
+      expect(created).toMatchObject({ organizationId: a.orgId, details: { replacedPendingDomainId: squat.body.id } });
+
+      // Once verified, it can no longer be taken.
+      await verifyDomain(t, a.admin, claimed.body);
+      expect((await b.admin.post('/domains', { name: 'squatted.example.net' })).status).toBe(409);
+      await owner.delete(`/domains/${claimed.body.id}`);
+    });
+  });
+
+  describe('other administrators’ API tokens', () => {
+    it('an organisation administrator sees and revokes those of the administrators they manage', async () => {
+      const made = await domainAdmin.post('/api-tokens', { name: 'Domain script', currentPassword: 'domain-admin-pass-1' }, { allowSecrets: true });
+      expect(made.status).toBe(201);
+      const list = await a.admin.get(`/admins/${domainAdminId}/api-tokens`);
+      expect(list.status).toBe(200);
+      expect(list.body.items.map((x: { name: string }) => x.name)).toEqual(['Domain script']);
+      expect((await a.admin.delete(`/admins/${domainAdminId}/api-tokens/${made.body.id}`)).status).toBe(200);
+      const script = t.client();
+      script.bearer = made.body.token;
+      expect((await script.get('/auth/me')).status).toBe(401);
+    });
+
+    it('but not those of another organisation’s administrators, or the owner’s', async () => {
+      const bToken = await b.admin.post('/api-tokens', { name: 'Bravo script', currentPassword: 'tenant-admin-pass-1' }, { allowSecrets: true });
+      const ownerId = (await owner.get('/auth/me')).body.admin.id;
+      expect((await a.admin.get(`/admins/${b.adminId}/api-tokens`)).status).toBe(404);
+      expect((await a.admin.delete(`/admins/${b.adminId}/api-tokens/${bToken.body.id}`)).status).toBe(404);
+      expect((await a.admin.get(`/admins/${ownerId}/api-tokens`)).status).toBe(404);
+      // A token id under an administrator one may manage does not reach someone else's token.
+      expect((await a.admin.delete(`/admins/${domainAdminId}/api-tokens/${bToken.body.id}`)).status).toBe(404);
+      // A domain administrator manages nobody's.
+      expect((await domainAdmin.get(`/admins/${a.adminId}/api-tokens`)).status).toBe(403);
+      expect(await t.db.apiToken.count({ where: { id: bToken.body.id } })).toBe(1);
+      // The owner sees everyone's.
+      expect((await owner.get(`/admins/${b.adminId}/api-tokens`)).body.total).toBe(1);
     });
   });
 

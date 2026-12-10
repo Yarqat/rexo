@@ -11,6 +11,12 @@ export class CreateApiTokenDto {
   @IsOptional()
   @IsISO8601()
   expiresAt?: string;
+
+  /** Your current password. A token can do anything you can, so making one needs it. */
+  @IsString()
+  @MinLength(1)
+  @MaxLength(1000)
+  currentPassword!: string;
 }
 
 export class ApiTokenDto {

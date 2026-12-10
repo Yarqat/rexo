@@ -59,20 +59,24 @@ model Domain {
 }
 
 model Mailbox {
-  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  domainId     String   @map("domain_id") @db.Uuid
-  localPart    String   @map("local_part")
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId      String   @map("domain_id") @db.Uuid
+  localPart     String   @map("local_part")
   /// Lowercase full address, kept denormalised so uniqueness is one index.
-  address      String   @unique
-  displayName  String   @default("") @map("display_name")
+  address       String   @unique
+  displayName   String   @default("") @map("display_name")
   /// Bare bcrypt hash ($2b$12$...). The mail view adds the {BLF-CRYPT} prefix.
-  passwordHash String   @map("password_hash")
+  passwordHash  String   @map("password_hash")
   /// 0 means unlimited.
-  quotaMb      Int      @default(0) @map("quota_mb")
-  canLogin     Boolean  @default(true) @map("can_login")
-  canSend      Boolean  @default(true) @map("can_send")
-  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  quotaMb       Int      @default(0) @map("quota_mb")
+  canLogin      Boolean  @default(true) @map("can_login")
+  canSend       Boolean  @default(true) @map("can_send")
+  /// Folder (relative to /var/vmail) of a mailbox created before folders were
+  /// named by id. Set only by the migration that made that change; every
+  /// newer mailbox lives in <domain id>/<mailbox id>/. Never write it.
+  legacyMaildir String?  @map("legacy_maildir")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
 

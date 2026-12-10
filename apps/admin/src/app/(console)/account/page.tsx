@@ -3,7 +3,7 @@
 import { CircleCheck, KeyRound, LogOut, ShieldCheck, ShieldOff, Smartphone, TriangleAlert } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useAuth, useMe } from "@/components/auth";
-import { ConfirmDialog } from "@/components/dialog";
+import { FormDialog } from "@/components/dialog";
 import { useScope } from "@/components/shell";
 import { useToast } from "@/components/toast";
 import {
@@ -26,7 +26,7 @@ import { formatDateTime } from "@/lib/format";
 import { useAction } from "@/lib/hooks";
 import { describeRoles } from "@/lib/permissions";
 import { groupSecret, qrMatrix } from "@/lib/qr";
-import { checkPassword, checkTotp, collect, required } from "@/lib/validate";
+import { checkPassword, checkSecondFactor, checkTotp, collect, required } from "@/lib/validate";
 
 /** Drawn here in the browser: the address holds the secret and must not leave it. */
 function QrCode({ value }: { value: string }) {
@@ -260,6 +260,88 @@ function PasswordForm({ adminId }: { adminId: string }) {
   );
 }
 
+type RemoveMfaField = "currentPassword" | "code";
+
+/**
+ * Turning two-step sign-in off needs proof that the person at the keyboard
+ * owns the account: the password, or a code from the authenticator app.
+ * An unlocked browser alone is not enough.
+ */
+function RemoveMfaDialog({ email, onClose, onRemoved }: { email: string; onClose: () => void; onRemoved: () => Promise<void> }) {
+  const [method, setMethod] = useState<RemoveMfaField>("currentPassword");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [errors, setErrors] = useState<Partial<Record<RemoveMfaField, string>>>({});
+  const remove = useAction(api.auth.mfaRemove);
+
+  const submit = async () => {
+    const problem =
+      method === "currentPassword" ? (currentPassword ? null : "Enter your current password.") : checkSecondFactor(code);
+    setErrors(problem ? { [method]: problem } : {});
+    if (problem) return;
+    const result = await remove.run(
+      method === "currentPassword" ? { currentPassword } : { code: code.replace(/\s/g, "") },
+    );
+    if (result.ok) await onRemoved();
+  };
+
+  const switchTo = (next: RemoveMfaField) => {
+    setMethod(next);
+    setErrors({});
+    remove.reset();
+  };
+
+  return (
+    <FormDialog
+      open
+      onClose={onClose}
+      onSubmit={() => void submit()}
+      title="Turn off two-step sign-in?"
+      submitLabel="Turn off"
+      busy={remove.busy}
+      size="sm"
+      description={
+        <>
+          Your account <strong className="font-semibold text-ink">{email}</strong> will be protected by its password alone. The code in your
+          authenticator app and your recovery codes will stop working, and other browsers signed in to your account will be signed out.
+        </>
+      }
+    >
+      {method === "currentPassword" ? (
+        <PasswordField
+          label="Your current password"
+          value={currentPassword}
+          onChange={setCurrentPassword}
+          autoComplete="current-password"
+          error={errors.currentPassword ?? remove.error?.fields.currentPassword}
+        />
+      ) : (
+        <TextField
+          label="Code from your authenticator app"
+          value={code}
+          onChange={setCode}
+          autoComplete="one-time-code"
+          maxLength={11}
+          mono
+          error={errors.code ?? remove.error?.fields.code ?? remove.error?.fields.currentPassword}
+          hint="The 6-digit code the app shows now, or one of your recovery codes."
+        />
+      )}
+      <div>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => switchTo(method === "currentPassword" ? "code" : "currentPassword")}
+          disabled={remove.busy}
+        >
+          {method === "currentPassword" ? "Use a code from the app instead" : "Use your password instead"}
+        </Button>
+      </div>
+      <FormError error={remove.error} known={["currentPassword", "code"]} />
+    </FormDialog>
+  );
+}
+
 export default function AccountPage() {
   const me = useMe();
   const { refresh, signOut } = useAuth();
@@ -372,20 +454,17 @@ export default function AccountPage() {
         </Card>
       </div>
 
-      <ConfirmDialog
-        open={confirmRemove}
-        onClose={() => setConfirmRemove(false)}
-        title="Turn off two-step sign-in?"
-        confirmLabel="Turn off"
-        onConfirm={async () => {
-          await api.auth.mfaRemove();
-          toast("Two-step sign-in is off.");
-          await refresh();
-        }}
-      >
-        Your account <strong>{me.admin.email}</strong> will be protected by its password alone. The code in your authenticator app and your
-        recovery codes will stop working, and other browsers signed in to your account will be signed out.
-      </ConfirmDialog>
+      {confirmRemove ? (
+        <RemoveMfaDialog
+          email={me.admin.email}
+          onClose={() => setConfirmRemove(false)}
+          onRemoved={async () => {
+            setConfirmRemove(false);
+            toast("Two-step sign-in is off.");
+            await refresh();
+          }}
+        />
+      ) : null}
     </>
   );
 }

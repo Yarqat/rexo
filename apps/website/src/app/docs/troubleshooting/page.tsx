@@ -112,7 +112,7 @@ sudo rexo doctor              # check the whole server`}</Code>
           <>Use the <strong>full email address</strong> as the username, in webmail and in mail apps, for both incoming and outgoing mail.</>,
           "Use the server's hostname as the server name, with port 993 (SSL/TLS) for IMAP and 465 (SSL/TLS) or 587 (STARTTLS) for SMTP. Unencrypted connections are refused.",
           "Check that the mailbox's Can sign in switch is on, and that its domain and organisation are not suspended. A blocked mailbox gets the same message as a wrong password.",
-          "The domain must be verified for the mailbox to receive and send.",
+          "The domain must be verified for the mailbox to sign in, receive and send. Mailboxes on a domain that is not verified yet cannot sign in.",
           "After many wrong passwords sign-in is paused for a few minutes. Wait, then try once with the right password.",
           "If the password is forgotten, an administrator sets a new one: Mailboxes, Manage, Set new password.",
           <>If the app complains about the certificate, see <A href="#certificate">The certificate is not issued</A>.</>,
@@ -140,13 +140,17 @@ sudo rexo doctor              # check the whole server`}</Code>
 
       <H2 id="locked-out">Forgotten admin password or lost two-step device</H2>
       <P>
-        There is no &quot;forgot password&quot; link for administrators, and the admin panel cannot yet reset another
-        administrator&apos;s password or two-step sign-in from a screen. What works today:
+        There is no &quot;forgot password&quot; link for administrators. If sign-in says there were too many failed
+        attempts, wait the minutes it names and try again from the same place; someone else guessing at your account from
+        other addresses does not stop you signing in with the right password and code. What works when the password or
+        the authenticator is lost:
       </P>
       <H3 id="another-admin">If another server owner (or your organisation&apos;s administrator) can sign in</H3>
       <P>
-        They can remove your two-step sign-in, or set a new password for you, through the API with their own API token
-        (Access, API tokens). Your account id is in the Administrators list in the API (<Mono>GET /api/v1/admins</Mono>).
+        They can open your account under Administrators and use <strong>Reset two-step sign-in</strong> or{" "}
+        <strong>Set new password</strong>, or do the same through the API with their own API token (Access, API tokens).
+        Your account id is in the Administrators list in the API (<Mono>GET /api/v1/admins</Mono>). Either change signs
+        you out everywhere and deletes all of your API tokens, so create new ones for your scripts afterwards.
       </P>
       <Code label="Remove someone's two-step sign-in" copy={apiResetMfa}>
         {apiResetMfa}

@@ -28,7 +28,14 @@ export class DomainsController {
     return this.domains.list(actor, query);
   }
 
-  /** Add a domain. It starts as "pending" until its ownership is verified. */
+  /**
+   * Add a domain. It starts as "pending" until its ownership is verified, and
+   * is removed if it is still pending after 7 days. A name another
+   * organisation has only added as pending is taken over (their pending entry
+   * is deleted). 409 `domain_exists` when the caller's organisation already
+   * has it; 409 `domain_unavailable` when it cannot be added (an owner is
+   * told the reason instead, as `domain_exists`).
+   */
   @Roles('owner', 'org_admin')
   @Post()
   create(@CurrentActor() actor: Actor, @Body() dto: CreateDomainDto, @ReqCtx() ctx: RequestContext): Promise<DomainDto> {

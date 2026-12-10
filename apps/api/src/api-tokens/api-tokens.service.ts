@@ -3,6 +3,7 @@ import type { ApiToken, Prisma } from '@prisma/client';
 import { AuditService, type AuditContext } from '../audit/audit.service';
 import { API_TOKEN_PREFIX } from '../auth/access.guard';
 import type { Actor } from '../auth/actor';
+import { PasswordsService } from '../auth/passwords.service';
 import { randomToken, sha256 } from '../common/crypto';
 import { conflict, notFound, validationFailed } from '../common/errors';
 import { type ListQueryDto, pageOf, paging } from '../common/pagination.dto';
@@ -25,20 +26,28 @@ function toDto(row: ApiToken): ApiTokenDto {
 
 /**
  * API tokens belong to one administrator and act with that administrator's
- * roles. Everyone manages only their own tokens: the scope here is the
- * caller's admin id, on every query.
+ * roles. These routes manage the caller's own tokens: the scope here is the
+ * caller's admin id, on every query. Owners and organisation administrators
+ * see and revoke other people's tokens through AdminsService, which checks
+ * they may manage that administrator first.
  */
 @Injectable()
 export class ApiTokensService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly passwords: PasswordsService,
   ) {}
 
   async list(actor: Actor, query: ListQueryDto): Promise<ApiTokenListDto> {
+    return this.listFor(actor.adminId, query);
+  }
+
+  /** One administrator's tokens. The caller must already have checked it may see them. */
+  async listFor(adminId: string, query: ListQueryDto): Promise<ApiTokenListDto> {
     const p = paging(query);
     const where: Prisma.ApiTokenWhereInput = {
-      adminId: actor.adminId,
+      adminId,
       ...(p.q ? { name: { contains: p.q, mode: 'insensitive' } } : {}),
     };
     const [rows, total] = await Promise.all([
@@ -51,6 +60,15 @@ export class ApiTokensService {
   async create(actor: Actor, dto: CreateApiTokenDto, ctx: AuditContext): Promise<CreatedApiTokenDto> {
     const name = dto.name.trim();
     if (!name) throw validationFailed({ name: 'Enter a name for the token.' });
+    // A token outlives the session and acts with every role the account has,
+    // so whoever makes one must show they know the password, not just hold a cookie.
+    const admin = await this.prisma.admin.findUnique({ where: { id: actor.adminId }, select: { passwordHash: true } });
+    if (!admin || !(await this.passwords.verifyAdminPassword(admin.passwordHash, dto.currentPassword))) {
+      throw validationFailed(
+        { currentPassword: 'Enter your current password to create a token.' },
+        'The token was not created: the current password is not correct.',
+      );
+    }
     let expiresAt: Date | null = null;
     if (dto.expiresAt) {
       expiresAt = new Date(dto.expiresAt);
@@ -80,12 +98,34 @@ export class ApiTokensService {
   }
 
   async remove(actor: Actor, id: string, ctx: AuditContext): Promise<void> {
-    const existing = await this.prisma.apiToken.findFirst({ where: { id, adminId: actor.adminId } });
+    await this.removeFor(actor, { id: actor.adminId, email: actor.email, organizationId: null }, id, ctx);
+  }
+
+  /**
+   * Deletes one of an administrator's tokens. The caller must already have
+   * checked it may manage `owner`; the token must belong to them.
+   */
+  async removeFor(
+    actor: Actor,
+    owner: { id: string; email: string; organizationId: string | null },
+    id: string,
+    ctx: AuditContext,
+  ): Promise<void> {
+    const existing = await this.prisma.apiToken.findFirst({ where: { id, adminId: owner.id } });
     if (!existing) throw notFound('This API token');
+    const someoneElse = owner.id !== actor.adminId;
     await this.prisma.$transaction(async (tx) => {
       await tx.apiToken.delete({ where: { id: existing.id } });
       await this.audit.record(
-        { action: 'api_token.delete', actor, targetType: 'api_token', targetId: existing.id, target: existing.name },
+        {
+          action: 'api_token.delete',
+          actor,
+          targetType: 'api_token',
+          targetId: existing.id,
+          target: existing.name,
+          organizationId: owner.organizationId,
+          ...(someoneElse ? { details: { adminId: owner.id, admin: owner.email } } : {}),
+        },
         ctx,
         tx,
       );

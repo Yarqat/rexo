@@ -76,6 +76,13 @@ export default function AdminPanel() {
         Suspended. <strong>Add domain</strong> walks through the same steps as the setup wizard: the domain&apos;s name
         and default mailbox space, the ownership record, then the DNS records.
       </P>
+      <P>
+        Mailboxes on a domain that is not verified yet can be created but cannot sign in until the domain is verified.
+        A domain that is still not verified 7 days after it was added is removed automatically, together with any
+        mailboxes and aliases made for it, and the removal is recorded in the audit log. Add it again when you are ready
+        to publish the ownership record. A domain another organisation on the server has verified cannot be added; one
+        that another organisation only added, without verifying it, is moved to yours when you add it.
+      </P>
       <H3 id="domain-detail">A domain&apos;s page</H3>
       <List
         items={[
@@ -144,11 +151,17 @@ export default function AdminPanel() {
         organisation or domains they look after. The list shows whether each person has two-step sign-in on. You
         cannot delete or demote yourself, and the last active server owner cannot be removed.
       </P>
+      <P>
+        Open an administrator to see their API tokens (name, first characters, when each was created and last used,
+        and when it expires) and revoke any of them. Setting a new password for someone, changing their role, turning
+        their account off or resetting their two-step sign-in signs them out everywhere and deletes all of their API
+        tokens.
+      </P>
 
       <H2 id="tokens">API tokens</H2>
       <P>
-        Tokens let your own scripts use the <A href="/docs/api">API</A>. <strong>New token</strong> asks for a name and
-        an optional date after which it stops working. The token is shown once; copy it then. A token acts with your
+        Tokens let your own scripts use the <A href="/docs/api">API</A>. <strong>New token</strong> asks for a name, an
+        optional date after which it stops working, and your current password. The token is shown once; copy it then. A token acts with your
         roles, so it can do what you can do. Delete a token to stop it working at once. Each administrator can hold up
         to 50 tokens.
       </P>
@@ -179,7 +192,8 @@ export default function AdminPanel() {
 
       <H2 id="account">Account security</H2>
       <P>
-        Your name, email address and role, two-step sign-in (set it up with an authenticator app, or turn it off), and
+        Your name, email address and role, two-step sign-in (set it up with an authenticator app, or turn it off,
+        which asks for your password or a current code from the app), and
         Sign out. Changing your own password is not offered on this screen yet; it is possible through the API (see{" "}
         <A href="/docs/api#admins">Administrators in the API reference</A>).
       </P>

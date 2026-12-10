@@ -115,6 +115,13 @@ export interface MfaEnrollment {
   secret: string;
 }
 
+/** One of the two is needed to turn two-step sign-in off. */
+export interface MfaRemoveInput {
+  currentPassword?: string;
+  /** A current 6-digit code from the authenticator app, or a recovery code. */
+  code?: string;
+}
+
 export interface MfaConfirmed {
   mfaEnabled: boolean;
   /** Shown once. Each signs in one time if the authenticator is lost. */
@@ -330,6 +337,8 @@ export interface ApiTokenCreateInput {
   name: string;
   /** ISO date after which the token stops working. */
   expiresAt?: string;
+  /** The caller's own password, asked again before a token is made. */
+  currentPassword: string;
 }
 
 export interface CreatedApiToken extends ApiToken {

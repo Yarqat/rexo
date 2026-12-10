@@ -273,6 +273,36 @@ describe('setup, sign-in, sessions, CSRF and two-step sign-in', () => {
       expect(actions).toContain('auth.lockout');
       expect(actions).toContain('auth.login');
     });
+
+    it('counts an IPv6 client by its /64, so a new address in the same network is still locked', async () => {
+      for (let i = 1; i <= 3; i += 1) {
+        expect((await t.client(`2001:db8:77:1::${i}`).login(OWNER.email, `wrong-password-${i}`)).status).toBe(401);
+      }
+      const sameNetwork = await t.client('2001:db8:77:1:abcd:ef01:2345:6789').login(OWNER.email, OWNER.password);
+      expect(sameNetwork.status).toBe(429);
+      expect(sameNetwork.body.error.code).toBe('too_many_attempts');
+      expect((await t.client('2001:db8:77:2::1').login(OWNER.email, OWNER.password)).status).toBe(200);
+      await new Promise((r) => setTimeout(r, 2300));
+    });
+
+    it('never lets failures from many addresses lock the owner out of the right password', async () => {
+      // Four times the limit, each from a different address: enough for the account-wide lock.
+      for (let i = 0; i < 12; i += 1) {
+        expect((await t.client(`203.0.113.${100 + i}`).login(OWNER.email, `spread-guess-${i}`)).status).toBe(401);
+      }
+      expect(await t.db.auditEvent.count({ where: { action: 'auth.lockout', ip: { startsWith: '203.0.113.1' } } })).toBeGreaterThan(0);
+      // The owner, from an address of their own, still gets in.
+      expect((await t.client('203.0.113.200').login(OWNER.email, OWNER.password)).status).toBe(200);
+      // While the account is under attack, one more wrong guess locks that address out of it at once.
+      const guesser = t.client('203.0.113.201');
+      expect((await guesser.login(OWNER.email, 'one-more-guess')).status).toBe(401);
+      expect((await guesser.login(OWNER.email, OWNER.password)).status).toBe(429);
+      // Without the attack, one mistake does not lock anyone out.
+      await new Promise((r) => setTimeout(r, 2300));
+      const typo = t.client('203.0.113.202');
+      expect((await typo.login(OWNER.email, 'a-typo')).status).toBe(401);
+      expect((await typo.login(OWNER.email, OWNER.password)).status).toBe(200);
+    });
   });
 
   describe('two-step sign-in (TOTP)', () => {
@@ -358,7 +388,7 @@ describe('setup, sign-in, sessions, CSRF and two-step sign-in', () => {
     it('cannot be enrolled or removed with an API token', async () => {
       const browser = t.client('198.51.100.37');
       await browser.login(OWNER.email, OWNER.password, recoveryCodes[1]);
-      const created = await browser.post('/api-tokens', { name: 'script' }, { allowSecrets: true });
+      const created = await browser.post('/api-tokens', { name: 'script', currentPassword: OWNER.password }, { allowSecrets: true });
       expect(created.status).toBe(201);
       const script = t.client();
       script.bearer = created.body.token;
@@ -368,8 +398,53 @@ describe('setup, sign-in, sessions, CSRF and two-step sign-in', () => {
       c = browser;
     });
 
-    it('can be removed, after which the password alone signs in again', async () => {
-      const res = await c.delete('/auth/mfa');
+    it('lets the right password and code in during an account-wide lock', async () => {
+      for (let i = 0; i < 12; i += 1) {
+        expect((await t.client(`203.0.113.${20 + i}`).login(OWNER.email, `mfa-spread-guess-${i}`)).status).toBe(401);
+      }
+      // The right password alone is still asked for the code, not refused.
+      const asked = await t.client('203.0.113.60').login(OWNER.email, OWNER.password);
+      expect(asked.status).toBe(401);
+      expect(asked.body.error.code).toBe('mfa_required');
+      // A wrong code from an address counts as that address's one failure.
+      const guesser = t.client('203.0.113.61');
+      expect((await guesser.login(OWNER.email, OWNER.password, '000000')).status).toBe(401);
+      expect((await guesser.login(OWNER.email, OWNER.password, recoveryCodes[3])).status).toBe(429);
+      // The right password and code from anywhere else sign in.
+      expect((await t.client('203.0.113.62').login(OWNER.email, OWNER.password, recoveryCodes[3])).status).toBe(200);
+      await new Promise((r) => setTimeout(r, 2300));
+    });
+
+    it('cannot be turned off without the password or a current code', async () => {
+      const nothing = await c.delete('/auth/mfa');
+      expect(nothing.status).toBe(400);
+      expect(nothing.body.error.code).toBe('validation_failed');
+      expect(nothing.body.error.fields.currentPassword).toBeTruthy();
+      const wrongPassword = await c.request('DELETE', '/auth/mfa', { body: { currentPassword: 'not-the-password' } });
+      expect(wrongPassword.status).toBe(400);
+      expect(wrongPassword.body.error.fields.currentPassword).toBeTruthy();
+      const wrongCode = await c.request('DELETE', '/auth/mfa', { body: { code: '000000' } });
+      expect(wrongCode.status).toBe(400);
+      expect(wrongCode.body.error.fields.code).toBeTruthy();
+      const unknown = await c.request('DELETE', '/auth/mfa', { body: { password: OWNER.password } });
+      expect(unknown.status).toBe(400);
+      expect((await c.get('/auth/me')).body.admin.mfaEnabled).toBe(true);
+    });
+
+    it('can be turned off with a current code instead of the password', async () => {
+      const res = await c.request('DELETE', '/auth/mfa', { body: { code: recoveryCodes[2] } });
+      expect(res.status).toBe(200);
+      expect((await c.get('/auth/me')).body.admin.mfaEnabled).toBe(false);
+      // Set it up again for the next test.
+      secret = (await c.post('/auth/mfa/enroll', undefined, { allowSecrets: true })).body.secret;
+      const confirmed = await c.post('/auth/mfa/confirm', { code: authenticator.generate(secret) });
+      expect(confirmed.status).toBe(200);
+      // Confirming signs out other browsers; this one stays.
+      expect((await c.get('/auth/me')).body.admin.mfaEnabled).toBe(true);
+    });
+
+    it('can be removed with the current password, after which the password alone signs in again', async () => {
+      const res = await c.request('DELETE', '/auth/mfa', { body: { currentPassword: OWNER.password } });
       expect(res.status).toBe(200);
       expect((await c.get('/auth/me')).body.admin.mfaEnabled).toBe(false);
       expect((await t.client('198.51.100.38').login(OWNER.email, OWNER.password)).status).toBe(200);

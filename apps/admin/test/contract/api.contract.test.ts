@@ -355,7 +355,8 @@ describe("admin panel client against the real API", () => {
       expect((await owner.api.domains.list({ q: "bakery", page: 1, pageSize: 5 })).items.map((d) => d.id)).toEqual([other.id]);
 
       // Empty, so it goes without `force`.
-      expect(await owner.api.domains.remove(other.id)).toMatchObject({ ok: true, mailKeptOnDisk: true, maildir: "bakery.example/", mailboxesDeleted: 0 });
+      // Mail folders are named after ids, which are never used again, not after the domain's name.
+      expect(await owner.api.domains.remove(other.id)).toMatchObject({ ok: true, mailKeptOnDisk: true, maildir: `${other.id}/`, mailboxesDeleted: 0 });
     });
 
     it("checks ownership: not found, then a wrong value, then verified", async () => {
@@ -781,6 +782,38 @@ describe("admin panel client against the real API", () => {
       expect(stats).toMatchObject({ organizations: 1, domains: 1, mailboxes: 3, storageUsedMb: 1.5, queueSize: null });
     });
 
+    it("lets an organisation administrator take over a name another organisation left unverified, but not one it verified", async () => {
+      const priya = browser(stack);
+      await priya.api.auth.login({ email: ORG_ADMIN.email, password: ORG_ADMIN.password });
+
+      const held = await owner.api.domains.create({ organizationId: secondOrg.id, name: "held.example" });
+      stack.dns.setTxt(held.verification.name, [held.verification.value]);
+      expect((await owner.api.domains.verify(held.id)).verified).toBe(true);
+
+      // Another organisation's verified domain: refused without saying that this server hosts it.
+      const refused = await failure(priya.api.domains.create({ name: "held.example" }));
+      expect(refused.status).toBe(409);
+      expect(refused.code).toBe("domain_unavailable");
+      expect(refused.message).toBe("This domain cannot be added.");
+      expect(refused.fields.name).toMatch(/\S/);
+      // The owner sees everything anyway, so is told the real reason.
+      const ownerRefused = await failure(owner.api.domains.create({ organizationId: firstOrg.id, name: "held.example" }));
+      expect(ownerRefused.status).toBe(409);
+      expect(ownerRefused.code).toBe("domain_exists");
+
+      // A name another organisation only added, without proving it owns it, can be claimed.
+      const squat = await owner.api.domains.create({ organizationId: secondOrg.id, name: "squat.example" });
+      const claimed = await priya.api.domains.create({ name: "squat.example" });
+      expectShape(claimed, DOMAIN);
+      expect(claimed).toMatchObject({ organizationId: firstOrg.id, name: "squat.example", status: "pending" });
+      expect(claimed.id).not.toBe(squat.id);
+      expect((await failure(owner.api.domains.get(squat.id))).status).toBe(404);
+      expect((await owner.api.audit({ action: "domain.release" })).items.map((e) => e.organizationId)).toEqual([secondOrg.id]);
+
+      expect((await priya.api.domains.remove(claimed.id)).ok).toBe(true);
+      expect(await owner.api.domains.remove(held.id)).toMatchObject({ ok: true, maildir: `${held.id}/` });
+    });
+
     it("limits a domain administrator to their domains", async () => {
       const dee = browser(stack);
       const me = await dee.api.auth.login({ email: "dee@example.net", password: "yet-another-password-3" });
@@ -841,8 +874,21 @@ describe("admin panel client against the real API", () => {
       expect(reused.code).toBe("invalid_mfa_code");
     });
 
-    it("turns off again", async () => {
-      expect(await owner.api.auth.mfaRemove()).toEqual({ ok: true });
+    it("turns off again, but only with the current password or a current code", async () => {
+      // An unlocked browser alone is not enough.
+      const nothing = await failure(owner.api.auth.mfaRemove({}));
+      expect(nothing.status).toBe(400);
+      expect(nothing.code).toBe("validation_failed");
+      expect(nothing.fields.currentPassword).toMatch(/\S/);
+      const wrongPassword = await failure(owner.api.auth.mfaRemove({ currentPassword: "not-my-password" }));
+      expect(wrongPassword.status).toBe(400);
+      expect(wrongPassword.fields.currentPassword).toMatch(/\S/);
+      const wrongCode = await failure(owner.api.auth.mfaRemove({ code: "000000" }));
+      expect(wrongCode.status).toBe(400);
+      expect(wrongCode.fields.code).toMatch(/\S/);
+      expect((await owner.api.auth.me()).admin.mfaEnabled).toBe(true);
+
+      expect(await owner.api.auth.mfaRemove({ currentPassword: OWNER.password })).toEqual({ ok: true });
       expect((await owner.api.auth.me()).admin.mfaEnabled).toBe(false);
       await browser(stack).api.auth.login({ email: OWNER.email, password: OWNER.password });
     });
@@ -850,15 +896,30 @@ describe("admin panel client against the real API", () => {
 
   describe("API tokens", () => {
     it("creates a token whose value is returned once, lists without it, and deletes it", async () => {
-      const created = await owner.api.tokens.create({ name: "Billing system" });
+      // A token can do whatever its administrator can, so the password is asked for again.
+      const noPassword = await failure(owner.api.tokens.create({ name: "Billing system", currentPassword: "" }));
+      expect(noPassword.status).toBe(400);
+      expect(noPassword.fields.currentPassword).toMatch(/\S/);
+      const wrongPassword = await failure(owner.api.tokens.create({ name: "Billing system", currentPassword: "not-my-password" }));
+      expect(wrongPassword.status).toBe(400);
+      expect(wrongPassword.fields.currentPassword).toMatch(/\S/);
+      expect((await owner.api.tokens.list()).total).toBe(0);
+
+      const created = await owner.api.tokens.create({ name: "Billing system", currentPassword: OWNER.password });
       expectShape(created, [...API_TOKEN, "token"]);
       expect(created.token).toMatch(/^rexo_/);
       expect(created.token.startsWith(created.prefix)).toBe(true);
       expect(created).toMatchObject({ name: "Billing system", lastUsedAt: null, expiresAt: null });
 
-      const expiring = await owner.api.tokens.create({ name: "Short lived", expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
+      const expiring = await owner.api.tokens.create({
+        name: "Short lived",
+        expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+        currentPassword: OWNER.password,
+      });
       expect(expiring.expiresAt).toMatch(ISO);
-      const past = await failure(owner.api.tokens.create({ name: "Too late", expiresAt: new Date(Date.now() - 1000).toISOString() }));
+      const past = await failure(
+        owner.api.tokens.create({ name: "Too late", expiresAt: new Date(Date.now() - 1000).toISOString(), currentPassword: OWNER.password }),
+      );
       expect(past.fields.expiresAt).toMatch(/\S/);
 
       const list = await owner.api.tokens.list({ page: 1, pageSize: 10 });
@@ -876,6 +937,39 @@ describe("admin panel client against the real API", () => {
       expect(await owner.api.tokens.remove(expiring.id)).toEqual({ ok: true });
       const gone = await fetch(`${stack.apiUrl}/domains`, { headers: { Authorization: `Bearer ${created.token}` } });
       expect(gone.status).toBe(401);
+    });
+
+    it("lets the owner see and revoke another administrator's tokens, and a password reset deletes the rest", async () => {
+      const bearer = (token: string) => fetch(`${stack.apiUrl}/domains`, { headers: { Authorization: `Bearer ${token}` } });
+      const priya = browser(stack);
+      await priya.api.auth.login({ email: ORG_ADMIN.email, password: ORG_ADMIN.password });
+      const first = await priya.api.tokens.create({ name: "Priya script", currentPassword: ORG_ADMIN.password });
+      const second = await priya.api.tokens.create({ name: "Priya backup", currentPassword: ORG_ADMIN.password });
+
+      const theirs = await owner.api.admins.tokens(orgAdmin.id, { page: 1, pageSize: 10 });
+      expectPage(theirs);
+      expect(theirs.items.map((t) => t.name).sort()).toEqual(["Priya backup", "Priya script"]);
+      for (const item of theirs.items) expectShape(item, API_TOKEN);
+      expect(JSON.stringify(theirs)).not.toContain(first.token);
+      expect((await owner.api.admins.tokens(orgAdmin.id, { q: "backup" })).items.map((t) => t.id)).toEqual([second.id]);
+
+      // An organisation administrator cannot reach the owner's tokens.
+      const ownerId = (await owner.api.auth.me()).admin.id;
+      expect((await failure(priya.api.admins.tokens(ownerId))).status).toBe(404);
+      // A token is revoked only through the administrator it belongs to.
+      expect((await failure(owner.api.admins.removeToken(ownerId, first.id))).status).toBe(404);
+
+      expect(await owner.api.admins.removeToken(orgAdmin.id, first.id)).toEqual({ ok: true });
+      expect((await bearer(first.token)).status).toBe(401);
+      expect((await failure(owner.api.admins.removeToken(orgAdmin.id, first.id))).status).toBe(404);
+      expect((await bearer(second.token)).status).toBe(200);
+
+      // Someone else setting a new password ends their sessions and deletes their tokens.
+      await owner.api.admins.update(orgAdmin.id, { password: "a-reset-password-999" });
+      expect((await owner.api.admins.tokens(orgAdmin.id)).total).toBe(0);
+      expect((await bearer(second.token)).status).toBe(401);
+      expect((await failure(priya.api.auth.me())).status).toBe(401);
+      await owner.api.admins.update(orgAdmin.id, { password: ORG_ADMIN.password });
     });
   });
 
@@ -998,8 +1092,9 @@ describe("admin panel client against the real API", () => {
       const deleted = await owner.api.mailboxes.remove(mailbox.id);
       expectShape(deleted, ["ok", "mailKeptOnDisk", "maildir", "message"]);
       // The mailbox goes; its mail does not, and the answer says where it still is.
-      expect(deleted).toMatchObject({ ok: true, mailKeptOnDisk: true, maildir: "example.org/hana/" });
-      expect(deleted.message).toContain("/var/vmail/example.org/hana/");
+      // The folder is named after ids that are never used again, so a new mailbox with this address starts empty.
+      expect(deleted).toMatchObject({ ok: true, mailKeptOnDisk: true, maildir: `${domain.id}/${mailbox.id}/` });
+      expect(deleted.message).toContain(`/var/vmail/${domain.id}/${mailbox.id}/`);
       expect((await failure(owner.api.mailboxes.get(mailbox.id))).status).toBe(404);
       const remaining = (await owner.api.aliases.list({ domainId: domain.id })).items;
       expect(remaining.map((a) => [a.source, a.destinations])).toEqual([["sales@example.org", ["omar@example.org"]]]);
@@ -1017,8 +1112,8 @@ describe("admin panel client against the real API", () => {
 
       const deleted = await owner.api.domains.remove(domain.id, { force: true });
       expectShape(deleted, ["ok", "mailKeptOnDisk", "maildir", "mailboxesDeleted", "message"]);
-      expect(deleted).toMatchObject({ ok: true, mailKeptOnDisk: true, maildir: "example.org/", mailboxesDeleted: 2 });
-      expect(deleted.message).toContain("/var/vmail/example.org/");
+      expect(deleted).toMatchObject({ ok: true, mailKeptOnDisk: true, maildir: `${domain.id}/`, mailboxesDeleted: 2 });
+      expect(deleted.message).toContain(`/var/vmail/${domain.id}/`);
       expect((await owner.api.mailboxes.list()).total).toBe(0);
       expect((await owner.api.aliases.list()).total).toBe(0);
     });

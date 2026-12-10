@@ -3,7 +3,7 @@ import { ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { OK, OkDto } from '../common/pagination.dto';
 import { Actor } from './actor';
-import { LoginDto, MeDto, MfaConfirmDto, MfaConfirmedDto, MfaEnrollDto } from './auth.dto';
+import { LoginDto, MeDto, MfaConfirmDto, MfaConfirmedDto, MfaEnrollDto, MfaRemoveDto } from './auth.dto';
 import { AuthService } from './auth.service';
 import {
   Authenticated,
@@ -85,13 +85,21 @@ export class AuthController {
     return this.auth.mfaConfirm(actor, dto.code, ctx);
   }
 
-  /** Turn two-step sign-in off for the signed-in administrator. */
+  /**
+   * Turn two-step sign-in off for the signed-in administrator. Needs
+   * `currentPassword`, or a current authenticator (or recovery) code in `code`.
+   */
   @Authenticated()
   @SessionOnly()
+  @AuthRateLimit()
   @Delete('mfa')
   @HttpCode(200)
-  async remove(@CurrentActor() actor: Actor, @ReqCtx() ctx: RequestContext): Promise<OkDto> {
-    await this.auth.mfaRemove(actor, ctx);
+  async remove(
+    @CurrentActor() actor: Actor,
+    @Body() dto: MfaRemoveDto,
+    @ReqCtx() ctx: RequestContext,
+  ): Promise<OkDto> {
+    await this.auth.mfaRemove(actor, dto, ctx);
     return OK;
   }
 }

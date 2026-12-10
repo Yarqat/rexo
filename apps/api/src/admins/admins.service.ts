@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import type { Admin, AdminRole, AdminRoleKind, Prisma } from '@prisma/client';
+import { ApiTokensService } from '../api-tokens/api-tokens.service';
+import type { ApiTokenListDto } from '../api-tokens/api-tokens.dto';
 import { AuditService, type AuditContext } from '../audit/audit.service';
 import type { Actor } from '../auth/actor';
 import { toAdminProfile, toRoleDto } from '../auth/auth.dto';
@@ -29,6 +31,7 @@ export class AdminsService {
     private readonly audit: AuditService,
     private readonly passwords: PasswordsService,
     private readonly sessions: SessionsService,
+    private readonly tokens: ApiTokensService,
   ) {}
 
   /**
@@ -76,6 +79,18 @@ export class AdminsService {
     });
     if (!row) throw notFound('This administrator');
     return row;
+  }
+
+  /** Another administrator's API tokens, for an owner or that administrator's organisation administrator. */
+  async listTokens(actor: Actor, id: string, query: ListQueryDto): Promise<ApiTokenListDto> {
+    const admin = await this.find(actor, id);
+    return this.tokens.listFor(admin.id, query);
+  }
+
+  /** Revokes one of an administrator's API tokens; same visibility rules as everything else here. */
+  async removeToken(actor: Actor, id: string, tokenId: string, ctx: AuditContext): Promise<void> {
+    const admin = await this.find(actor, id);
+    await this.tokens.removeFor(actor, { id: admin.id, email: admin.email, organizationId: this.organizationOf(admin.roles) }, tokenId, ctx);
   }
 
   /** Checks each requested role is one the caller may hand out, and fills in the organisation of a domain role. */
@@ -213,11 +228,21 @@ export class AdminsService {
       throw conflict('last_owner', 'This is the only active owner. Make someone else an owner first.');
     }
 
+    // A new password, a disabled account, changed roles or removed two-step
+    // sign-in all end the account's sessions, so nothing keeps running on
+    // the old terms. When someone else makes the change, the account's API
+    // tokens go too: they may have been made by whoever the change is meant
+    // to shut out. The caller's own current session and tokens survive their
+    // own password change.
+    const revokesAccess = changed.some((c) => ['password', 'disabled', 'roles', 'mfa'].includes(c));
+    const revokesTokens = revokesAccess && !isSelf;
+
     const row = await this.prisma.$transaction(async (tx) => {
       if (roles) {
         await tx.adminRole.deleteMany({ where: { adminId: existing.id } });
         await tx.adminRole.createMany({ data: roles.map((r) => ({ ...r, adminId: existing.id })) });
       }
+      const revokedTokens = revokesTokens ? (await tx.apiToken.deleteMany({ where: { adminId: existing.id } })).count : 0;
       const updated = await tx.admin.update({ where: { id: existing.id }, data, include: { roles: true } });
       await this.audit.record(
         {
@@ -227,7 +252,12 @@ export class AdminsService {
           targetId: updated.id,
           target: updated.email,
           organizationId: this.organizationOf(updated.roles),
-          details: { changed, ...(roles ? { roles: roles.map((r) => r.role) } : {}) },
+          details: {
+            changed,
+            ...(roles ? { roles: roles.map((r) => r.role) } : {}),
+            ...(revokesAccess ? { signedOut: true } : {}),
+            ...(revokesTokens ? { apiAccessRevoked: revokedTokens } : {}),
+          },
         },
         ctx,
         tx,
@@ -235,11 +265,7 @@ export class AdminsService {
       return updated;
     });
 
-    // A new password, a disabled account, changed roles or removed two-step
-    // sign-in all end the account's sessions, so nothing keeps running on
-    // the old terms. The caller's own current session survives their own
-    // password change.
-    if (changed.some((c) => ['password', 'disabled', 'roles', 'mfa'].includes(c))) {
+    if (revokesAccess) {
       await this.sessions.revokeAllForAdmin(existing.id, isSelf ? actor.sessionId : null);
     }
     return toDto(row);

@@ -2,6 +2,7 @@ import { createPublicKey, createSign, createVerify } from 'node:crypto';
 import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DomainsService } from '../../src/domains/domains.service';
 import { type Client, HOSTNAME, OWNER, PUBLIC_IP, startApp, type TestApp } from './harness';
 
 describe('resources: organisations, domains, mailboxes, aliases, administrators, tokens', () => {
@@ -93,6 +94,8 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
         '/api/v1/aliases/{id}',
         '/api/v1/admins',
         '/api/v1/admins/{id}',
+        '/api/v1/admins/{id}/api-tokens',
+        '/api/v1/admins/{id}/api-tokens/{tokenId}',
         '/api/v1/api-tokens',
         '/api/v1/api-tokens/{id}',
         '/api/v1/queue',
@@ -253,6 +256,34 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
       await owner.delete(`/domains/${implied.body.id}`);
       const unknown = await owner.post('/domains', { organizationId: '00000000-0000-4000-8000-000000000000', name: 'x.example.com' });
       expect(unknown.status).toBe(404);
+    });
+
+    it('removes domains still unverified after 7 days, with an audit event, and keeps verified ones', async () => {
+      const make = async (name: string, ageDays: number): Promise<string> => {
+        const res = await owner.post('/domains', { organizationId: orgId, name });
+        expect(res.status).toBe(201);
+        await t.db.domain.update({ where: { id: res.body.id }, data: { createdAt: new Date(Date.now() - ageDays * 24 * 3600 * 1000) } });
+        return res.body.id;
+      };
+      const stale = await make('stale.example.com', 8);
+      await owner.post('/mailboxes', { domainId: stale, localPart: 'early', password: 'early-password-123' });
+      const staleSuspended = await make('stale-suspended.example.com', 30);
+      await owner.patch(`/domains/${staleSuspended}`, { suspended: true });
+      const recent = await make('recent.example.com', 6);
+      const oldVerified = await make('old-verified.example.com', 30);
+      await t.db.domain.update({ where: { id: oldVerified }, data: { verifiedAt: new Date() } });
+
+      const removed = await t.app.get(DomainsService).expirePending();
+      expect(removed).toBe(2);
+      expect(await t.db.domain.count({ where: { id: { in: [stale, staleSuspended] } } })).toBe(0);
+      expect(await t.db.mailbox.count({ where: { address: 'early@stale.example.com' } })).toBe(0);
+      expect(await t.db.domain.count({ where: { id: { in: [recent, oldVerified] } } })).toBe(2);
+      const audit = await t.db.auditEvent.findFirstOrThrow({ where: { action: 'domain.expire', targetId: stale } });
+      expect(audit).toMatchObject({ actor: 'system', actorId: null, target: 'stale.example.com', organizationId: orgId, details: { mailboxes: 1 } });
+      // The name is free again.
+      const again = await owner.post('/domains', { organizationId: orgId, name: 'stale.example.com' });
+      expect(again.status).toBe(201);
+      for (const id of [again.body.id, recent, oldVerified]) await owner.delete(`/domains/${id}`);
     });
 
     it('does not verify until the TXT record is published', async () => {
@@ -765,15 +796,18 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
         const deleted = await owner.delete(`/mailboxes/${omar.id}`);
         expect(deleted.status).toBe(200);
         // The mail is not touched, and the response says where it is.
+        // Folders are named by id, never by address, so the same address added again starts empty.
+        const maildir = `${domain.id}/${omar.id}/`;
         expect(deleted.body).toEqual({
           ok: true,
           mailKeptOnDisk: true,
-          maildir: 'example.org/omar/',
-          message: expect.stringContaining('/var/vmail/example.org/omar/'),
+          maildir,
+          message: expect.stringContaining(`/var/vmail/${maildir}`),
         });
         expect(deleted.body.message).toMatch(/still on the server/);
+        expect(deleted.body.message).toMatch(/starts empty/);
         const audit = await t.db.auditEvent.findFirstOrThrow({ where: { action: 'mailbox.delete', targetId: omar.id } });
-        expect(audit.details).toMatchObject({ maildir: 'example.org/omar/', mailKeptOnDisk: true });
+        expect(audit.details).toMatchObject({ maildir, mailKeptOnDisk: true });
         expect((await owner.get(`/mailboxes/${omar.id}`)).status).toBe(404);
         // "c" pointed only at omar and is gone; nothing else mentions omar any more.
         const sources = (await owner.get('/aliases?pageSize=100')).body.items as Array<{ source: string; destinations: string[] }>;
@@ -787,17 +821,20 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
         const refused = await owner.delete(`/domains/${domain.id}`);
         expect(refused.status).toBe(409);
         expect(refused.body.error.code).toBe('domain_not_empty');
+        const hanaId = (await owner.get('/mailboxes?q=hana')).body.items[0].id;
         const forced = await owner.delete(`/domains/${domain.id}?force=true`);
         expect(forced.status).toBe(200);
         expect(forced.body).toEqual({
           ok: true,
           mailKeptOnDisk: true,
-          maildir: 'example.org/',
+          maildir: `${domain.id}/`,
           mailboxesDeleted: 1,
-          message: expect.stringContaining('/var/vmail/example.org/'),
+          message: expect.stringContaining(`/var/vmail/${domain.id}/`),
         });
+        expect(forced.body.message).not.toContain('/var/vmail/example.org/');
         const audit = await t.db.auditEvent.findFirstOrThrow({ where: { action: 'domain.delete', targetId: domain.id } });
-        expect(audit.details).toMatchObject({ maildir: 'example.org/', mailKeptOnDisk: true, mailboxMaildirs: ['example.org/hana/'], forced: true });
+        expect(audit.details).toMatchObject({ maildir: `${domain.id}/`, mailKeptOnDisk: true, mailboxMaildirs: [`${domain.id}/${hanaId}/`], forced: true });
+        expect(audit.details).not.toHaveProperty('legacyMaildir');
         expect(await t.db.mailbox.count({ where: { domainId: domain.id } })).toBe(0);
         expect(await t.db.alias.count({ where: { domainId: domain.id } })).toBe(0);
         expect(await t.db.dkimKey.count({ where: { domainId: domain.id } })).toBe(0);
@@ -908,7 +945,81 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
       expect(lastOwner).toBe(1);
     });
 
-    it('an owner can clear another administrator’s two-step sign-in', async () => {
+    /** Signs Ada in and makes an API token as her. */
+    async function adaToken(name: string): Promise<{ id: string; token: string; ada: Client }> {
+      const ada = t.client();
+      expect((await ada.login(person.email, 'ada-new-password-9')).status).toBe(200);
+      const res = await ada.post('/api-tokens', { name, currentPassword: 'ada-new-password-9' }, { allowSecrets: true });
+      expect(res.status).toBe(201);
+      return { id: res.body.id, token: res.body.token, ada };
+    }
+    async function works(token: string): Promise<boolean> {
+      const script = t.client();
+      script.bearer = token;
+      return (await script.get('/auth/me')).status === 200;
+    }
+
+    it('an owner sees another administrator’s API tokens, without their values, and revokes one', async () => {
+      const first = await adaToken('Ada report');
+      const second = await adaToken('Ada backup');
+      const list = await owner.get(`/admins/${adminId}/api-tokens`);
+      expect(list.status).toBe(200);
+      expect(list.body).toMatchObject({ total: 2, page: 1 });
+      expect(list.body.items.map((x: { name: string }) => x.name).sort()).toEqual(['Ada backup', 'Ada report']);
+      expect(list.body.items[0]).not.toHaveProperty('token');
+      expect(JSON.stringify(list.body)).not.toContain(first.token);
+      // The owner's own list is unaffected; Ada's tokens are hers.
+      expect((await owner.get('/api-tokens')).body.items.map((x: { name: string }) => x.name)).not.toContain('Ada report');
+
+      // A token id only works together with the administrator it belongs to.
+      const me = (await owner.get('/auth/me')).body.admin;
+      expect((await owner.delete(`/admins/${me.id}/api-tokens/${first.id}`)).status).toBe(404);
+      expect((await owner.delete(`/api-tokens/${first.id}`)).status).toBe(404);
+      const revoked = await owner.delete(`/admins/${adminId}/api-tokens/${first.id}`);
+      expect(revoked.status).toBe(200);
+      expect(await works(first.token)).toBe(false);
+      expect(await works(second.token)).toBe(true);
+      expect((await owner.delete(`/admins/${adminId}/api-tokens/${first.id}`)).status).toBe(404);
+      const audit = await t.db.auditEvent.findFirstOrThrow({ where: { action: 'api_token.delete', targetId: first.id } });
+      expect(audit).toMatchObject({ actor: OWNER.email, organizationId: orgId, details: { adminId, admin: 'ada@example.org' } });
+      // Ada, an organisation administrator, cannot list the owner's tokens, with her token or otherwise.
+      const script = t.client();
+      script.bearer = second.token;
+      expect((await script.get(`/admins/${me.id}/api-tokens`)).status).toBe(404);
+      await second.ada.delete(`/api-tokens/${second.id}`);
+    });
+
+    it('deletes an administrator’s API tokens when someone else resets their password or changes their roles', async () => {
+      const before = await adaToken('Before reset');
+      // Changing your own password keeps your tokens.
+      const own = await before.ada.patch(`/admins/${adminId}`, { password: 'ada-third-password-1', currentPassword: 'ada-new-password-9' });
+      expect(own.status).toBe(200);
+      expect(await works(before.token)).toBe(true);
+      // Someone else setting it does not.
+      expect((await owner.patch(`/admins/${adminId}`, { password: 'ada-new-password-9' })).status).toBe(200);
+      expect(await works(before.token)).toBe(false);
+      expect(await t.db.apiToken.count({ where: { adminId } })).toBe(0);
+      const audit = await t.db.auditEvent.findFirstOrThrow({ where: { action: 'admin.update', targetId: adminId }, orderBy: { at: 'desc' } });
+      expect(audit.details).toMatchObject({ changed: ['password'], signedOut: true, apiAccessRevoked: 1 });
+
+      const roles = await adaToken('Before roles');
+      expect((await owner.patch(`/admins/${adminId}`, { roles: [{ role: 'org_admin', organizationId: orgId }] })).status).toBe(200);
+      expect(await works(roles.token)).toBe(false);
+
+      const disabled = await adaToken('Before disable');
+      expect((await owner.patch(`/admins/${adminId}`, { disabled: true })).status).toBe(200);
+      expect((await owner.patch(`/admins/${adminId}`, { disabled: false })).status).toBe(200);
+      // Turning the account back on does not bring the token back.
+      expect(await works(disabled.token)).toBe(false);
+
+      // A harmless change such as the name leaves tokens alone.
+      const kept = await adaToken('Kept');
+      expect((await owner.patch(`/admins/${adminId}`, { name: 'Ada B.' })).status).toBe(200);
+      expect(await works(kept.token)).toBe(true);
+    });
+
+    it('an owner can clear another administrator’s two-step sign-in, which also deletes their API tokens', async () => {
+      const kept = await adaToken('Before 2FA reset');
       await t.db.admin.update({ where: { id: adminId }, data: { totpEnabledAt: new Date(), totpSecretEnc: 'v1.x.y.z', recoveryCodeHashes: ['h'] } });
       expect((await owner.get('/admins?q=ada')).body.items[0].mfaEnabled).toBe(true);
       const res = await owner.patch(`/admins/${adminId}`, { resetMfa: true });
@@ -916,6 +1027,8 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
       const row = await t.db.admin.findUniqueOrThrow({ where: { id: adminId } });
       expect(row.totpSecretEnc).toBeNull();
       expect(row.recoveryCodeHashes).toEqual([]);
+      expect(await works(kept.token)).toBe(false);
+      expect((await owner.get(`/admins/${adminId}/api-tokens`)).body.total).toBe(0);
     });
 
     it('deletes an administrator', async () => {
@@ -930,8 +1043,19 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
     let token: string;
     let tokenId: string;
 
+    it('needs the current password to create one', async () => {
+      const without = await owner.post('/api-tokens', { name: 'No password' });
+      expect(without.status).toBe(400);
+      expect(without.body.error.fields.currentPassword).toBeTruthy();
+      const wrong = await owner.post('/api-tokens', { name: 'Wrong password', currentPassword: 'not-my-password-1' });
+      expect(wrong.status).toBe(400);
+      expect(wrong.body.error.code).toBe('validation_failed');
+      expect(wrong.body.error.fields.currentPassword).toBeTruthy();
+      expect(await t.db.apiToken.count()).toBe(0);
+    });
+
     it('shows the token once and stores only its hash', async () => {
-      const res = await owner.post('/api-tokens', { name: 'Backup script' }, { allowSecrets: true });
+      const res = await owner.post('/api-tokens', { name: 'Backup script', currentPassword: OWNER.password }, { allowSecrets: true });
       expect(res.status).toBe(201);
       expect(res.body).toEqual({
         id: expect.any(String),
@@ -975,9 +1099,9 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
       script.bearer = 'not-a-rexo-token';
       expect((await script.get('/auth/me')).status).toBe(401);
 
-      const past = await owner.post('/api-tokens', { name: 'Old', expiresAt: '2020-01-01T00:00:00Z' });
+      const past = await owner.post('/api-tokens', { name: 'Old', expiresAt: '2020-01-01T00:00:00Z', currentPassword: OWNER.password });
       expect(past.status).toBe(400);
-      const soon = await owner.post('/api-tokens', { name: 'Short lived', expiresAt: new Date(Date.now() + 3600000).toISOString() }, { allowSecrets: true });
+      const soon = await owner.post('/api-tokens', { name: 'Short lived', expiresAt: new Date(Date.now() + 3600000).toISOString(), currentPassword: OWNER.password }, { allowSecrets: true });
       expect(soon.status).toBe(201);
       await t.db.apiToken.update({ where: { id: soon.body.id }, data: { expiresAt: new Date(Date.now() - 1000) } });
       script.bearer = soon.body.token;
@@ -990,7 +1114,7 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
     it('cannot create further tokens with a token', async () => {
       const script = t.client();
       script.bearer = token;
-      const res = await script.post('/api-tokens', { name: 'Child' });
+      const res = await script.post('/api-tokens', { name: 'Child', currentPassword: OWNER.password });
       expect(res.status).toBe(403);
       expect(res.body.error.code).toBe('session_required');
     });
@@ -1129,7 +1253,8 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
 
     it('filters by action, prefix, date range and text', async () => {
       const exact = await owner.get('/audit?action=mailbox.create');
-      expect(exact.body.total).toBe(2);
+      // hana, omar, and early@ on the domain that expired.
+      expect(exact.body.total).toBe(3);
       expect(exact.body.items.every((e: { action: string }) => e.action === 'mailbox.create')).toBe(true);
       const prefix = await owner.get('/audit?action=mailbox.*&pageSize=100');
       expect(prefix.body.items.every((e: { action: string }) => e.action.startsWith('mailbox.'))).toBe(true);

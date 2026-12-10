@@ -1,14 +1,15 @@
 import { domainToUnicode } from 'node:url';
-import { Injectable } from '@nestjs/common';
+import { Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { AuditService, type AuditContext } from '../audit/audit.service';
 import type { Actor } from '../auth/actor';
 import { randomHex } from '../common/crypto';
 import { conflict, forbidden, notFound, validationFailed } from '../common/errors';
+import { log } from '../common/logger';
 import { normalizeDomainName } from '../common/names';
 import { pageOf, paging } from '../common/pagination.dto';
 import { PrismaService } from '../infra/prisma.service';
-import { MAIL_ROOT, maildirOf } from '../mailboxes/mailboxes.service';
+import { domainMaildirOf, MAIL_ROOT, maildirOf } from '../mailboxes/mailboxes.service';
 import { DKIM_OVERLAP_DAYS, dkimRecordValue, DkimService } from './dkim.service';
 import { DnsHealthService } from './dns-health.service';
 import type {
@@ -27,6 +28,10 @@ import type {
 // The audit row lists the folders of deleted mailboxes; a very large domain is cut off here
 // (every folder is under the domain's own folder, which is always recorded).
 const MAX_MAILDIRS_IN_AUDIT = 500;
+
+/** A domain nobody has verified within this many days is removed, so a name cannot be held for ever. */
+export const PENDING_DOMAIN_DAYS = 7;
+const PENDING_SWEEP_MS = 60 * 60 * 1000;
 
 const WITH_DETAIL = {
   _count: { select: { mailboxes: true, aliases: true } },
@@ -63,13 +68,76 @@ function toDto(row: DomainRow): DomainDto {
 }
 
 @Injectable()
-export class DomainsService {
+export class DomainsService implements OnModuleInit, OnModuleDestroy {
+  private timer: NodeJS.Timeout | null = null;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly dkim: DkimService,
     private readonly dnsHealth: DnsHealthService,
   ) {}
+
+  onModuleInit(): void {
+    this.timer = setInterval(() => {
+      this.expirePending().catch((err: unknown) => log('warn', 'Could not remove expired pending domains.', { err }));
+    }, PENDING_SWEEP_MS);
+    this.timer.unref();
+  }
+
+  onModuleDestroy(): void {
+    if (this.timer) clearInterval(this.timer);
+  }
+
+  /**
+   * Removes domains that are still unverified PENDING_DOMAIN_DAYS after they
+   * were added, whatever else is set on them (a suspended pending domain
+   * included), with their mailboxes and aliases. Nobody has shown they own
+   * the name, and none of it can send, receive or sign in, so nothing is
+   * lost. Returns how many were removed.
+   */
+  async expirePending(now = new Date()): Promise<number> {
+    const cutoff = new Date(now.getTime() - PENDING_DOMAIN_DAYS * 24 * 3600 * 1000);
+    const stale = await this.prisma.domain.findMany({
+      where: { verifiedAt: null, createdAt: { lt: cutoff } },
+      select: { id: true },
+      take: 500,
+    });
+    let removed = 0;
+    for (const { id } of stale) {
+      const done = await this.prisma.$transaction(async (tx) => {
+        // Checked again inside the transaction: it may have been verified since.
+        const row = await tx.domain.findFirst({
+          where: { id, verifiedAt: null, createdAt: { lt: cutoff } },
+          include: { _count: { select: { mailboxes: true, aliases: true } } },
+        });
+        if (!row) return false;
+        await tx.domain.delete({ where: { id: row.id } });
+        await this.audit.record(
+          {
+            action: 'domain.expire',
+            actorLabel: 'system',
+            targetType: 'domain',
+            targetId: row.id,
+            target: row.name,
+            organizationId: row.organizationId,
+            details: {
+              reason: `not verified within ${PENDING_DOMAIN_DAYS} days`,
+              addedAt: row.createdAt.toISOString(),
+              mailboxes: row._count.mailboxes,
+              aliases: row._count.aliases,
+            },
+          },
+          {},
+          tx,
+        );
+        return true;
+      });
+      if (done) removed += 1;
+    }
+    if (removed > 0) await this.dkim.syncFilesQuietly();
+    return removed;
+  }
 
   async list(actor: Actor, query: DomainListQueryDto): Promise<DomainListDto> {
     const p = paging(query);
@@ -141,16 +209,59 @@ export class DomainsService {
     if (!name.ok) throw validationFailed({ name: name.message });
     const organization = await this.resolveOrganization(actor, dto.organizationId);
 
-    // A domain belongs to one organisation at a time, server-wide.
-    if ((await this.prisma.domain.count({ where: { name: name.value } })) > 0) {
-      throw conflict('domain_exists', `${name.value} has already been added to this server.`, {
-        name: 'This domain has already been added.',
-      });
+    // A domain belongs to one organisation at a time, server-wide. A name
+    // another organisation has added but never verified does not block it:
+    // nobody has shown they own it, so the pending entry is replaced (and
+    // pending entries expire anyway). Otherwise anyone could hold any name
+    // by adding it, and learn which names other tenants use from the error.
+    const held = await this.prisma.domain.findUnique({ where: { name: name.value } });
+    let replaces: { id: string; organizationId: string } | null = null;
+    if (held) {
+      if (held.organizationId === organization.id) {
+        throw conflict('domain_exists', `${name.value} has already been added to this organisation.`, {
+          name: 'This domain has already been added.',
+        });
+      }
+      if (held.verifiedAt) {
+        // Only an owner, who can see every organisation anyway, is told why.
+        if (actor.isOwner) {
+          throw conflict('domain_exists', `${name.value} is already verified in another organisation on this server.`, {
+            name: 'This domain is already in use in another organisation.',
+          });
+        }
+        throw conflict('domain_unavailable', 'This domain cannot be added.', { name: 'This domain cannot be added.' });
+      }
+      replaces = { id: held.id, organizationId: held.organizationId };
     }
 
     // Generating an RSA key takes a moment; do it before the transaction opens.
     const key = await this.dkim.generate();
     const row = await this.prisma.$transaction(async (tx) => {
+      if (replaces) {
+        // Still pending and still theirs? If it was verified meanwhile, stop.
+        const released = await tx.domain.deleteMany({
+          where: { id: replaces.id, organizationId: replaces.organizationId, verifiedAt: null },
+        });
+        if (released.count !== 1) {
+          throw conflict('domain_unavailable', 'This domain cannot be added.', { name: 'This domain cannot be added.' });
+        }
+        // Recorded for the organisation that loses the entry, without saying
+        // who took it (no actor, no address). The owner can match it to the
+        // domain.create event through the request id.
+        await this.audit.record(
+          {
+            action: 'domain.release',
+            actorLabel: 'system',
+            targetType: 'domain',
+            targetId: replaces.id,
+            target: name.value,
+            organizationId: replaces.organizationId,
+            details: { reason: 'added by another organisation while still unverified' },
+          },
+          { requestId: ctx.requestId },
+          tx,
+        );
+      }
       const created = await tx.domain.create({
         data: {
           organizationId: organization.id,
@@ -161,7 +272,15 @@ export class DomainsService {
       });
       await this.dkim.createInitial(tx, created.id, key);
       await this.audit.record(
-        { action: 'domain.create', actor, targetType: 'domain', targetId: created.id, target: created.name, organizationId: organization.id },
+        {
+          action: 'domain.create',
+          actor,
+          targetType: 'domain',
+          targetId: created.id,
+          target: created.name,
+          organizationId: organization.id,
+          ...(replaces ? { details: { replacedPendingDomainId: replaces.id } } : {}),
+        },
         ctx,
         tx,
       );
@@ -208,11 +327,14 @@ export class DomainsService {
         `${existing.name} still has ${existing._count.mailboxes} mailbox(es) and ${existing._count.aliases} alias(es). Delete them first, or delete the domain together with everything in it.`,
       );
     }
-    const maildir = `${existing.name}/`;
+    const maildir = domainMaildirOf(existing.id);
+    // Mailboxes created before folders were named by id keep their mail under the domain's name.
+    const legacyMaildir = `${existing.name}/`;
+    const hasLegacy = (await this.prisma.mailbox.count({ where: { domainId: existing.id, legacyMaildir: { not: null } } })) > 0;
     await this.prisma.$transaction(async (tx) => {
       const mailboxes = await tx.mailbox.findMany({
         where: { domainId: existing.id },
-        select: { localPart: true },
+        select: { id: true, domainId: true, legacyMaildir: true },
         orderBy: { localPart: 'asc' },
         take: MAX_MAILDIRS_IN_AUDIT,
       });
@@ -232,8 +354,9 @@ export class DomainsService {
             forced: force,
             // Recorded so an operator can find, archive or remove the mail later.
             maildir,
+            ...(hasLegacy ? { legacyMaildir } : {}),
             mailKeptOnDisk: true,
-            mailboxMaildirs: mailboxes.map((m) => maildirOf(existing.name, m.localPart)),
+            mailboxMaildirs: mailboxes.map((m) => maildirOf(m)),
           },
         },
         ctx,
@@ -246,7 +369,7 @@ export class DomainsService {
       mailKeptOnDisk: true,
       maildir,
       mailboxesDeleted: existing._count.mailboxes,
-      message: `${existing.name} was deleted and no longer receives mail. Any mail its mailboxes held is still on the server under ${MAIL_ROOT}/${maildir} and stays there until someone removes that folder.`,
+      message: `${existing.name} was deleted and no longer receives mail. Any mail its mailboxes held is still on the server under ${MAIL_ROOT}/${maildir}${hasLegacy ? ` and ${MAIL_ROOT}/${legacyMaildir}` : ''} and stays there until someone removes it. If the domain is added again, its new mailboxes start empty.`,
     };
   }
 

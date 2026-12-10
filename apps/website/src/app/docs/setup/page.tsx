@@ -75,8 +75,9 @@ export default function Setup() {
         says the record was not found yet, wait and check again.
       </P>
       <Callout title="Until the domain is verified">
-        A domain that is not verified yet does not receive mail and its mailboxes cannot send. You can still create
-        mailboxes for it in the meantime.
+        A domain that is not verified yet does not receive mail, and its mailboxes cannot sign in or send. You can still
+        create mailboxes for it in the meantime. A domain that is not verified within 7 days of being added is removed
+        with its mailboxes, so publish the record soon.
       </Callout>
 
       <H3 id="dns">4. DNS records for mail</H3>
@@ -129,7 +130,7 @@ export default function Setup() {
       </P>
       <Callout tone="warn" title="Add a second owner">
         If you lose the phone with your authenticator app, another server owner can remove two-step sign-in from your
-        account. With only one owner, getting back in needs work on the server. Create a second owner account for
+        account (which also deletes your API tokens). With only one owner, getting back in needs work on the server. Create a second owner account for
         someone you trust, or for yourself on another device, under Administrators. See{" "}
         <A href="/docs/troubleshooting#locked-out">Troubleshooting</A>.
       </Callout>

@@ -6,7 +6,7 @@ import { ConfirmDialog, Dialog } from "@/components/dialog";
 import { EmptyState } from "@/components/states";
 import { ListCard, type Column } from "@/components/table";
 import { useToast } from "@/components/toast";
-import { Badge, Button, CopyValue, FormError, IconButton, Notice, PageHeader, TextField } from "@/components/ui";
+import { Badge, Button, CopyValue, FormError, IconButton, Notice, PageHeader, PasswordField, TextField } from "@/components/ui";
 import { api } from "@/lib/api";
 import type { ApiToken, CreatedApiToken } from "@/lib/api/types";
 import { dayBoundary, formatDate, relativeTime } from "@/lib/format";
@@ -21,7 +21,8 @@ function isExpired(token: ApiToken): boolean {
 function CreateToken({ onCreated, onClose }: { onCreated: () => void; onClose: () => void }) {
   const [name, setName] = useState("");
   const [expires, setExpires] = useState("");
-  const [errors, setErrors] = useState<Partial<Record<"name" | "expiresAt", string>>>({});
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [errors, setErrors] = useState<Partial<Record<"name" | "expiresAt" | "currentPassword", string>>>({});
   const [created, setCreated] = useState<CreatedApiToken | null>(null);
   const create = useAction(api.tokens.create);
   const today = new Date().toISOString().slice(0, 10);
@@ -30,11 +31,18 @@ function CreateToken({ onCreated, onClose }: { onCreated: () => void; onClose: (
     const checked = collect({
       name: required(name, "a name that says what this token is for"),
       expiresAt: expires && expires < today ? "Choose today or a later date, or leave it empty." : null,
+      currentPassword: currentPassword ? null : "Enter your current password.",
     });
     setErrors(checked.errors);
     if (!checked.ok) return;
-    const result = await create.run({ name: name.trim(), expiresAt: expires ? dayBoundary(expires, "end") : undefined });
+    // A token can do whatever you can, so the API asks for your password again before making one.
+    const result = await create.run({
+      name: name.trim(),
+      expiresAt: expires ? dayBoundary(expires, "end") : undefined,
+      currentPassword,
+    });
     if (result.ok) {
+      setCurrentPassword("");
       setCreated(result.value);
       onCreated();
     }
@@ -86,7 +94,15 @@ function CreateToken({ onCreated, onClose }: { onCreated: () => void; onClose: (
         error={errors.expiresAt ?? create.error?.fields.expiresAt}
         hint="The token works until the end of that day. Leave empty for a token that works until you delete it."
       />
-      <FormError error={create.error} known={["name", "expiresAt"]} />
+      <PasswordField
+        label="Your current password"
+        value={currentPassword}
+        onChange={setCurrentPassword}
+        autoComplete="current-password"
+        error={errors.currentPassword ?? create.error?.fields.currentPassword}
+        hint="A token can do whatever you can, so your password is asked for again."
+      />
+      <FormError error={create.error} known={["name", "expiresAt", "currentPassword"]} />
       <div className="flex flex-wrap gap-2">
         <Button type="submit" busy={create.busy}>
           Create token
@@ -155,7 +171,7 @@ export default function TokensPage() {
         icon={KeyRound}
         tone="sun"
         title="API tokens"
-        description="A token lets another program, such as a billing system or a script, manage this server with your permissions and without your password. You see only your own tokens here."
+        description="A token lets another program, such as a billing system or a script, manage this server with your permissions and without your password. You see only your own tokens here. Your tokens are deleted if another administrator changes your password, roles or two-step sign-in, or turns your account off."
         actions={
           <Button icon={Plus} onClick={() => setCreating(true)}>
             New token

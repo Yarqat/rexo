@@ -27,6 +27,20 @@ export class MfaConfirmDto {
   code!: string;
 }
 
+export class MfaRemoveDto {
+  /** Your current password. Either this or `code` is required. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(1000)
+  currentPassword?: string;
+
+  /** A current six-digit code from the authenticator app, or a recovery code. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  code?: string;
+}
+
 export class RoleDto {
   role!: 'owner' | 'org_admin' | 'domain_admin';
   /** Set for org_admin and domain_admin. */

@@ -3,6 +3,7 @@ import { Reflector } from '@nestjs/core';
 import type { Response } from 'express';
 import { sha256 } from '../common/crypto';
 import { tooManyRequests } from '../common/errors';
+import { clientKey } from '../common/ip';
 import { log } from '../common/logger';
 import { type AppConfig, CONFIG } from '../config/config';
 import { RedisService } from '../infra/redis.service';
@@ -39,12 +40,12 @@ export class RateLimiter {
   }
 
   ip(ip: string, res: Response): Promise<void> {
-    return this.check(`rl:ip:${sha256(ip).slice(0, 32)}`, this.config.rateLimitIpPerMinute, res, 'this address');
+    return this.check(`rl:ip:${sha256(clientKey(ip)).slice(0, 32)}`, this.config.rateLimitIpPerMinute, res, 'this address');
   }
 
   auth(ip: string): Promise<void> {
     return this.check(
-      `rl:auth:${sha256(ip).slice(0, 32)}`,
+      `rl:auth:${sha256(clientKey(ip)).slice(0, 32)}`,
       this.config.rateLimitAuthPerMinute,
       null,
       'this address',

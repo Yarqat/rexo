@@ -20,9 +20,20 @@ import type {
 /** Where Dovecot keeps mail, as fixed by the contract. The API itself never opens it. */
 export const MAIL_ROOT = '/var/vmail';
 
-/** A mailbox's directory relative to MAIL_ROOT: the same value the mail_mailboxes view gives Dovecot. */
-export function maildirOf(domainName: string, localPart: string): string {
-  return `${domainName}/${localPart}/`;
+/**
+ * A mailbox's directory relative to MAIL_ROOT: the same value the
+ * mail_mailboxes view gives Dovecot. Named after ids, which are never reused,
+ * so mail left behind by a deleted mailbox or domain is never opened by a
+ * new one with the same address. Mailboxes from before that change keep the
+ * folder recorded in `legacyMaildir`.
+ */
+export function maildirOf(mailbox: Pick<Mailbox, 'id' | 'domainId' | 'legacyMaildir'>): string {
+  return mailbox.legacyMaildir ?? `${domainMaildirOf(mailbox.domainId)}${mailbox.id}/`;
+}
+
+/** The directory, relative to MAIL_ROOT, that holds the folders of a domain's mailboxes. */
+export function domainMaildirOf(domainId: string): string {
+  return `${domainId}/`;
 }
 
 /** The only way a Mailbox row leaves the API: the password hash is never copied. */
@@ -193,7 +204,7 @@ export class MailboxesService {
    */
   async remove(actor: Actor, id: string, ctx: AuditContext): Promise<DeletedMailboxDto> {
     const existing = await this.find(actor, id);
-    const maildir = maildirOf(existing.domain.name, existing.localPart);
+    const maildir = maildirOf(existing);
     await this.prisma.$transaction(async (tx) => {
       // Aliases that forwarded here would otherwise bounce. Drop this address
       // from them, and drop aliases that would be left with nowhere to go.
@@ -232,7 +243,7 @@ export class MailboxesService {
       ok: true,
       mailKeptOnDisk: true,
       maildir,
-      message: `${existing.address} was deleted and can no longer sign in or receive mail. Its mail is still on the server at ${MAIL_ROOT}/${maildir} and stays there until someone removes that folder. A new mailbox created with the same address would see that mail.`,
+      message: `${existing.address} was deleted and can no longer sign in or receive mail. Its mail is still on the server at ${MAIL_ROOT}/${maildir} and stays there until someone removes that folder. A new mailbox with the same address starts empty and cannot see it.`,
     };
   }
 }

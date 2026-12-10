@@ -8,6 +8,7 @@ import { PasswordsService } from '../../src/auth/passwords.service';
 import { randomToken, safeEqual, SecretBox, sha256 } from '../../src/common/crypto';
 import { ApiError } from '../../src/common/errors';
 import { IdPipe } from '../../src/common/id.pipe';
+import { clientKey } from '../../src/common/ip';
 import { redact } from '../../src/common/logger';
 import { toOpenApi31 } from '../../src/common/openapi';
 import { paging } from '../../src/common/pagination.dto';
@@ -234,5 +235,28 @@ describe('tenant scope', () => {
     expect(none.domainWhere()).toEqual({ OR: [{ organizationId: { in: [] } }, { id: { in: [] } }] });
     expect(none.auditWhere()).toEqual({ organizationId: { in: [] } });
     expect(none.hasAnyRole(['owner', 'org_admin', 'domain_admin'])).toBe(false);
+  });
+});
+
+describe('the client key used for rate limits and sign-in lockouts', () => {
+  it('keeps an IPv4 address as it is, also when written in IPv6 form', () => {
+    expect(clientKey('198.51.100.7')).toBe('198.51.100.7');
+    expect(clientKey('::ffff:198.51.100.7')).toBe('198.51.100.7');
+    expect(clientKey('::FFFF:198.51.100.7')).toBe('198.51.100.7');
+  });
+
+  it('counts IPv6 addresses by their /64, however they are written', () => {
+    const key = '2001:db8:1:2::/64';
+    for (const ip of ['2001:db8:1:2::1', '2001:0db8:0001:0002:ffff:ffff:ffff:ffff', '2001:DB8:1:2:a:b:c:d', '2001:db8:1:2::', '2001:db8:1:2::9%eth0']) {
+      expect(clientKey(ip), ip).toBe(key);
+    }
+    expect(clientKey('2001:db8:1:3::1')).toBe('2001:db8:1:3::/64');
+    expect(clientKey('::1')).toBe('0:0:0:0::/64');
+    expect(clientKey('2001:db8::')).toBe('2001:db8:0:0::/64');
+    expect(clientKey('64:ff9b::192.0.2.1')).toBe('64:ff9b:0:0::/64');
+  });
+
+  it('passes anything else through unchanged', () => {
+    expect(clientKey('unknown')).toBe('unknown');
   });
 });

@@ -148,7 +148,11 @@ export class DeletedDomainDto {
   ok!: boolean;
   /** Always true: deleting a domain never deletes mail. */
   mailKeptOnDisk!: boolean;
-  /** Folder that holds the domain's mail, relative to /var/vmail on the server. */
+  /**
+   * Folder that holds the domain's mailbox folders, relative to /var/vmail on
+   * the server: `<domain id>/`. Mailboxes created before Rexo named folders by
+   * id are under `<domain>/` instead; the message names both when that applies.
+   */
   maildir!: string;
   /** How many mailboxes were deleted with the domain. */
   mailboxesDeleted!: number;

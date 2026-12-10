@@ -57,13 +57,13 @@ const groups: Group[] = [
       {
         method: "POST", path: "/auth/login", who: "Anyone", does: "Sign in. Sets the rexo_session and rexo_csrf cookies.",
         body: [["email", "string", "Required"], ["password", "string", "Required"], ["totp", "string", "The 6-digit code, or a recovery code, when two-step sign-in is on"]],
-        returns: "{ admin, roles }. 401 with mfaRequired: true and code mfa_required when a code is needed; 401 invalid_mfa_code; 401 invalid_credentials; 403 account_disabled; 429 too_many_attempts after 5 failures in 15 minutes.",
+        returns: "{ admin, roles }. 401 with mfaRequired: true and code mfa_required when a code is needed; 401 invalid_mfa_code; 401 invalid_credentials; 403 account_disabled; 429 too_many_attempts after 5 failed attempts in 15 minutes from one address for one account, or 20 from one address across all accounts (an IPv6 address counts by its /64 network). Failures spread over many addresses also put the account under a lock, but the right password (and code, when two-step sign-in is on) still signs in during it; a wrong one locks that address at once.",
       },
       { method: "POST", path: "/auth/logout", who: ANY, does: "End the current session.", returns: "{ ok: true }" },
       { method: "GET", path: "/auth/me", who: ANY, does: "The signed-in administrator.", returns: "{ admin: { id, email, name, disabled, mfaEnabled, createdAt, lastLoginAt }, roles: [{ role, organizationId, domainId }] }" },
       { method: "POST", path: "/auth/mfa/enroll", who: `${ANY}, browser session only`, does: "Start two-step setup.", returns: "{ otpauthUrl, secret } to show as a QR code or type into an authenticator app." },
       { method: "POST", path: "/auth/mfa/confirm", who: `${ANY}, browser session only`, does: "Finish two-step setup with a code from the app.", body: [["code", "string", "Required. The 6-digit code"]], returns: "{ mfaEnabled: true, recoveryCodes: [...] }. The recovery codes are shown only in this response; each signs in once." },
-      { method: "DELETE", path: "/auth/mfa", who: `${ANY}, browser session only`, does: "Turn off two-step sign-in for yourself.", returns: "{ ok: true }" },
+      { method: "DELETE", path: "/auth/mfa", who: `${ANY}, browser session only`, does: "Turn off two-step sign-in for yourself. Needs your password or a current code, so an unlocked browser alone is not enough.", body: [["currentPassword", "string", "Your current password. Send this or code"], ["code", "string", "A current 6-digit code from your authenticator app, or a recovery code. Send this or currentPassword"]], returns: "{ ok: true }. 400 validation_failed with fields.currentPassword (or fields.code) when neither is right." },
     ],
     example: { label: "Who am I?", code: `curl https://mail.example.org/api/v1/auth/me \\
   -H "Authorization: Bearer $REXO_TOKEN"` },
@@ -88,7 +88,7 @@ const groups: Group[] = [
   {
     id: "domains",
     title: "Domains",
-    intro: "A new domain starts as pending. It receives and sends mail only after its ownership TXT record has been verified. A DKIM key is created with the domain.",
+    intro: "A new domain starts as pending. It receives and sends mail, and its mailboxes can sign in, only after its ownership TXT record has been verified. A domain still pending 7 days after it was added is removed, with its mailboxes and aliases (audit action domain.expire). A DKIM key is created with the domain.",
     object: {
       name: "Domain",
       fields: [
@@ -100,10 +100,10 @@ const groups: Group[] = [
     },
     endpoints: [
       { method: "GET", path: "/domains", who: ANY, does: "Domains the caller can see.", query: [...PAGING, ["organizationId", "uuid", "Only this organisation"], ["status", "string", "pending, verified or suspended"]], returns: "A page of domains." },
-      { method: "POST", path: "/domains", who: MANAGERS, does: "Add a domain.", body: [["name", "string", "Required, for example example.org"], ["organizationId", "uuid", "Required unless the caller administers exactly one organisation"], ["defaultQuotaMb", "integer", "0 to 1048576. 0 is unlimited"]], returns: "The domain. 409 domain_exists." },
+      { method: "POST", path: "/domains", who: MANAGERS, does: "Add a domain.", body: [["name", "string", "Required, for example example.org"], ["organizationId", "uuid", "Required unless the caller administers exactly one organisation"], ["defaultQuotaMb", "integer", "0 to 1048576. 0 is unlimited"]], returns: "The domain. 409 domain_exists when your organisation already has it. 409 domain_unavailable (\"This domain cannot be added.\") when another organisation has verified it; a server owner is told the real reason instead. A name another organisation has added but not verified is taken over: the pending one is removed and recorded in that organisation's audit log as domain.release." },
       { method: "GET", path: "/domains/{id}", who: ANY, does: "One domain.", returns: "The domain." },
       { method: "PATCH", path: "/domains/{id}", who: MANAGERS, does: "Change settings, suspend or resume.", body: [["defaultQuotaMb", "integer", "0 to 1048576"], ["suspended", "boolean", "Suspend (true) or resume (false). Data is kept"], ["status", "string", "Another way to suspend (\"suspended\") or resume (\"verified\" or \"pending\"). Cannot mark a domain verified"], ["catchAllEnabled", "boolean", "Allow a catch-all alias. Off by default"]], returns: "The domain." },
-      { method: "DELETE", path: "/domains/{id}", who: MANAGERS, does: "Delete a domain. Refused while it has mailboxes or aliases unless force=true. Stored mail stays on the server's disk.", query: [["force", "boolean", "Also delete its mailboxes and aliases"]], returns: "{ ok, mailKeptOnDisk, maildir, mailboxesDeleted, message }. maildir is the folder under /var/vmail that still holds the mail. 409 domain_not_empty." },
+      { method: "DELETE", path: "/domains/{id}", who: MANAGERS, does: "Delete a domain. Refused while it has mailboxes or aliases unless force=true. Stored mail stays on the server's disk.", query: [["force", "boolean", "Also delete its mailboxes and aliases"]], returns: "{ ok, mailKeptOnDisk, maildir, mailboxesDeleted, message }. maildir is the folder under /var/vmail that still holds the mail: <domain id>/. 409 domain_not_empty." },
       { method: "POST", path: "/domains/{id}/verify", who: ANY, does: "Check the ownership record now.", returns: "The domain plus { verified, found, message }. Always 200; read verified for the outcome." },
       { method: "GET", path: "/domains/{id}/dns", who: ANY, does: "Live check of MX, SPF, DKIM, DMARC and reverse DNS.", returns: "{ records: [{ type, recordType, name, expected, found, status (ok, missing or mismatch), help, lookupFailed }], checkedAt }" },
       { method: "POST", path: "/domains/{id}/dkim/rotate", who: MANAGERS, does: "Create a new DKIM key and selector. The old key is kept for 7 days.", returns: "{ selector, record: { name, value }, previousSelector, previousExpiresAt, message }" },
@@ -125,7 +125,7 @@ curl https://mail.example.org/api/v1/domains/<id>/dns \\
       fields: [
         ["id", "uuid", ""], ["domainId", "uuid", ""], ["address", "string", "Full lowercase address"], ["localPart", "string", "The part before the @"], ["displayName", "string", ""],
         ["quotaMb", "integer", "Space limit; 0 is unlimited"], ["usedMb", "number | null", "Mail stored, in MB to one decimal place. Null when not known (figures missing or more than 30 minutes old, or the mailbox is newer than the last count). Null never means empty"],
-        ["usageUpdatedAt", "date-time | null", "When usage was last counted"], ["canLogin", "boolean", "The mailbox's own switch. Sign-in is also blocked while its domain or organisation is suspended"],
+        ["usageUpdatedAt", "date-time | null", "When usage was last counted"], ["canLogin", "boolean", "The mailbox's own switch. Sign-in is also blocked while its domain is not yet verified, or its domain or organisation is suspended"],
         ["canSend", "boolean", "The mailbox's own switch. Sending is also blocked while its domain is unverified or suspended"], ["createdAt", "date-time", ""],
       ],
     },
@@ -135,7 +135,7 @@ curl https://mail.example.org/api/v1/domains/<id>/dns \\
       { method: "GET", path: "/mailboxes/{id}", who: ANY, does: "One mailbox.", returns: "The mailbox." },
       { method: "PATCH", path: "/mailboxes/{id}", who: ANY, does: "Change name, space or access.", body: [["displayName", "string", ""], ["quotaMb", "integer", "0 to 1048576"], ["canLogin", "boolean", "False blocks webmail, IMAP and sending. Mail is still delivered"], ["canSend", "boolean", "False blocks sending only"]], returns: "The mailbox." },
       { method: "POST", path: "/mailboxes/{id}/password", who: ANY, does: "Set a new password.", body: [["password", "string", "Required. 10 to 72 characters"]], returns: "{ ok: true }" },
-      { method: "DELETE", path: "/mailboxes/{id}", who: ANY, does: "Delete the mailbox. It can no longer sign in or receive mail; its stored mail stays on the server's disk.", returns: "{ ok, mailKeptOnDisk, maildir, message }. maildir is the folder under /var/vmail that still holds the mail." },
+      { method: "DELETE", path: "/mailboxes/{id}", who: ANY, does: "Delete the mailbox. It can no longer sign in or receive mail; its stored mail stays on the server's disk.", returns: "{ ok, mailKeptOnDisk, maildir, message }. maildir is the folder under /var/vmail that still holds the mail: <domain id>/<mailbox id>/ (<domain>/<name>/ for mailboxes created before Rexo.email named folders by id). A new mailbox with the same address gets a new, empty folder." },
     ],
     example: { label: "Create a mailbox", code: `curl -X POST https://mail.example.org/api/v1/mailboxes \\
   -H "Authorization: Bearer $REXO_TOKEN" \\
@@ -171,8 +171,10 @@ curl https://mail.example.org/api/v1/domains/<id>/dns \\
     endpoints: [
       { method: "GET", path: "/admins", who: MANAGERS, does: "Administrators the caller may manage.", query: PAGING, returns: "A page of administrators." },
       { method: "POST", path: "/admins", who: MANAGERS, does: "Add an administrator.", body: [["email", "string", "Required"], ["name", "string", "Required"], ["password", "string", "Required. 10 to 200 characters"], ["roles", "array", "Required. One or more { role, organizationId, domainId }: role is owner, org_admin or domain_admin; org_admin needs organizationId; domain_admin needs domainId. Only an owner can grant owner"]], returns: "The administrator. 409 email_taken." },
-      { method: "PATCH", path: "/admins/{id}", who: `${ANY} for their own name and password; otherwise ${MANAGERS.toLowerCase()}`, does: "Change an administrator.", body: [["name", "string", ""], ["password", "string", "New password. Changing your own also needs currentPassword"], ["currentPassword", "string", ""], ["disabled", "boolean", "Turn the account off or on. Not for yourself"], ["roles", "array", "Replaces all roles. Not for yourself"], ["resetMfa", "boolean", "Remove two-step sign-in, for someone who lost their device. Not for yourself"]], returns: "The administrator. 409 last_owner if this would leave no active owner." },
+      { method: "PATCH", path: "/admins/{id}", who: `${ANY} for their own name and password; otherwise ${MANAGERS.toLowerCase()}`, does: "Change an administrator.", body: [["name", "string", ""], ["password", "string", "New password. Changing your own also needs currentPassword"], ["currentPassword", "string", ""], ["disabled", "boolean", "Turn the account off or on. Not for yourself"], ["roles", "array", "Replaces all roles. Not for yourself"], ["resetMfa", "boolean", "Remove two-step sign-in, for someone who lost their device. Not for yourself"]], returns: "The administrator. Changing someone else's password, roles, disabled or two-step sign-in also signs them out everywhere and deletes all their API tokens. 409 last_owner if this would leave no active owner." },
       { method: "DELETE", path: "/admins/{id}", who: MANAGERS, does: "Delete an administrator. Not yourself, and not the last active owner.", returns: "{ ok: true }" },
+      { method: "GET", path: "/admins/{id}/api-tokens", who: MANAGERS, does: "Another administrator's API tokens, for an administrator the caller may manage. Token values are never listed.", query: PAGING, returns: "A page of tokens. 404 when the administrator is not one the caller may manage." },
+      { method: "DELETE", path: "/admins/{id}/api-tokens/{tokenId}", who: MANAGERS, does: "Revoke one of that administrator's tokens. It stops working at once.", returns: "{ ok: true }. 404 when it is not that administrator's token." },
     ],
     example: { label: "Change your own password", code: `curl -X PATCH https://mail.example.org/api/v1/admins/<your id> \\
   -H "Authorization: Bearer $REXO_TOKEN" \\
@@ -182,11 +184,11 @@ curl https://mail.example.org/api/v1/domains/<id>/dns \\
   {
     id: "tokens",
     title: "API tokens",
-    intro: "Each administrator's own tokens. A token cannot create tokens, so creation must be done while signed in to the admin panel.",
+    intro: "Each administrator's own tokens. A token cannot create tokens, so creation must be done while signed in to the admin panel, and it needs your password again. Server owners, and organisation administrators for the people they manage, can also list and revoke other administrators' tokens under /admins/{id}/api-tokens.",
     object: { name: "Token", fields: [["id", "uuid", ""], ["name", "string", ""], ["prefix", "string", "First characters, to tell tokens apart"], ["createdAt", "date-time", ""], ["lastUsedAt", "date-time | null", ""], ["expiresAt", "date-time | null", ""]] },
     endpoints: [
       { method: "GET", path: "/api-tokens", who: ANY, does: "Your tokens. Token values are never listed.", query: PAGING, returns: "A page of tokens." },
-      { method: "POST", path: "/api-tokens", who: `${ANY}, browser session only`, does: "Create a token that acts with your roles.", body: [["name", "string", "Required, up to 80 characters"], ["expiresAt", "date-time", "Optional. When it stops working"]], returns: "The token plus token, the value itself, shown only in this response. 409 too_many_tokens above 50." },
+      { method: "POST", path: "/api-tokens", who: `${ANY}, browser session only`, does: "Create a token that acts with your roles.", body: [["name", "string", "Required, up to 80 characters"], ["expiresAt", "date-time", "Optional. When it stops working"], ["currentPassword", "string", "Required. Your own password"]], returns: "The token plus token, the value itself, shown only in this response. 400 validation_failed with fields.currentPassword when the password is missing or wrong. 409 too_many_tokens above 50." },
       { method: "DELETE", path: "/api-tokens/{id}", who: ANY, does: "Delete one of your tokens. It stops working at once.", returns: "{ ok: true }" },
     ],
     example: { label: "List your tokens", code: `curl https://mail.example.org/api/v1/api-tokens \\
@@ -297,9 +299,10 @@ export default function Api() {
   -H "Authorization: Bearer $REXO_TOKEN"`}</Code>
       <List
         items={[
-          "A token acts with the roles of the administrator who created it, and sees exactly what they see. If that administrator is turned off or loses a role, the token follows.",
-          "A token can have an expiry date, and is deleted in the panel or with DELETE /api-tokens/{id}.",
-          "A few actions need a browser session and refuse tokens with 403 session_required: creating tokens and setting up or removing your own two-step sign-in.",
+          "A token acts with the roles of the administrator who created it, and sees exactly what they see.",
+          "When someone else changes that administrator's password or roles, turns the account off or resets its two-step sign-in, all of the administrator's tokens are deleted, so a script that used them needs a new one.",
+          "A token can have an expiry date, and is deleted in the panel or with DELETE /api-tokens/{id}. Server owners, and organisation administrators for the people they manage, can see and revoke other administrators' tokens.",
+          "A few actions need a browser session and refuse tokens with 403 session_required: creating tokens (which also asks for your password) and setting up or removing your own two-step sign-in.",
           "Every change made with a token is recorded in the audit log under the administrator's name.",
         ]}
       />

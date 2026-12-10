@@ -14,7 +14,7 @@ describe('rate limits', () => {
       REXO_RATE_LIMIT_AUTH_PER_MINUTE: '2',
     });
     owner = await t.bootstrap();
-    token = (await owner.post('/api-tokens', { name: 'limited' }, { allowSecrets: true })).body.token;
+    token = (await owner.post('/api-tokens', { name: 'limited', currentPassword: OWNER.password }, { allowSecrets: true })).body.token;
   });
   afterAll(async () => {
     await t.close();
@@ -34,6 +34,16 @@ describe('rate limits', () => {
     expect(Number(limited.headers.get('retry-after'))).toBeGreaterThan(0);
     // Another address is not affected.
     expect((await t.client('198.51.100.51').get('/health')).status).toBe(200);
+  });
+
+  it('counts IPv6 clients by their /64, so changing address inside it does not reset the limit', async () => {
+    for (let i = 1; i <= 12; i += 1) {
+      expect((await t.client(`2001:db8:5:7::${i.toString(16)}`).get('/health')).status).toBe(200);
+    }
+    const limited = await t.client('2001:db8:5:7:ffff:1:2:3').get('/health');
+    expect(limited.status).toBe(429);
+    // The neighbouring /64 is someone else.
+    expect((await t.client('2001:db8:5:8::1').get('/health')).status).toBe(200);
   });
 
   it('limits sign-in and setup attempts more tightly', async () => {
@@ -102,7 +112,7 @@ describe('logs and oversized input', () => {
       const orgId = (await owner.get('/organizations')).body.items[0].id;
       const domain = await owner.post('/domains', { organizationId: orgId, name: 'example.org' });
       await owner.post('/mailboxes', { domainId: domain.body.id, localPart: 'hana', password: 'mailbox-password-55' });
-      seen.apiToken = (await owner.post('/api-tokens', { name: 'logged' }, { allowSecrets: true })).body.token;
+      seen.apiToken = (await owner.post('/api-tokens', { name: 'logged', currentPassword: OWNER.password }, { allowSecrets: true })).body.token;
       const script = t.client();
       script.bearer = seen.apiToken;
       await script.get('/auth/me');

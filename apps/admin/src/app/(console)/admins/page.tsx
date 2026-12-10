@@ -1,12 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { Ban, CircleCheck, Info, Plus, Settings2, ShieldCheck, ShieldOff, Trash2, Users } from "lucide-react";
+import { Ban, CircleCheck, Info, KeyRound, Plus, Settings2, ShieldCheck, ShieldOff, Trash2, Users } from "lucide-react";
 import { useId, useState } from "react";
 import { useAuth, useMe } from "@/components/auth";
 import { ConfirmDialog, Dialog } from "@/components/dialog";
 import { useScope } from "@/components/shell";
-import { DeniedState, EmptyState, LoadingState } from "@/components/states";
+import { DeniedState, EmptyState, ErrorState, LoadingState } from "@/components/states";
 import { ListCard, type Column } from "@/components/table";
 import { useToast } from "@/components/toast";
 import {
@@ -24,8 +24,8 @@ import {
   TextField,
 } from "@/components/ui";
 import { api } from "@/lib/api";
-import type { Admin, Organization, Role, RoleGrant, RoleInput } from "@/lib/api/types";
-import { relativeTime } from "@/lib/format";
+import type { Admin, ApiToken, Organization, Role, RoleGrant, RoleInput } from "@/lib/api/types";
+import { formatDate, relativeTime } from "@/lib/format";
 import { useAction, useListControls, useQuery } from "@/lib/hooks";
 import { ROLE_HELP, ROLE_LABEL, can, describeRoles, isOwner } from "@/lib/permissions";
 import { checkEmail, checkPassword, collect, required } from "@/lib/validate";
@@ -287,6 +287,74 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
+function tokenExpired(token: ApiToken): boolean {
+  return token.expiresAt !== null && new Date(token.expiresAt).getTime() < Date.now();
+}
+
+/**
+ * Another administrator's API tokens, with a way to revoke each one. Owners
+ * see everyone's; an organisation's administrator sees the tokens of the
+ * administrators they manage. `version` changes whenever something the
+ * caller did may have deleted the tokens, so the list is loaded again.
+ */
+function AdminTokens({ admin, version }: { admin: Admin; version: number }) {
+  const toast = useToast();
+  const label = admin.name || admin.email;
+  const [revoking, setRevoking] = useState<ApiToken | null>(null);
+  const tokens = useQuery(`admin-tokens:${admin.id}:${version}`, () => api.admins.tokens(admin.id, { pageSize: 100 }));
+
+  return (
+    <>
+      {tokens.error ? (
+        <ErrorState error={tokens.error} onRetry={tokens.reload} compact />
+      ) : !tokens.data ? (
+        <LoadingState label="Loading API tokens" compact />
+      ) : tokens.data.items.length === 0 ? (
+        <p className="text-sm text-muted">{label} has no API tokens.</p>
+      ) : (
+        <ul className="rounded-xl border border-line-strong">
+          {tokens.data.items.map((token) => (
+            <li key={token.id} className="flex items-center gap-3 border-b border-line px-3.5 py-2.5 last:border-b-0">
+              <KeyRound className="size-4 shrink-0 text-muted" aria-hidden />
+              <div className="min-w-0 flex-1">
+                <p className="flex flex-wrap items-center gap-2 text-[0.95rem] font-semibold">
+                  <span className="min-w-0 truncate">{token.name}</span>
+                  {tokenExpired(token) ? <Badge tone="danger">Expired</Badge> : null}
+                </p>
+                <p className="text-[0.8125rem] text-muted">
+                  <span className="font-mono">{token.prefix}…</span> · created {formatDate(token.createdAt)} ·{" "}
+                  {token.lastUsedAt ? `last used ${relativeTime(token.lastUsedAt)}` : "never used"} ·{" "}
+                  {token.expiresAt ? `${tokenExpired(token) ? "expired" : "expires"} ${formatDate(token.expiresAt)}` : "no expiry"}
+                </p>
+              </div>
+              <IconButton icon={Trash2} tone="danger" label={`Revoke token ${token.name}`} onClick={() => setRevoking(token)} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {tokens.data && tokens.data.total > tokens.data.items.length ? (
+        <p className="text-sm text-muted">Only the newest {tokens.data.items.length} tokens are listed.</p>
+      ) : null}
+
+      <ConfirmDialog
+        open={revoking !== null}
+        onClose={() => setRevoking(null)}
+        title="Revoke this token?"
+        confirmLabel="Revoke token"
+        onConfirm={async () => {
+          if (!revoking) return;
+          await api.admins.removeToken(admin.id, revoking.id);
+          toast(`Token “${revoking.name}” of ${label} was revoked.`);
+          tokens.reload();
+        }}
+      >
+        Any program using <strong>{revoking?.name || "this token"}</strong> on behalf of {label} will be refused from now on. This cannot be
+        undone; they can create a new token themselves.
+      </ConfirmDialog>
+    </>
+  );
+}
+
 /** Everything that can be done to one administrator. Your own account only offers your name here. */
 function AdminManager({
   admin,
@@ -312,6 +380,9 @@ function AdminManager({
   const [passwordError, setPasswordError] = useState<string | undefined>();
   const [passwordSet, setPasswordSet] = useState(false);
   const [confirmReset, setConfirmReset] = useState(false);
+  // Bumped after any change that deletes their API tokens, so the list below is fetched again.
+  const [tokensVersion, setTokensVersion] = useState(0);
+  const tokensChanged = () => setTokensVersion((v) => v + 1);
 
   const save = useAction(api.admins.update);
   const toggle = useAction(api.admins.update);
@@ -334,6 +405,7 @@ function AdminManager({
     });
     if (result.ok) {
       onChanged(result.value);
+      if (!isSelf && rolesChanged) tokensChanged();
       toast(`Changes to ${label} saved.`);
     }
   };
@@ -342,6 +414,7 @@ function AdminManager({
     const result = await toggle.run(admin.id, { disabled });
     if (result.ok) {
       onChanged(result.value);
+      tokensChanged();
       toast(disabled ? `${label} can no longer sign in.` : `${label} can sign in again.`);
     }
   };
@@ -354,6 +427,7 @@ function AdminManager({
     const result = await setNewPassword.run(admin.id, { password });
     if (result.ok) {
       onChanged(result.value);
+      tokensChanged();
       setPasswordSet(true);
     }
   };
@@ -389,7 +463,9 @@ function AdminManager({
               ) : null}
               <RoleFields choice={choice} onChange={setChoice} organizations={organizations} allowOwner={allowOwner} errors={errors} />
               {rolesChanged ? (
-                <p className="prose-body text-sm text-muted">Changing the role signs {label} out everywhere; they sign in again with the new access.</p>
+                <p className="prose-body text-sm text-muted">
+                  Changing the role signs {label} out everywhere and deletes their API tokens; they sign in again with the new access.
+                </p>
               ) : null}
             </>
           )}
@@ -407,7 +483,7 @@ function AdminManager({
           <Section title="Sign-in">
             <Switch
               label="Can sign in"
-              description="Turn off to lock this person out without deleting their account. They are signed out at once and their API tokens stop working."
+              description="Turn off to lock this person out without deleting their account. They are signed out at once and their API tokens are deleted."
               checked={!admin.disabled}
               busy={toggle.busy}
               onChange={(value) => void setDisabled(!value)}
@@ -448,7 +524,7 @@ function AdminManager({
                 }}
                 canGenerate
                 error={passwordError ?? setNewPassword.error?.fields.password}
-                hint="For someone who has forgotten theirs. The old password stops working and they are signed out everywhere."
+                hint="For someone who has forgotten theirs. The old password stops working, they are signed out everywhere and their API tokens are deleted."
               />
               <FormError error={setNewPassword.error} known={["password"]} />
               {passwordSet ? (
@@ -466,6 +542,14 @@ function AdminManager({
               </div>
             </form>
           </Section>
+
+          <Section title="API tokens">
+            <p className="prose-body text-sm text-muted">
+              Tokens {label} made for their own programs. Each acts with their role. Revoke one you do not recognise or that is no longer
+              needed.
+            </p>
+            <AdminTokens admin={admin} version={tokensVersion} />
+          </Section>
         </>
       )}
 
@@ -476,11 +560,12 @@ function AdminManager({
         confirmLabel="Reset two-step sign-in"
         onConfirm={async () => {
           onChanged(await api.admins.update(admin.id, { resetMfa: true }));
+          tokensChanged();
           toast(`Two-step sign-in was removed from ${label}.`);
         }}
       >
         <strong>{label}</strong> ({admin.email}) will be able to sign in with their password alone until they set two-step sign-in up
-        again. Their authenticator code and recovery codes stop working, and they are signed out everywhere. Only do this if you are sure
+        again. Their authenticator code and recovery codes stop working, they are signed out everywhere and their API tokens are deleted. Only do this if you are sure
         the request really comes from them.
       </ConfirmDialog>
     </div>
