@@ -1,0 +1,257 @@
+// Rexo.email control-plane schema.
+// Table names are fixed by docs/architecture/CONTRACTS.md section 5.
+// The four mail views are created by a hand-written SQL migration because
+// Prisma does not manage views.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum AdminRoleKind {
+  owner
+  org_admin
+  domain_admin
+
+  @@map("admin_role_kind")
+}
+
+model Organization {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String
+  slug      String   @unique
+  suspended Boolean  @default(false)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  domains Domain[]
+  roles   AdminRole[]
+
+  @@map("organizations")
+}
+
+model Domain {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId    String    @map("organization_id") @db.Uuid
+  /// Lowercase ASCII (punycode) form.
+  name              String    @unique
+  verificationToken String    @map("verification_token")
+  verifiedAt        DateTime? @map("verified_at") @db.Timestamptz(6)
+  suspended         Boolean   @default(false)
+  defaultQuotaMb    Int       @default(1024) @map("default_quota_mb")
+  catchAllEnabled   Boolean   @default(false) @map("catch_all_enabled")
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  mailboxes    Mailbox[]
+  aliases      Alias[]
+  dkimKeys     DkimKey[]
+  dnsChecks    DnsCheck[]
+  roles        AdminRole[]
+
+  @@index([organizationId])
+  @@map("domains")
+}
+
+model Mailbox {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId     String   @map("domain_id") @db.Uuid
+  localPart    String   @map("local_part")
+  /// Lowercase full address, kept denormalised so uniqueness is one index.
+  address      String   @unique
+  displayName  String   @default("") @map("display_name")
+  /// Bare bcrypt hash ($2b$12$...). The mail view adds the {BLF-CRYPT} prefix.
+  passwordHash String   @map("password_hash")
+  /// 0 means unlimited.
+  quotaMb      Int      @default(0) @map("quota_mb")
+  usedBytes    BigInt   @default(0) @map("used_bytes")
+  canLogin     Boolean  @default(true) @map("can_login")
+  canSend      Boolean  @default(true) @map("can_send")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  @@unique([domainId, localPart])
+  @@index([domainId])
+  @@map("mailboxes")
+}
+
+model Alias {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId     String   @map("domain_id") @db.Uuid
+  /// Empty string means the catch-all for the domain.
+  localPart    String   @map("local_part")
+  /// Full source address; "@domain" for a catch-all (Postfix lookup format).
+  source       String   @unique
+  destinations String[]
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  @@index([domainId])
+  @@map("aliases")
+}
+
+model Admin {
+  id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email                String    @unique
+  name                 String
+  /// Argon2id encoded hash.
+  passwordHash         String    @map("password_hash")
+  /// AES-256-GCM ciphertext of the confirmed TOTP secret.
+  totpSecretEnc        String?   @map("totp_secret_enc")
+  /// Secret waiting for confirmation; never used for sign-in.
+  totpPendingSecretEnc String?   @map("totp_pending_secret_enc")
+  totpEnabledAt        DateTime? @map("totp_enabled_at") @db.Timestamptz(6)
+  /// SHA-256 hashes of unused recovery codes.
+  recoveryCodeHashes   String[]  @default([]) @map("recovery_code_hashes")
+  disabled             Boolean   @default(false)
+  lastLoginAt          DateTime? @map("last_login_at") @db.Timestamptz(6)
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  roles     AdminRole[]
+  sessions  Session[]
+  apiTokens ApiToken[]
+
+  @@map("admins")
+}
+
+model AdminRole {
+  id             String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  adminId        String        @map("admin_id") @db.Uuid
+  role           AdminRoleKind
+  /// Set for org_admin, and for domain_admin (the domain's organisation).
+  organizationId String?       @map("organization_id") @db.Uuid
+  /// Set for domain_admin only.
+  domainId       String?       @map("domain_id") @db.Uuid
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  admin        Admin         @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  domain       Domain?       @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  @@index([adminId])
+  @@index([organizationId])
+  @@index([domainId])
+  @@map("admin_roles")
+}
+
+model Session {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  adminId    String   @map("admin_id") @db.Uuid
+  /// SHA-256 of the cookie value; the raw token is never stored.
+  tokenHash  String   @unique @map("token_hash")
+  /// SHA-256 of the CSRF token bound to this session.
+  csrfHash   String   @map("csrf_hash")
+  ip         String?
+  userAgent  String?  @map("user_agent")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  lastSeenAt DateTime @default(now()) @map("last_seen_at") @db.Timestamptz(6)
+  expiresAt  DateTime @map("expires_at") @db.Timestamptz(6)
+
+  admin Admin @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model ApiToken {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  adminId    String    @map("admin_id") @db.Uuid
+  name       String
+  /// First characters of the token, shown so people can tell tokens apart.
+  prefix     String
+  /// SHA-256 of the token value.
+  tokenHash  String    @unique @map("token_hash")
+  lastUsedAt DateTime? @map("last_used_at") @db.Timestamptz(6)
+  expiresAt  DateTime? @map("expires_at") @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  admin Admin @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId])
+  @@map("api_tokens")
+}
+
+model DkimKey {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId      String    @map("domain_id") @db.Uuid
+  selector      String
+  /// Base64 DER public key: the p= value of the DNS record.
+  publicKey     String    @map("public_key")
+  /// AES-256-GCM ciphertext of the PEM private key, so files can be rebuilt.
+  privateKeyEnc String    @map("private_key_enc")
+  /// The key the DNS screen asks the administrator to publish.
+  current       Boolean   @default(true)
+  /// When a DNS check first saw this key published.
+  publishedAt   DateTime? @map("published_at") @db.Timestamptz(6)
+  /// Set on the old key at rotation; the key is deleted after this time.
+  retireAt      DateTime? @map("retire_at") @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  @@unique([domainId, selector])
+  @@map("dkim_keys")
+}
+
+model DnsCheck {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId  String   @unique @map("domain_id") @db.Uuid
+  records   Json
+  checkedAt DateTime @default(now()) @map("checked_at") @db.Timestamptz(6)
+
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  @@map("dns_checks")
+}
+
+/// No foreign keys on purpose: audit rows must outlive what they describe.
+model AuditEvent {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  at             DateTime @default(now()) @db.Timestamptz(6)
+  actorId        String?  @map("actor_id") @db.Uuid
+  actor          String
+  action         String
+  targetType     String?  @map("target_type")
+  targetId       String?  @map("target_id")
+  target         String   @default("")
+  organizationId String?  @map("organization_id") @db.Uuid
+  ip             String?
+  requestId      String?  @map("request_id")
+  details        Json?
+
+  @@index([at])
+  @@index([action])
+  @@index([organizationId])
+  @@map("audit_events")
+}
+
+model Setting {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  key       String   @unique
+  value     Json
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("settings")
+}
+
+/// One row once the setup token has been used. `singleton` is unique so a
+/// second bootstrap cannot be recorded even if two requests race.
+model Bootstrap {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  singleton Boolean  @unique @default(true)
+  adminId   String   @map("admin_id") @db.Uuid
+  usedAt    DateTime @default(now()) @map("used_at") @db.Timestamptz(6)
+  ip        String?
+
+  @@map("bootstrap")
+}

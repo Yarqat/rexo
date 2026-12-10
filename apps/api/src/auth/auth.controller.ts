@@ -1,0 +1,97 @@
+import { Body, Controller, Delete, Get, HttpCode, Post, Res } from '@nestjs/common';
+import { ApiTags } from '@nestjs/swagger';
+import type { Response } from 'express';
+import { OK, OkDto } from '../common/pagination.dto';
+import { Actor } from './actor';
+import { LoginDto, MeDto, MfaConfirmDto, MfaConfirmedDto, MfaEnrollDto } from './auth.dto';
+import { AuthService } from './auth.service';
+import {
+  Authenticated,
+  AuthRateLimit,
+  CurrentActor,
+  Public,
+  ReqCtx,
+  type RequestContext,
+  SessionOnly,
+} from './decorators';
+import { SessionsService } from './sessions.service';
+
+@ApiTags('auth')
+@Controller('auth')
+export class AuthController {
+  constructor(
+    private readonly auth: AuthService,
+    private readonly sessions: SessionsService,
+  ) {}
+
+  /**
+   * Sign in. Sets the `rexo_session` and `rexo_csrf` cookies.
+   * Answers 401 with `mfaRequired: true` when a two-step code is needed.
+   */
+  @Public()
+  @AuthRateLimit()
+  @Post('login')
+  @HttpCode(200)
+  async login(
+    @Body() dto: LoginDto,
+    @ReqCtx() ctx: RequestContext,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<MeDto> {
+    const { me, session } = await this.auth.login(dto, ctx);
+    this.sessions.setCookies(res, session);
+    return me;
+  }
+
+  /** End the current session. */
+  @Authenticated()
+  @Post('logout')
+  @HttpCode(200)
+  async logout(
+    @CurrentActor() actor: Actor,
+    @ReqCtx() ctx: RequestContext,
+    @Res({ passthrough: true }) res: Response,
+  ): Promise<OkDto> {
+    await this.auth.logout(actor, ctx);
+    if (actor.via === 'session') this.sessions.clearCookies(res);
+    return OK;
+  }
+
+  /** The signed-in administrator and their roles. */
+  @Authenticated()
+  @Get('me')
+  me(@CurrentActor() actor: Actor): Promise<MeDto> {
+    return this.auth.me(actor);
+  }
+
+  /** Start two-step sign-in setup. Returns the secret to add to an authenticator app. */
+  @Authenticated()
+  @SessionOnly()
+  @Post('mfa/enroll')
+  @HttpCode(200)
+  enroll(@CurrentActor() actor: Actor, @ReqCtx() ctx: RequestContext): Promise<MfaEnrollDto> {
+    return this.auth.mfaEnroll(actor, ctx);
+  }
+
+  /** Finish setup with a code from the app. Returns one-time recovery codes. */
+  @Authenticated()
+  @SessionOnly()
+  @Post('mfa/confirm')
+  @HttpCode(200)
+  confirm(
+    @CurrentActor() actor: Actor,
+    @Body() dto: MfaConfirmDto,
+    @ReqCtx() ctx: RequestContext,
+  ): Promise<MfaConfirmedDto> {
+    return this.auth.mfaConfirm(actor, dto.code, ctx);
+  }
+
+  /** Turn two-step sign-in off for the signed-in administrator. */
+  @Authenticated()
+  @SessionOnly()
+  @Delete('mfa')
+  @HttpCode(200)
+  async remove(@CurrentActor() actor: Actor, @ReqCtx() ctx: RequestContext): Promise<OkDto> {
+    await this.auth.mfaRemove(actor, ctx);
+    return OK;
+  }
+}

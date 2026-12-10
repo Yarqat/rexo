@@ -1,0 +1,103 @@
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
+import { ApiTags } from '@nestjs/swagger';
+import { Actor } from '../auth/actor';
+import { ALL_ROLES, CurrentActor, ReqCtx, type RequestContext, Roles } from '../auth/decorators';
+import { IdPipe } from '../common/id.pipe';
+import { OK, OkDto } from '../common/pagination.dto';
+import {
+  CreateDomainDto,
+  DeleteDomainQueryDto,
+  DkimRotationDto,
+  DnsHealthDto,
+  DomainDto,
+  DomainListDto,
+  DomainListQueryDto,
+  DomainVerifyResultDto,
+  UpdateDomainDto,
+} from './domains.dto';
+import { DomainsService } from './domains.service';
+
+@ApiTags('domains')
+@Controller('domains')
+export class DomainsController {
+  constructor(private readonly domains: DomainsService) {}
+
+  @Roles(...ALL_ROLES)
+  @Get()
+  list(@CurrentActor() actor: Actor, @Query() query: DomainListQueryDto): Promise<DomainListDto> {
+    return this.domains.list(actor, query);
+  }
+
+  /** Add a domain. It starts as "pending" until its ownership is verified. */
+  @Roles('owner', 'org_admin')
+  @Post()
+  create(@CurrentActor() actor: Actor, @Body() dto: CreateDomainDto, @ReqCtx() ctx: RequestContext): Promise<DomainDto> {
+    return this.domains.create(actor, dto, ctx);
+  }
+
+  @Roles(...ALL_ROLES)
+  @Get(':id')
+  get(@CurrentActor() actor: Actor, @Param('id', IdPipe) id: string): Promise<DomainDto> {
+    return this.domains.get(actor, id);
+  }
+
+  /** Change the default quota, suspend or restore the domain, or allow a catch-all. */
+  @Roles('owner', 'org_admin')
+  @Patch(':id')
+  update(
+    @CurrentActor() actor: Actor,
+    @Param('id', IdPipe) id: string,
+    @Body() dto: UpdateDomainDto,
+    @ReqCtx() ctx: RequestContext,
+  ): Promise<DomainDto> {
+    return this.domains.update(actor, id, dto, ctx);
+  }
+
+  /** Delete a domain. Refused with 409 while it has mailboxes or aliases, unless `force=true`. */
+  @Roles('owner', 'org_admin')
+  @Delete(':id')
+  @HttpCode(200)
+  async remove(
+    @CurrentActor() actor: Actor,
+    @Param('id', IdPipe) id: string,
+    @Query() query: DeleteDomainQueryDto,
+    @ReqCtx() ctx: RequestContext,
+  ): Promise<OkDto> {
+    await this.domains.remove(actor, id, query.force === true, ctx);
+    return OK;
+  }
+
+  /**
+   * Check the ownership TXT record `_rexo-verify.<domain>` = `rexo-verify=<token>`.
+   * Always answers 200; read `verified` (or `status`) for the outcome.
+   */
+  @Roles(...ALL_ROLES)
+  @Post(':id/verify')
+  @HttpCode(200)
+  verify(
+    @CurrentActor() actor: Actor,
+    @Param('id', IdPipe) id: string,
+    @ReqCtx() ctx: RequestContext,
+  ): Promise<DomainVerifyResultDto> {
+    return this.domains.verify(actor, id, ctx);
+  }
+
+  /** Live DNS check: MX, SPF, DKIM, DMARC and reverse DNS, expected against found. */
+  @Roles(...ALL_ROLES)
+  @Get(':id/dns')
+  dns(@CurrentActor() actor: Actor, @Param('id', IdPipe) id: string): Promise<DnsHealthDto> {
+    return this.domains.dns(actor, id);
+  }
+
+  /** Create a new DKIM key and selector. The old key is kept for 7 days. */
+  @Roles('owner', 'org_admin')
+  @Post(':id/dkim/rotate')
+  @HttpCode(200)
+  rotate(
+    @CurrentActor() actor: Actor,
+    @Param('id', IdPipe) id: string,
+    @ReqCtx() ctx: RequestContext,
+  ): Promise<DkimRotationDto> {
+    return this.domains.rotateDkim(actor, id, ctx);
+  }
+}

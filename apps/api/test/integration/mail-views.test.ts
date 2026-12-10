@@ -1,0 +1,269 @@
+import { verify as bcryptVerify } from '@node-rs/bcrypt';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { type Client, startApp, type TestApp, verifyDomain } from './harness';
+
+interface MailboxRow {
+  email: string;
+  password: string;
+  quota_bytes: bigint;
+  maildir: string;
+  can_login: boolean;
+  can_send: boolean;
+}
+interface AliasRow {
+  source: string;
+  destination: string;
+}
+interface SenderRow {
+  sender: string;
+  login: string;
+}
+
+/**
+ * What Postfix and Dovecot see. Every query here runs as the read-only
+ * `rexo_mail` role, the same way the mail services connect.
+ */
+describe('the four mail views', () => {
+  let t: TestApp;
+  let owner: Client;
+  let orgA: string;
+  let orgB: string;
+  let domainA: { id: string; name: string; verificationToken: string };
+  let domainB: { id: string; name: string; verificationToken: string };
+  let pending: { id: string; name: string; verificationToken: string };
+  let hana: { id: string };
+  let omar: { id: string };
+
+  const domains = async (): Promise<string[]> =>
+    (await t.mailDb.$queryRaw<Array<{ domain: string }>>`SELECT domain FROM mail_domains ORDER BY domain`).map((r) => r.domain);
+  const mailboxes = (): Promise<MailboxRow[]> => t.mailDb.$queryRaw<MailboxRow[]>`SELECT * FROM mail_mailboxes ORDER BY email`;
+  const mailbox = async (email: string): Promise<MailboxRow> => {
+    const row = (await mailboxes()).find((m) => m.email === email);
+    if (!row) throw new Error(`${email} is not in mail_mailboxes`);
+    return row;
+  };
+  const aliases = async (): Promise<string[]> =>
+    (await t.mailDb.$queryRaw<AliasRow[]>`SELECT source, destination FROM mail_aliases ORDER BY source, destination`).map((r) => `${r.source} -> ${r.destination}`);
+  const senders = async (): Promise<string[]> =>
+    (await t.mailDb.$queryRaw<SenderRow[]>`SELECT sender, login FROM mail_sender_logins ORDER BY sender, login`).map((r) => `${r.sender} as ${r.login}`);
+
+  beforeAll(async () => {
+    t = await startApp();
+    owner = await t.bootstrap();
+    orgA = (await owner.get('/organizations')).body.items[0].id;
+    orgB = (await owner.post('/organizations', { name: 'Second Org' })).body.id;
+    domainA = (await owner.post('/domains', { organizationId: orgA, name: 'example.org' })).body;
+    domainB = (await owner.post('/domains', { organizationId: orgB, name: 'example.com' })).body;
+    pending = (await owner.post('/domains', { organizationId: orgA, name: 'pending.example.org' })).body;
+  });
+  afterAll(async () => {
+    await t.close();
+  });
+
+  it('have exactly the columns the contract names', async () => {
+    const columns = await t.db.$queryRaw<Array<{ table_name: string; column_name: string; data_type: string }>>`
+      SELECT table_name, column_name, data_type FROM information_schema.columns
+      WHERE table_schema = 'public'
+        AND table_name IN ('mail_domains', 'mail_mailboxes', 'mail_aliases', 'mail_sender_logins')
+      ORDER BY table_name, ordinal_position`;
+    const views = await t.db.$queryRaw<Array<{ table_name: string }>>`
+      SELECT table_name FROM information_schema.views WHERE table_schema = 'public' ORDER BY table_name`;
+    expect(views.map((v) => v.table_name)).toEqual(['mail_aliases', 'mail_domains', 'mail_mailboxes', 'mail_sender_logins']);
+    const shape: Record<string, string[]> = {};
+    for (const c of columns) (shape[c.table_name] ??= []).push(`${c.column_name}:${c.data_type}`);
+    expect(shape).toEqual({
+      mail_aliases: ['source:text', 'destination:text'],
+      mail_domains: ['domain:text'],
+      mail_mailboxes: ['email:text', 'password:text', 'quota_bytes:bigint', 'maildir:text', 'can_login:boolean', 'can_send:boolean'],
+      mail_sender_logins: ['sender:text', 'login:text'],
+    });
+  });
+
+  it('let rexo_mail read the views and nothing else', async () => {
+    await expect(domains()).resolves.toEqual([]);
+    for (const table of ['mailboxes', 'domains', 'aliases', 'admins', 'sessions', 'api_tokens', 'dkim_keys', 'organizations', 'audit_events']) {
+      await expect(t.mailDb.$queryRawUnsafe(`SELECT * FROM ${table} LIMIT 1`), table).rejects.toThrow(/permission denied/);
+    }
+    // Writing through a view fails one way or another: no privilege, or the view is not writable at all.
+    await expect(t.mailDb.$executeRawUnsafe(`UPDATE mail_domains SET domain = 'evil.example.net'`)).rejects.toThrow();
+    await expect(t.mailDb.$executeRawUnsafe(`DELETE FROM mail_domains`)).rejects.toThrow();
+    await expect(t.mailDb.$executeRawUnsafe(`INSERT INTO mail_domains VALUES ('evil.example.net')`)).rejects.toThrow();
+    await expect(t.mailDb.$executeRawUnsafe(`UPDATE mail_mailboxes SET can_login = true`)).rejects.toThrow();
+    await expect(t.mailDb.$executeRawUnsafe(`DELETE FROM mail_aliases`)).rejects.toThrow();
+    await expect(t.mailDb.$executeRawUnsafe(`CREATE TABLE mail_scratch (id int)`)).rejects.toThrow(/permission denied/);
+    const grants = await t.db.$queryRaw<Array<{ table_name: string; privilege_type: string }>>`
+      SELECT table_name, privilege_type FROM information_schema.role_table_grants WHERE grantee = 'rexo_mail' ORDER BY table_name`;
+    expect(grants.map((g) => `${g.table_name}:${g.privilege_type}`)).toEqual([
+      'mail_aliases:SELECT',
+      'mail_domains:SELECT',
+      'mail_mailboxes:SELECT',
+      'mail_sender_logins:SELECT',
+    ]);
+  });
+
+  it('list only verified domains in mail_domains', async () => {
+    expect(await domains()).toEqual([]);
+    await verifyDomain(t, owner, domainA);
+    expect(await domains()).toEqual(['example.org']);
+    await verifyDomain(t, owner, domainB);
+    expect(await domains()).toEqual(['example.com', 'example.org']);
+  });
+
+  it('show a mailbox with a Dovecot BLF-CRYPT password, quota in bytes and its maildir', async () => {
+    hana = (await owner.post('/mailboxes', { domainId: domainA.id, localPart: 'hana', password: 'hana-password-123', quotaMb: 250 })).body;
+    omar = (await owner.post('/mailboxes', { domainId: domainA.id, localPart: 'Omar.K', password: 'omar-password-123', quotaMb: 0 })).body;
+    const row = await mailbox('hana@example.org');
+    expect(row).toEqual({
+      email: 'hana@example.org',
+      password: expect.stringMatching(/^\{BLF-CRYPT\}\$2b\$12\$[./A-Za-z0-9]{53}$/),
+      quota_bytes: 250n * 1024n * 1024n,
+      maildir: 'example.org/hana/',
+      can_login: true,
+      can_send: true,
+    });
+    // Dovecot strips the scheme prefix and checks the rest as bcrypt.
+    const hash = row.password.replace('{BLF-CRYPT}', '');
+    expect(await bcryptVerify('hana-password-123', hash)).toBe(true);
+    expect(await bcryptVerify('wrong-password-123', hash)).toBe(false);
+
+    const second = await mailbox('omar.k@example.org');
+    expect(second.quota_bytes).toBe(0n);
+    expect(second.maildir).toBe('example.org/omar.k/');
+  });
+
+  it('follow a password change', async () => {
+    await owner.post(`/mailboxes/${hana.id}/password`, { password: 'hana-second-password-9' });
+    const hash = (await mailbox('hana@example.org')).password.replace('{BLF-CRYPT}', '');
+    expect(await bcryptVerify('hana-second-password-9', hash)).toBe(true);
+    expect(await bcryptVerify('hana-password-123', hash)).toBe(false);
+  });
+
+  it('let a mailbox on an unverified domain sign in but not send, and keep the domain out of mail_domains', async () => {
+    await owner.post('/mailboxes', { domainId: pending.id, localPart: 'early', password: 'early-password-123' });
+    expect(await mailbox('early@pending.example.org')).toMatchObject({ can_login: true, can_send: false });
+    expect(await domains()).not.toContain('pending.example.org');
+    expect(await senders()).not.toContain('early@pending.example.org as early@pending.example.org');
+  });
+
+  it('list each mailbox as allowed to send as itself', async () => {
+    expect(await senders()).toEqual(['hana@example.org as hana@example.org', 'omar.k@example.org as omar.k@example.org']);
+  });
+
+  it('expand aliases to one row per destination and grant send-as only to local mailboxes of the same organisation', async () => {
+    await owner.post('/aliases', { domainId: domainA.id, source: 'sales', destinations: ['hana@example.org', 'omar.k@example.org', 'outside@example.net'] });
+    expect(await aliases()).toEqual([
+      'sales@example.org -> hana@example.org',
+      'sales@example.org -> omar.k@example.org',
+      'sales@example.org -> outside@example.net',
+    ]);
+    expect(await senders()).toEqual([
+      'hana@example.org as hana@example.org',
+      'omar.k@example.org as omar.k@example.org',
+      'sales@example.org as hana@example.org',
+      'sales@example.org as omar.k@example.org',
+    ]);
+  });
+
+  it('never let an alias in one organisation grant send-as to a mailbox in another', async () => {
+    await owner.post('/mailboxes', { domainId: domainB.id, localPart: 'zoe', password: 'zoe-password-12345' });
+    // Organisation A forwards to a mailbox in organisation B. Forwarding is fine;
+    // B's mailbox sending as A's address would not be.
+    await owner.post('/aliases', { domainId: domainA.id, source: 'partner', destinations: ['zoe@example.com'] });
+    expect(await aliases()).toContain('partner@example.org -> zoe@example.com');
+    const rows = await senders();
+    expect(rows).toContain('zoe@example.com as zoe@example.com');
+    expect(rows).not.toContain('partner@example.org as zoe@example.com');
+  });
+
+  it('block sending only when can_send is switched off', async () => {
+    await owner.patch(`/mailboxes/${hana.id}`, { canSend: false });
+    expect(await mailbox('hana@example.org')).toMatchObject({ can_login: true, can_send: false });
+    const rows = await senders();
+    expect(rows).not.toContain('hana@example.org as hana@example.org');
+    expect(rows).not.toContain('sales@example.org as hana@example.org');
+    expect(rows).toContain('sales@example.org as omar.k@example.org');
+    // Mail to her is still delivered.
+    expect(await aliases()).toContain('sales@example.org -> hana@example.org');
+    await owner.patch(`/mailboxes/${hana.id}`, { canSend: true });
+    expect(await mailbox('hana@example.org')).toMatchObject({ can_login: true, can_send: true });
+  });
+
+  it('block sign-in and sending when can_login is switched off', async () => {
+    await owner.patch(`/mailboxes/${omar.id}`, { canLogin: false });
+    expect(await mailbox('omar.k@example.org')).toMatchObject({ can_login: false, can_send: false });
+    expect(await senders()).not.toContain('omar.k@example.org as omar.k@example.org');
+    // The row stays, so Dovecot can tell "disabled" from "no such user".
+    expect((await mailboxes()).map((m) => m.email)).toContain('omar.k@example.org');
+    await owner.patch(`/mailboxes/${omar.id}`, { canLogin: true });
+    expect(await mailbox('omar.k@example.org')).toMatchObject({ can_login: true, can_send: true });
+  });
+
+  it('take a suspended domain out of every view, and put it back when restored', async () => {
+    await owner.patch(`/domains/${domainA.id}`, { suspended: true });
+    expect(await domains()).toEqual(['example.com']);
+    expect(await mailbox('hana@example.org')).toMatchObject({ can_login: false, can_send: false });
+    expect(await mailbox('omar.k@example.org')).toMatchObject({ can_login: false, can_send: false });
+    expect(await aliases()).toEqual([]);
+    expect(await senders()).toEqual(['zoe@example.com as zoe@example.com']);
+    // The other organisation is not affected.
+    expect(await mailbox('zoe@example.com')).toMatchObject({ can_login: true, can_send: true });
+
+    await owner.patch(`/domains/${domainA.id}`, { suspended: false });
+    expect(await domains()).toEqual(['example.com', 'example.org']);
+    expect(await mailbox('hana@example.org')).toMatchObject({ can_login: true, can_send: true });
+    expect(await aliases()).toHaveLength(4);
+  });
+
+  it('do the same for a suspended organisation, across all of its domains', async () => {
+    await owner.patch(`/organizations/${orgA}`, { suspended: true });
+    expect(await domains()).toEqual(['example.com']);
+    for (const email of ['hana@example.org', 'omar.k@example.org', 'early@pending.example.org']) {
+      expect(await mailbox(email), email).toMatchObject({ can_login: false, can_send: false });
+    }
+    expect(await aliases()).toEqual([]);
+    expect(await senders()).toEqual(['zoe@example.com as zoe@example.com']);
+
+    await owner.patch(`/organizations/${orgA}`, { suspended: false });
+    expect(await domains()).toEqual(['example.com', 'example.org']);
+    expect(await mailbox('hana@example.org')).toMatchObject({ can_login: true, can_send: true });
+  });
+
+  it('list a catch-all only while the domain allows it, with identity rows so real mailboxes still get their mail', async () => {
+    await owner.patch(`/domains/${domainA.id}`, { catchAllEnabled: true });
+    expect((await owner.post('/aliases', { domainId: domainA.id, source: '*', destinations: ['hana@example.org'] })).status).toBe(201);
+    const rows = await aliases();
+    expect(rows).toContain('@example.org -> hana@example.org');
+    expect(rows).toContain('hana@example.org -> hana@example.org');
+    expect(rows).toContain('omar.k@example.org -> omar.k@example.org');
+    // A catch-all never lets anyone send as any address.
+    expect((await senders()).filter((s) => s.startsWith('@'))).toEqual([]);
+
+    await owner.patch(`/domains/${domainA.id}`, { catchAllEnabled: false });
+    const after = await aliases();
+    expect(after).not.toContain('@example.org -> hana@example.org');
+    expect(after).not.toContain('hana@example.org -> hana@example.org');
+    expect(after).toContain('sales@example.org -> hana@example.org');
+  });
+
+  it('drop a deleted mailbox, alias and domain', async () => {
+    const sales = (await owner.get('/aliases?q=sales')).body.items[0];
+    await owner.delete(`/aliases/${sales.id}`);
+    expect((await aliases()).filter((a) => a.startsWith('sales@'))).toEqual([]);
+    expect((await senders()).filter((s) => s.startsWith('sales@'))).toEqual([]);
+
+    await owner.delete(`/mailboxes/${omar.id}`);
+    expect((await mailboxes()).map((m) => m.email)).not.toContain('omar.k@example.org');
+    expect(await senders()).not.toContain('omar.k@example.org as omar.k@example.org');
+
+    await owner.delete(`/domains/${domainA.id}?force=true`);
+    expect(await domains()).toEqual(['example.com']);
+    expect((await mailboxes()).map((m) => m.email).sort()).toEqual(['early@pending.example.org', 'zoe@example.com']);
+    expect(await aliases()).toEqual([]);
+  });
+
+  it('refuse mixed-case or empty data even if something bypassed the API', async () => {
+    await expect(t.db.$executeRawUnsafe(`UPDATE domains SET name = 'Example.COM' WHERE name = 'example.com'`)).rejects.toThrow(/domains_name_lowercase/);
+    await expect(t.db.$executeRawUnsafe(`UPDATE mailboxes SET address = 'Zoe@example.com' WHERE address = 'zoe@example.com'`)).rejects.toThrow(/mailboxes_address_lowercase/);
+    await expect(t.db.$executeRawUnsafe(`UPDATE mailboxes SET quota_mb = -1`)).rejects.toThrow(/mailboxes_quota_not_negative/);
+  });
+});

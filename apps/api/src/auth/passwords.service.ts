@@ -1,0 +1,67 @@
+import { Injectable } from '@nestjs/common';
+import { Algorithm, hash as argon2Hash, verify as argon2Verify } from '@node-rs/argon2';
+import { hash as bcryptHash, verify as bcryptVerify } from '@node-rs/bcrypt';
+import { validationFailed } from '../common/errors';
+
+export const PASSWORD_MIN_LENGTH = 10;
+export const ADMIN_PASSWORD_MAX_LENGTH = 200;
+/** bcrypt ignores everything after 72 bytes, so longer passwords are refused rather than silently cut. */
+export const MAILBOX_PASSWORD_MAX_BYTES = 72;
+export const MAILBOX_BCRYPT_COST = 12;
+
+// OWASP's Argon2id baseline (19 MiB, 2 passes, 1 lane).
+const ARGON2_OPTIONS = {
+  algorithm: Algorithm.Argon2id,
+  memoryCost: 19456,
+  timeCost: 2,
+  parallelism: 1,
+} as const;
+
+@Injectable()
+export class PasswordsService {
+  private dummyHash: Promise<string> | null = null;
+
+  /** Throws a field error when the password is not acceptable. */
+  checkPolicy(password: string, kind: 'admin' | 'mailbox', field = 'password'): void {
+    if (password.length < PASSWORD_MIN_LENGTH) {
+      throw validationFailed({ [field]: `Use at least ${PASSWORD_MIN_LENGTH} characters.` });
+    }
+    if (kind === 'mailbox' && Buffer.byteLength(password, 'utf8') > MAILBOX_PASSWORD_MAX_BYTES) {
+      throw validationFailed({ [field]: 'Use a password of 72 characters or fewer.' });
+    }
+    if (kind === 'admin' && password.length > ADMIN_PASSWORD_MAX_LENGTH) {
+      throw validationFailed({ [field]: `Use a password of ${ADMIN_PASSWORD_MAX_LENGTH} characters or fewer.` });
+    }
+    if (new Set(password).size < 4) {
+      throw validationFailed({ [field]: 'This password is too easy to guess. Mix more characters.' });
+    }
+  }
+
+  hashAdminPassword(password: string): Promise<string> {
+    return argon2Hash(password, ARGON2_OPTIONS);
+  }
+
+  async verifyAdminPassword(encoded: string | null, password: string): Promise<boolean> {
+    if (!encoded) {
+      // Spend the same time as a real check so a missing account cannot be
+      // told apart from a wrong password by timing.
+      this.dummyHash ??= this.hashAdminPassword('rexo-dummy-password-for-timing');
+      await argon2Verify(await this.dummyHash, password).catch(() => false);
+      return false;
+    }
+    try {
+      return await argon2Verify(encoded, password);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Bare `$2b$12$...` hash; the mail view adds Dovecot's `{BLF-CRYPT}` prefix. */
+  async hashMailboxPassword(password: string): Promise<string> {
+    return bcryptHash(password, { cost: MAILBOX_BCRYPT_COST, version: '2b', rejectLongPasswords: true });
+  }
+
+  verifyMailboxPassword(hashed: string, password: string): Promise<boolean> {
+    return bcryptVerify(password, hashed);
+  }
+}

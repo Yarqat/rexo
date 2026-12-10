@@ -1,0 +1,81 @@
+import type { Admin, AdminRole } from '@prisma/client';
+import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+
+export class LoginDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(254)
+  email!: string;
+
+  @IsString()
+  @MinLength(1)
+  @MaxLength(1000)
+  password!: string;
+
+  /** Six-digit code from the authenticator app, or a recovery code. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  totp?: string;
+}
+
+export class MfaConfirmDto {
+  /** Six-digit code from the authenticator app. */
+  @IsString()
+  @MinLength(6)
+  @MaxLength(16)
+  code!: string;
+}
+
+export class RoleDto {
+  role!: 'owner' | 'org_admin' | 'domain_admin';
+  /** Set for org_admin and domain_admin. */
+  organizationId!: string | null;
+  /** Set for domain_admin. */
+  domainId!: string | null;
+}
+
+export class AdminProfileDto {
+  id!: string;
+  email!: string;
+  name!: string;
+  disabled!: boolean;
+  mfaEnabled!: boolean;
+  createdAt!: Date;
+  lastLoginAt!: Date | null;
+}
+
+export class MeDto {
+  admin!: AdminProfileDto;
+  roles!: RoleDto[];
+}
+
+export class MfaEnrollDto {
+  /** otpauth:// URL to show as a QR code. */
+  otpauthUrl!: string;
+  /** The same secret as text, for typing in by hand. */
+  secret!: string;
+}
+
+export class MfaConfirmedDto {
+  mfaEnabled!: boolean;
+  /** Shown once. Each code signs in once if the authenticator is lost. */
+  recoveryCodes!: string[];
+}
+
+export function toRoleDto(role: Pick<AdminRole, 'role' | 'organizationId' | 'domainId'>): RoleDto {
+  return { role: role.role, organizationId: role.organizationId, domainId: role.domainId };
+}
+
+/** The only way an Admin row leaves the API: no hash, no TOTP secret, no recovery codes. */
+export function toAdminProfile(admin: Admin): AdminProfileDto {
+  return {
+    id: admin.id,
+    email: admin.email,
+    name: admin.name,
+    disabled: admin.disabled,
+    mfaEnabled: admin.totpEnabledAt !== null,
+    createdAt: admin.createdAt,
+    lastLoginAt: admin.lastLoginAt,
+  };
+}
