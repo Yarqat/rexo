@@ -234,6 +234,9 @@ services:
     volumes:
       - postfix_spool:/var/spool/postfix
       - caddy_data:/caddy:ro
+      # delivery: Postfix's log file and the delivery agent's read position,
+      # so delivery results not yet sent to the API survive a restart.
+      - postfix_log:/var/log/rexo-postfix
     networks:
       rexo: {}
       # Private link to Dovecot for delivery (LMTP), sign-in checks and the
@@ -455,3 +458,6 @@ volumes:
     name: rexo_clamav
   usage:
     name: rexo_usage
+  # delivery
+  postfix_log:
+    name: rexo_postfix_log

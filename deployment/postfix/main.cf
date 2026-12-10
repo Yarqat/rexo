@@ -23,8 +23,8 @@ mynetworks = 127.0.0.0/8
 
 # --- Logging ----------------------------------------------------------------
 
-# Needs the `postlog` service in master.cf and `postfix start-fg`.
-maillog_file = /dev/stdout
+# Postfix logs through the `postlog` service in master.cf. Where it writes
+# is set in the delivery block at the end of this file.
 
 # --- No local (Unix account) delivery ---------------------------------------
 
@@ -210,3 +210,16 @@ default_process_limit = 50
 # rather than the rule being skipped.
 rexo_group_restrictions =
     check_policy_service { inet:127.0.0.1:10041, timeout=10s, default_action=DEFER_IF_PERMIT }
+
+# --- delivery ---------------------------------------------------------------
+
+# The log goes to a file on the rexo_postfix_log volume instead of straight
+# to standard output. The delivery agent (delivery-agent.py) copies every
+# line to standard output at once, so `docker logs` is unchanged, and reads
+# the delivery results out of it for the API (sent, delayed, bounced per
+# recipient). Postfix only accepts log files under /var.
+maillog_file = /var/log/rexo-postfix/mail.log
+# `postfix logrotate` is run by the delivery agent once everything in the
+# file has reached the API; it renames the file with this suffix and
+# compresses it. The agent keeps the two newest.
+maillog_file_rotate_suffix = %Y%m%d-%H%M%S

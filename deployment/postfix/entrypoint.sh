@@ -3,11 +3,13 @@
 #
 # 1. Checks the environment and writes the settings that depend on it.
 # 2. Chooses a TLS certificate (Caddy's, or a self-signed fallback).
-# 3. Runs three processes and stops the container if any of them ends, so
+# 3. Runs four processes and stops the container if any of them ends, so
 #    Docker restarts everything together:
 #      - Postfix in the foreground
 #      - the queue agent on port 8025
 #      - the certificate watcher, which reloads Postfix after a renewal
+#      - the delivery agent, which copies Postfix's log file to standard
+#        output and sends delivery results to the API
 set -Eeuo pipefail
 
 log() {
@@ -96,12 +98,19 @@ pids+=("$!")
 /usr/local/bin/rexo-group-policy &
 pids+=("$!")
 
+# Started before Postfix so no log line is missed: it waits for the log file
+# to appear and copies every line of it to standard output.
+mkdir -p /var/log/rexo-postfix
+/usr/local/bin/rexo-delivery-agent &
+pids+=("$!")
+
 # `start-fg` checks the configuration and the queue directories first, then
-# keeps the master process in the foreground with logging on standard output.
+# keeps the master process in the foreground. It logs to the file the
+# delivery agent copies to standard output.
 postfix start-fg &
 pids+=("$!")
 
-# Wait until the first of the three ends, whichever it is.
+# Wait until the first of these processes ends, whichever it is.
 status=0
 wait -n || status=$?
 log "a process ended (status ${status}); stopping the container so it restarts cleanly"

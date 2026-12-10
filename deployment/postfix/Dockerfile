@@ -27,15 +27,16 @@ COPY tls-sync.sh /usr/local/bin/rexo-tls-sync
 COPY queue-agent.py /usr/local/bin/rexo-queue-agent
 # sharing: who may send to groups, and moderation
 COPY group-policy.py /usr/local/bin/rexo-group-policy
+COPY delivery-agent.py /usr/local/bin/rexo-delivery-agent
 
 RUN set -eux; \
     chmod 644 /etc/postfix/main.cf /etc/postfix/master.cf; \
-    chmod 755 /usr/local/bin/rexo-postfix-entrypoint /usr/local/bin/rexo-tls-sync /usr/local/bin/rexo-queue-agent /usr/local/bin/rexo-group-policy; \
-    mkdir -p /etc/rexo/tls
+    chmod 755 /usr/local/bin/rexo-postfix-entrypoint /usr/local/bin/rexo-tls-sync /usr/local/bin/rexo-queue-agent /usr/local/bin/rexo-group-policy /usr/local/bin/rexo-delivery-agent; \
+    mkdir -p /etc/rexo/tls /var/log/rexo-postfix
 
 # 25 server-to-server, 465 and 587 for mail clients, 8025 queue agent (internal).
 EXPOSE 25 465 587 8025
 
-VOLUME ["/var/spool/postfix"]
+VOLUME ["/var/spool/postfix", "/var/log/rexo-postfix"]
 
 ENTRYPOINT ["/usr/local/bin/rexo-postfix-entrypoint"]
