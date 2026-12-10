@@ -101,6 +101,40 @@ trap 'stop_all; exit 0' TERM INT
 /usr/local/bin/rexo-tls-sync watch doveadm reload &
 pids+=("$!")
 
+# --- Storage usage for the admin panel ------------------------------------------
+
+# Every five minutes, write Dovecot's own quota figures for every mailbox to
+# the shared volume the API reads (read-only) at the same path. The file is
+# replaced in one rename so the API never reads half of it. A failed run
+# keeps the previous file; the API treats a file older than 30 minutes as
+# unknown rather than showing stale numbers.
+usage_dir=/var/lib/rexo/usage
+mkdir -p "$usage_dir"
+chmod 755 "$usage_dir"
+
+write_usage() {
+  local tmp
+  tmp="$(mktemp "${usage_dir}/.usage.XXXXXX")" || return 1
+  if doveadm -f json quota get -A > "$tmp" 2>"${tmp}.err"; then
+    chmod 644 "$tmp"
+    mv -f "$tmp" "${usage_dir}/usage.json"
+    rm -f "${tmp}.err"
+  else
+    log "warning: could not read quota usage: $(head -c 300 "${tmp}.err" 2>/dev/null)"
+    rm -f "$tmp" "${tmp}.err"
+  fi
+}
+
+(
+  # Give Dovecot time to start before the first run.
+  sleep 30
+  while true; do
+    write_usage || true
+    sleep 300
+  done
+) &
+pids+=("$!")
+
 # After a restart of the same container the old pid file is still there, and
 # its number may now belong to another process, which Dovecot would take for
 # a running copy of itself.

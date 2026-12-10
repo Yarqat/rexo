@@ -87,6 +87,8 @@ services:
       REXO_ANTIVIRUS: ${REXO_ANTIVIRUS:-0}
     volumes:
       - dkim:/var/lib/rexo/dkim
+      # Mailbox storage usage, written by Dovecot.
+      - usage:/var/lib/rexo/usage:ro
     networks: [rexo]
     depends_on:
       postgres:
@@ -247,6 +249,8 @@ services:
     volumes:
       - maildata:/var/vmail
       - caddy_data:/caddy:ro
+      # Quota figures for the admin panel, written every five minutes.
+      - usage:/var/lib/rexo/usage
     networks:
       rexo: {}
       # LMTP (24), sign-in (12345) and quota-status (12340) listen only on
@@ -387,3 +391,5 @@ volumes:
     name: rexo_backups
   clamav:
     name: rexo_clamav
+  usage:
+    name: rexo_usage
