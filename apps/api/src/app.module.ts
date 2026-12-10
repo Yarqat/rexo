@@ -28,6 +28,7 @@ import { PrismaService } from './infra/prisma.service';
 import { RedisService } from './infra/redis.service';
 import { MailboxesController } from './mailboxes/mailboxes.controller';
 import { MailboxesService } from './mailboxes/mailboxes.service';
+import { UsageService } from './mailboxes/usage.service';
 import { OrganizationsController } from './organizations/organizations.controller';
 import { OrganizationsService } from './organizations/organizations.service';
 import { QueueController } from './queue/queue.controller';
@@ -75,6 +76,7 @@ export class AppModule {
         DnsHealthService,
         DkimService,
         DomainsService,
+        UsageService,
         MailboxesService,
         AliasesService,
         AdminsService,

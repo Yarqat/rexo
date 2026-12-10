@@ -44,7 +44,7 @@ describe('packaging', () => {
     for (const match of importer.matchAll(/^ {6}'?([^\s':]+(?:\/[^\s':]+)?)'?:\n {8}specifier: (\S+)$/gm)) {
       locked[match[1] ?? ''] = match[2] ?? '';
     }
-    expect(locked, 'run the lockfile refresh described in the README').toEqual({ ...pkg.dependencies, ...pkg.devDependencies });
+    expect(locked, 'refresh apps/api/pnpm-lock.yaml as described at the top of the Dockerfile').toEqual({ ...pkg.dependencies, ...pkg.devDependencies });
   });
 
   it('builds a multi-stage image that runs as a non-root user on port 4000 and migrates before starting', () => {

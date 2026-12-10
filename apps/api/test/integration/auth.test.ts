@@ -95,6 +95,21 @@ describe('setup, sign-in, sessions, CSRF and two-step sign-in', () => {
       expect(await t.db.admin.count()).toBe(1);
     });
 
+    it('cannot be done from the browser when the server has no setup token', async () => {
+      const fresh = await startApp({ REXO_BOOTSTRAP_TOKEN: '' });
+      try {
+        expect((await fresh.client().get('/setup/status')).body).toEqual({ needsSetup: true });
+        for (const token of ['', ' ', 'anything-at-all-0123456789']) {
+          const res = await fresh.client().post('/setup/bootstrap', { ...details, token });
+          expect([400, 403]).toContain(res.status);
+          if (res.status === 403) expect(res.body.error.code).toBe('setup_token_missing');
+        }
+        expect(await fresh.db.admin.count()).toBe(0);
+      } finally {
+        await fresh.close();
+      }
+    });
+
     it('lets only one of two simultaneous setups win', async () => {
       const fresh = await startApp();
       try {

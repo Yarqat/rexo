@@ -40,6 +40,13 @@ export class SetupService {
     // server never confirms or denies a guessed token.
     if (!(await this.needsSetup())) throw alreadyDone();
 
+    if (!this.config.bootstrapToken) {
+      throw new ApiError(
+        403,
+        'setup_token_missing',
+        'This server has no setup token, so it cannot be set up from the browser. Set REXO_BOOTSTRAP_TOKEN in /opt/rexo/.env and restart Rexo.',
+      );
+    }
     if (!safeEqual(dto.token.trim(), this.config.bootstrapToken)) {
       await this.audit.recordQuietly({ action: 'setup.bootstrap_failed', actorLabel: 'setup', details: { reason: 'bad_token' } }, ctx);
       throw new ApiError(

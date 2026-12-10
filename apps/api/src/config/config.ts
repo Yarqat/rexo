@@ -15,6 +15,7 @@ export interface AppConfig {
   redisUrl: string;
   /** 32 bytes decoded from REXO_SECRET_KEY. */
   secretKey: Buffer;
+  /** Empty when the installer has not set one; first-run setup is then refused. */
   bootstrapToken: string;
   queueAgentUrl: string;
   queueAgentToken: string;
@@ -24,6 +25,9 @@ export interface AppConfig {
   dkimDir: string;
   /** Directory written into paths.map; differs from dkimDir only in tests. */
   dkimMapDir: string;
+  /** Dovecot's quota figures, written by the Dovecot container (see UsageService). */
+  usageFile: string;
+  usageRecheckSeconds: number;
   postfixAddr: string;
   dovecotAddr: string;
   clamavAddr: string;
@@ -143,7 +147,9 @@ export function loadConfig(env: Env = process.env): AppConfig {
     problems.push('REXO_SECRET_KEY must be exactly 64 hexadecimal characters.');
   }
 
-  const bootstrapToken = required('REXO_BOOTSTRAP_TOKEN');
+  // Optional: the compose file passes an empty value when it is not set, and
+  // a server that is already set up has no further use for it.
+  const bootstrapToken = optional('REXO_BOOTSTRAP_TOKEN', '');
   if (bootstrapToken && bootstrapToken.length < 16) {
     problems.push('REXO_BOOTSTRAP_TOKEN must be at least 16 characters.');
   }
@@ -162,6 +168,9 @@ export function loadConfig(env: Env = process.env): AppConfig {
   const dkimDir = optional('REXO_DKIM_DIR', '/var/lib/rexo/dkim');
   if (!dkimDir.startsWith('/')) problems.push('REXO_DKIM_DIR must be an absolute path.');
   const dkimMapDir = optional('REXO_DKIM_MAP_DIR', dkimDir);
+
+  const usageFile = optional('REXO_USAGE_FILE', '/var/lib/rexo/usage/usage.json');
+  if (!usageFile.startsWith('/')) problems.push('REXO_USAGE_FILE must be an absolute path.');
 
   const publicIp = optional('REXO_PUBLIC_IP', '');
   const dnsServers = optional('REXO_DNS_SERVERS', '')
@@ -185,6 +194,8 @@ export function loadConfig(env: Env = process.env): AppConfig {
     antivirus: flag('REXO_ANTIVIRUS', false),
     dkimDir,
     dkimMapDir,
+    usageFile,
+    usageRecheckSeconds: integer('REXO_USAGE_RECHECK_SECONDS', 5, 0, 3600),
     postfixAddr: hostPort('REXO_POSTFIX_ADDR', 'postfix:25'),
     dovecotAddr: hostPort('REXO_DOVECOT_ADDR', 'dovecot:143'),
     clamavAddr: hostPort('REXO_CLAMAV_ADDR', 'clamav:3310'),

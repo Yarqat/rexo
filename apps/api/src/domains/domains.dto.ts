@@ -143,3 +143,15 @@ export class DkimRotationDto {
   previousExpiresAt!: Date | null;
   message!: string;
 }
+
+export class DeletedDomainDto {
+  ok!: boolean;
+  /** Always true: deleting a domain never deletes mail. */
+  mailKeptOnDisk!: boolean;
+  /** Folder that holds the domain's mail, relative to /var/vmail on the server. */
+  maildir!: string;
+  /** How many mailboxes were deleted with the domain. */
+  mailboxesDeleted!: number;
+  /** What happened and what to do about the mail that is left. */
+  message!: string;
+}

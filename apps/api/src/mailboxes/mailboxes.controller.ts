@@ -6,6 +6,7 @@ import { IdPipe } from '../common/id.pipe';
 import { OK, OkDto } from '../common/pagination.dto';
 import {
   CreateMailboxDto,
+  DeletedMailboxDto,
   MailboxDto,
   MailboxListDto,
   MailboxListQueryDto,
@@ -45,12 +46,19 @@ export class MailboxesController {
     return this.mailboxes.update(actor, id, dto, ctx);
   }
 
-  /** Delete the mailbox. Its stored mail is not removed from disk by this call. */
+  /**
+   * Delete the mailbox. It can no longer sign in or receive mail, but its
+   * mail stays on the server's disk: the response and the audit log give the
+   * folder (`maildir`, under /var/vmail) so an operator can archive or remove it.
+   */
   @Delete(':id')
   @HttpCode(200)
-  async remove(@CurrentActor() actor: Actor, @Param('id', IdPipe) id: string, @ReqCtx() ctx: RequestContext): Promise<OkDto> {
-    await this.mailboxes.remove(actor, id, ctx);
-    return OK;
+  remove(
+    @CurrentActor() actor: Actor,
+    @Param('id', IdPipe) id: string,
+    @ReqCtx() ctx: RequestContext,
+  ): Promise<DeletedMailboxDto> {
+    return this.mailboxes.remove(actor, id, ctx);
   }
 
   /** Set a new password for the mailbox. */

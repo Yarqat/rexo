@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rename, rm, utimes, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -225,6 +225,13 @@ export interface TestApp {
   dns: FakeDns;
   queueAgent: FakeQueueAgent;
   dkimDir: string;
+  /** The file Dovecot would write its quota figures to. Absent until a test writes it. */
+  usageFile: string;
+  /**
+   * Writes the file the way the Dovecot container does: `doveadm -f json quota get -A`
+   * output, to a temporary name, then renamed into place. `usedKib` is per address.
+   */
+  writeUsage(usedKib: Record<string, number>, options?: { ageMinutes?: number; extraRows?: unknown[] }): Promise<void>;
   client(ip?: string): Client;
   /** Runs first-time setup and returns a signed-in owner browser. */
   bootstrap(): Promise<Client>;
@@ -274,6 +281,8 @@ export async function startApp(overrides: ConfigOverrides = {}): Promise<TestApp
   const queueAgent = new FakeQueueAgent();
   await queueAgent.start();
   const dkimDir = await mkdtemp(path.join(tmpdir(), 'rexo-dkim-test-'));
+  const usageDir = await mkdtemp(path.join(tmpdir(), 'rexo-usage-test-'));
+  const usageFile = path.join(usageDir, 'usage.json');
 
   const config = loadConfig({
     NODE_ENV: 'test',
@@ -288,6 +297,9 @@ export async function startApp(overrides: ConfigOverrides = {}): Promise<TestApp
     RSPAMD_CONTROLLER_PASSWORD: 'rspamd-test',
     REXO_ANTIVIRUS: '0',
     REXO_DKIM_DIR: dkimDir,
+    REXO_USAGE_FILE: usageFile,
+    // Look at the file on every request, so a test sees its own change at once.
+    REXO_USAGE_RECHECK_SECONDS: '0',
     REXO_DKIM_MAP_DIR: '/var/lib/rexo/dkim',
     REXO_PUBLIC_IP: PUBLIC_IP,
     // Closed local ports: these services are not running in tests.
@@ -326,6 +338,22 @@ export async function startApp(overrides: ConfigOverrides = {}): Promise<TestApp
     dns,
     queueAgent,
     dkimDir,
+    usageFile,
+    writeUsage: async (usedKib, options = {}) => {
+      const rows: unknown[] = [];
+      for (const [username, kib] of Object.entries(usedKib)) {
+        rows.push({ username, 'quota name': 'User quota', type: 'STORAGE', value: String(kib), limit: '-', '%': '0' });
+        rows.push({ username, 'quota name': 'User quota', type: 'MESSAGE', value: '999999', limit: '-', '%': '0' });
+      }
+      rows.push(...(options.extraRows ?? []));
+      const tmp = `${usageFile}.tmp`;
+      await writeFile(tmp, JSON.stringify(rows));
+      await rename(tmp, usageFile);
+      if (options.ageMinutes !== undefined) {
+        const when = new Date(Date.now() - options.ageMinutes * 60 * 1000);
+        await utimes(usageFile, when, when);
+      }
+    },
     client: (ip) => new Client(baseUrl, ip ?? null),
     bootstrap: async () => {
       const owner = new Client(baseUrl);
@@ -346,6 +374,7 @@ export async function startApp(overrides: ConfigOverrides = {}): Promise<TestApp
       await redis.quit();
       await queueAgent.stop();
       await rm(dkimDir, { recursive: true, force: true });
+      await rm(usageDir, { recursive: true, force: true });
     },
   };
   return testApp;

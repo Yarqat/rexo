@@ -80,7 +80,14 @@ export class MailboxDto {
   displayName!: string;
   /** 0 means unlimited. */
   quotaMb!: number;
-  usedMb!: number;
+  /**
+   * Mail stored, in MB to one decimal place, as counted by Dovecot. Null
+   * when it is not known: the figures are missing or more than 30 minutes
+   * old, or the mailbox is newer than the last count. Null never means empty.
+   */
+  usedMb!: number | null;
+  /** When Dovecot last counted usage. Null when there are no figures at all. */
+  usageUpdatedAt!: Date | null;
   /** The mailbox's own switch. Sign-in is also blocked while its domain or organisation is suspended. */
   canLogin!: boolean;
   /** The mailbox's own switch. Sending is also blocked while its domain is unverified or suspended. */
@@ -93,4 +100,14 @@ export class MailboxListDto {
   total!: number;
   page!: number;
   pageSize!: number;
+}
+
+export class DeletedMailboxDto {
+  ok!: boolean;
+  /** Always true: deleting a mailbox never deletes its mail. */
+  mailKeptOnDisk!: boolean;
+  /** Where the mail still is, relative to /var/vmail on the server. */
+  maildir!: string;
+  /** What happened and what to do about the mail that is left. */
+  message!: string;
 }

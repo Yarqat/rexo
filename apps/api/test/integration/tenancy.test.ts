@@ -109,9 +109,16 @@ describe('tenant isolation', () => {
 
     it('in statistics', async () => {
       const mine = await a.admin.get('/stats/overview');
-      expect(mine.body).toEqual({ organizations: 1, domains: 2, mailboxes: 1, storageUsedMb: 0, queueSize: null });
+      expect(mine.body).toEqual({ organizations: 1, domains: 2, mailboxes: 1, storageUsedMb: null, usageUpdatedAt: null, queueSize: null });
       const all = await owner.get('/stats/overview');
       expect(all.body).toMatchObject({ organizations: 3, domains: 4, mailboxes: 2 });
+
+      // Storage is added up per tenant: A never learns how much B stores.
+      await t.writeUsage({ 'team@alpha.example.org': 2048, 'team@bravo.example.com': 30720 });
+      expect((await a.admin.get('/stats/overview')).body.storageUsedMb).toBe(2);
+      expect((await b.admin.get('/stats/overview')).body.storageUsedMb).toBe(30);
+      expect((await owner.get('/stats/overview')).body.storageUsedMb).toBe(32);
+      expect((await a.admin.get('/mailboxes')).body.items.map((m: { usedMb: number }) => m.usedMb)).toEqual([2]);
     });
 
     it('in the audit log', async () => {
@@ -291,7 +298,14 @@ describe('tenant isolation', () => {
       expect((await domainAdmin.get(`/organizations/${a.orgId}`)).status).toBe(404);
       expect((await domainAdmin.get(`/domains/${a.otherDomain.id}`)).status).toBe(404);
       expect((await domainAdmin.get(`/domains/${b.domain.id}`)).status).toBe(404);
-      expect((await domainAdmin.get('/stats/overview')).body).toEqual({ organizations: 0, domains: 1, mailboxes: 1, storageUsedMb: 0, queueSize: null });
+      expect((await domainAdmin.get('/stats/overview')).body).toEqual({
+        organizations: 0,
+        domains: 1,
+        mailboxes: 1,
+        storageUsedMb: 2,
+        usageUpdatedAt: expect.any(String),
+        queueSize: null,
+      });
     });
 
     it('manages mailboxes and aliases in that domain only', async () => {

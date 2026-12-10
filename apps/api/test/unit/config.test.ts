@@ -39,13 +39,15 @@ describe('configuration', () => {
       dovecotAddr: 'dovecot:143',
       clamavAddr: 'clamav:3310',
       cookieSecure: true,
+      usageFile: '/var/lib/rexo/usage/usage.json',
+      usageRecheckSeconds: 5,
     });
     expect(config.secretKey).toHaveLength(32);
   });
 
   it('names every missing variable at once', () => {
     const found = problems({});
-    for (const name of ['REXO_HOSTNAME', 'DATABASE_URL', 'REDIS_URL', 'REXO_SECRET_KEY', 'REXO_BOOTSTRAP_TOKEN', 'REXO_QUEUE_AGENT_TOKEN']) {
+    for (const name of ['REXO_HOSTNAME', 'DATABASE_URL', 'REDIS_URL', 'REXO_SECRET_KEY', 'REXO_QUEUE_AGENT_TOKEN']) {
       expect(found).toContain(`${name} is missing.`);
     }
   });
@@ -68,6 +70,7 @@ describe('configuration', () => {
     [{ PORT: '70000' }, /PORT must be a whole number/],
     [{ PORT: 'abc' }, /PORT must be a whole number/],
     [{ REXO_DKIM_DIR: 'relative/path' }, /REXO_DKIM_DIR must be an absolute path/],
+    [{ REXO_USAGE_FILE: 'usage.json' }, /REXO_USAGE_FILE must be an absolute path/],
     [{ REXO_POSTFIX_ADDR: 'postfix' }, /REXO_POSTFIX_ADDR must look like host:port/],
     [{ REXO_QUEUE_AGENT_URL: 'ftp://postfix' }, /REXO_QUEUE_AGENT_URL must start with/],
   ])('rejects %j', (override, message) => {
@@ -91,6 +94,12 @@ describe('configuration', () => {
     expect(config.redisUrl).toBe('redis://:r%3Aed%20is@redis:6379');
     // An explicit URL wins.
     expect(loadConfig({ ...valid, REXO_DB_APP_PASSWORD: 'other' }).databaseUrl).toBe(valid.DATABASE_URL);
+  });
+
+  it('starts without a setup token, which the compose file passes as empty', () => {
+    expect(loadConfig({ ...valid, REXO_BOOTSTRAP_TOKEN: '' }).bootstrapToken).toBe('');
+    const { REXO_BOOTSTRAP_TOKEN: _token, ...rest } = valid;
+    expect(loadConfig(rest).bootstrapToken).toBe('');
   });
 
   it('treats blank optional values as not set', () => {

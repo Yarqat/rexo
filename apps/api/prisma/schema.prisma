@@ -69,7 +69,6 @@ model Mailbox {
   passwordHash String   @map("password_hash")
   /// 0 means unlimited.
   quotaMb      Int      @default(0) @map("quota_mb")
-  usedBytes    BigInt   @default(0) @map("used_bytes")
   canLogin     Boolean  @default(true) @map("can_login")
   canSend      Boolean  @default(true) @map("can_send")
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)

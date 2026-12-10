@@ -8,10 +8,12 @@ import { conflict, forbidden, notFound, validationFailed } from '../common/error
 import { normalizeDomainName } from '../common/names';
 import { pageOf, paging } from '../common/pagination.dto';
 import { PrismaService } from '../infra/prisma.service';
+import { MAIL_ROOT, maildirOf } from '../mailboxes/mailboxes.service';
 import { DKIM_OVERLAP_DAYS, dkimRecordValue, DkimService } from './dkim.service';
 import { DnsHealthService } from './dns-health.service';
 import type {
   CreateDomainDto,
+  DeletedDomainDto,
   DkimRotationDto,
   DnsHealthDto,
   DnsRecordDto,
@@ -21,6 +23,10 @@ import type {
   DomainVerifyResultDto,
   UpdateDomainDto,
 } from './domains.dto';
+
+// The audit row lists the folders of deleted mailboxes; a very large domain is cut off here
+// (every folder is under the domain's own folder, which is always recorded).
+const MAX_MAILDIRS_IN_AUDIT = 500;
 
 const WITH_DETAIL = {
   _count: { select: { mailboxes: true, aliases: true } },
@@ -193,7 +199,8 @@ export class DomainsService {
     return toDto(row);
   }
 
-  async remove(actor: Actor, id: string, force: boolean, ctx: AuditContext): Promise<void> {
+  /** Mail is deliberately left on disk; see MailboxesService.remove. */
+  async remove(actor: Actor, id: string, force: boolean, ctx: AuditContext): Promise<DeletedDomainDto> {
     const existing = await this.findManageable(actor, id);
     if (!force && (existing._count.mailboxes > 0 || existing._count.aliases > 0)) {
       throw conflict(
@@ -201,7 +208,14 @@ export class DomainsService {
         `${existing.name} still has ${existing._count.mailboxes} mailbox(es) and ${existing._count.aliases} alias(es). Delete them first, or delete the domain together with everything in it.`,
       );
     }
+    const maildir = `${existing.name}/`;
     await this.prisma.$transaction(async (tx) => {
+      const mailboxes = await tx.mailbox.findMany({
+        where: { domainId: existing.id },
+        select: { localPart: true },
+        orderBy: { localPart: 'asc' },
+        take: MAX_MAILDIRS_IN_AUDIT,
+      });
       // Mailboxes, aliases, DKIM keys and role assignments go with the domain (ON DELETE CASCADE).
       await tx.domain.delete({ where: { id: existing.id } });
       await this.audit.record(
@@ -212,13 +226,28 @@ export class DomainsService {
           targetId: existing.id,
           target: existing.name,
           organizationId: existing.organizationId,
-          details: { mailboxes: existing._count.mailboxes, aliases: existing._count.aliases, forced: force },
+          details: {
+            mailboxes: existing._count.mailboxes,
+            aliases: existing._count.aliases,
+            forced: force,
+            // Recorded so an operator can find, archive or remove the mail later.
+            maildir,
+            mailKeptOnDisk: true,
+            mailboxMaildirs: mailboxes.map((m) => maildirOf(existing.name, m.localPart)),
+          },
         },
         ctx,
         tx,
       );
     });
     await this.dkim.syncFilesQuietly();
+    return {
+      ok: true,
+      mailKeptOnDisk: true,
+      maildir,
+      mailboxesDeleted: existing._count.mailboxes,
+      message: `${existing.name} was deleted and no longer receives mail. Any mail its mailboxes held is still on the server under ${MAIL_ROOT}/${maildir} and stays there until someone removes that folder.`,
+    };
   }
 
   async verify(actor: Actor, id: string, ctx: AuditContext): Promise<DomainVerifyResultDto> {

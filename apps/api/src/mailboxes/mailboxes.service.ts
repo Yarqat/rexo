@@ -7,18 +7,26 @@ import { conflict, notFound, validationFailed } from '../common/errors';
 import { normalizeLocalPart } from '../common/names';
 import { pageOf, paging } from '../common/pagination.dto';
 import { PrismaService } from '../infra/prisma.service';
+import { type UsageSnapshot, UsageService } from './usage.service';
 import type {
   CreateMailboxDto,
+  DeletedMailboxDto,
   MailboxDto,
   MailboxListDto,
   MailboxListQueryDto,
   UpdateMailboxDto,
 } from './mailboxes.dto';
 
-const MB = 1048576n;
+/** Where Dovecot keeps mail, as fixed by the contract. The API itself never opens it. */
+export const MAIL_ROOT = '/var/vmail';
+
+/** A mailbox's directory relative to MAIL_ROOT: the same value the mail_mailboxes view gives Dovecot. */
+export function maildirOf(domainName: string, localPart: string): string {
+  return `${domainName}/${localPart}/`;
+}
 
 /** The only way a Mailbox row leaves the API: the password hash is never copied. */
-export function toMailboxDto(row: Mailbox): MailboxDto {
+export function toMailboxDto(row: Mailbox, usage: UsageSnapshot, usedMb: number | null): MailboxDto {
   return {
     id: row.id,
     domainId: row.domainId,
@@ -26,7 +34,8 @@ export function toMailboxDto(row: Mailbox): MailboxDto {
     localPart: row.localPart,
     displayName: row.displayName,
     quotaMb: row.quotaMb,
-    usedMb: Number((row.usedBytes + MB - 1n) / MB),
+    usedMb,
+    usageUpdatedAt: usage.updatedAt,
     canLogin: row.canLogin,
     canSend: row.canSend,
     createdAt: row.createdAt,
@@ -41,7 +50,13 @@ export class MailboxesService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly passwords: PasswordsService,
+    private readonly usage: UsageService,
   ) {}
+
+  private async dto(row: Mailbox): Promise<MailboxDto> {
+    const snapshot = await this.usage.snapshot();
+    return toMailboxDto(row, snapshot, this.usage.usedMb(snapshot, row.address));
+  }
 
   async list(actor: Actor, query: MailboxListQueryDto): Promise<MailboxListDto> {
     const p = paging(query);
@@ -54,11 +69,16 @@ export class MailboxesService {
       });
     }
     const where: Prisma.MailboxWhereInput = { AND: filters };
-    const [rows, total] = await Promise.all([
+    const [rows, total, snapshot] = await Promise.all([
       this.prisma.mailbox.findMany({ where, orderBy: { address: 'asc' }, skip: p.skip, take: p.take }),
       this.prisma.mailbox.count({ where }),
+      this.usage.snapshot(),
     ]);
-    return pageOf(rows.map(toMailboxDto), total, p);
+    return pageOf(
+      rows.map((row) => toMailboxDto(row, snapshot, this.usage.usedMb(snapshot, row.address))),
+      total,
+      p,
+    );
   }
 
   private async find(actor: Actor, id: string): Promise<MailboxWithOrg> {
@@ -71,7 +91,7 @@ export class MailboxesService {
   }
 
   async get(actor: Actor, id: string): Promise<MailboxDto> {
-    return toMailboxDto(await this.find(actor, id));
+    return this.dto(await this.find(actor, id));
   }
 
   async create(actor: Actor, dto: CreateMailboxDto, ctx: AuditContext): Promise<MailboxDto> {
@@ -117,7 +137,7 @@ export class MailboxesService {
       );
       return created;
     });
-    return toMailboxDto(row);
+    return this.dto(row);
   }
 
   async update(actor: Actor, id: string, dto: UpdateMailboxDto, ctx: AuditContext): Promise<MailboxDto> {
@@ -149,7 +169,7 @@ export class MailboxesService {
       );
       return updated;
     });
-    return toMailboxDto(row);
+    return this.dto(row);
   }
 
   async setPassword(actor: Actor, id: string, password: string, ctx: AuditContext): Promise<void> {
@@ -166,8 +186,14 @@ export class MailboxesService {
     });
   }
 
-  async remove(actor: Actor, id: string, ctx: AuditContext): Promise<void> {
+  /**
+   * Removes the mailbox from the database, and so from sign-in and delivery.
+   * The mail itself is deliberately left on disk: a wrong click must not
+   * destroy years of mail, and the API cannot write to the mail volume.
+   */
+  async remove(actor: Actor, id: string, ctx: AuditContext): Promise<DeletedMailboxDto> {
     const existing = await this.find(actor, id);
+    const maildir = maildirOf(existing.domain.name, existing.localPart);
     await this.prisma.$transaction(async (tx) => {
       // Aliases that forwarded here would otherwise bounce. Drop this address
       // from them, and drop aliases that would be left with nowhere to go.
@@ -195,11 +221,18 @@ export class MailboxesService {
           targetId: existing.id,
           target: existing.address,
           organizationId: existing.domain.organizationId,
-          details: { aliasesUpdated: pointing.length - aliasesRemoved, aliasesRemoved },
+          // The path is recorded so an operator can find, archive or remove the mail later.
+          details: { maildir, mailKeptOnDisk: true, aliasesUpdated: pointing.length - aliasesRemoved, aliasesRemoved },
         },
         ctx,
         tx,
       );
     });
+    return {
+      ok: true,
+      mailKeptOnDisk: true,
+      maildir,
+      message: `${existing.address} was deleted and can no longer sign in or receive mail. Its mail is still on the server at ${MAIL_ROOT}/${maildir} and stays there until someone removes that folder. A new mailbox created with the same address would see that mail.`,
+    };
   }
 }

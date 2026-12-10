@@ -3,9 +3,9 @@ import { ApiTags } from '@nestjs/swagger';
 import { Actor } from '../auth/actor';
 import { ALL_ROLES, CurrentActor, ReqCtx, type RequestContext, Roles } from '../auth/decorators';
 import { IdPipe } from '../common/id.pipe';
-import { OK, OkDto } from '../common/pagination.dto';
 import {
   CreateDomainDto,
+  DeletedDomainDto,
   DeleteDomainQueryDto,
   DkimRotationDto,
   DnsHealthDto,
@@ -53,18 +53,22 @@ export class DomainsController {
     return this.domains.update(actor, id, dto, ctx);
   }
 
-  /** Delete a domain. Refused with 409 while it has mailboxes or aliases, unless `force=true`. */
+  /**
+   * Delete a domain. Refused with 409 while it has mailboxes or aliases,
+   * unless `force=true`. Mail already stored for the domain's mailboxes
+   * stays on the server's disk: the response and the audit log give the
+   * folder (`maildir`, under /var/vmail) so an operator can archive or remove it.
+   */
   @Roles('owner', 'org_admin')
   @Delete(':id')
   @HttpCode(200)
-  async remove(
+  remove(
     @CurrentActor() actor: Actor,
     @Param('id', IdPipe) id: string,
     @Query() query: DeleteDomainQueryDto,
     @ReqCtx() ctx: RequestContext,
-  ): Promise<OkDto> {
-    await this.domains.remove(actor, id, query.force === true, ctx);
-    return OK;
+  ): Promise<DeletedDomainDto> {
+    return this.domains.remove(actor, id, query.force === true, ctx);
   }
 
   /**

@@ -1,5 +1,5 @@
 import { createPublicKey, createSign, createVerify } from 'node:crypto';
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type Client, HOSTNAME, OWNER, PUBLIC_IP, startApp, type TestApp } from './harness';
@@ -398,7 +398,13 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
         const keyFile = `example.org.${domain.dkimSelector}.key`;
         const pem = await read(keyFile);
         expect(pem).toMatch(/^-----BEGIN PRIVATE KEY-----/);
-        expect((await stat(path.join(t.dkimDir, keyFile))).mode & 0o777).toBe(0o640);
+        const keyStat = await stat(path.join(t.dkimDir, keyFile));
+        expect(keyStat.mode & 0o777).toBe(0o640);
+        // Owned by the API's own user and group; in the image that is 10001:10001, the group Rspamd joins.
+        expect(keyStat.uid).toBe(process.getuid?.());
+        for (const map of ['selectors.map', 'paths.map']) {
+          expect((await stat(path.join(t.dkimDir, map))).mode & 0o777, map).toBe(0o644);
+        }
         expect(await read('selectors.map')).toContain(`example.org ${domain.dkimSelector}\n`);
         // The map names the path Rspamd sees inside its own container.
         expect(await read('paths.map')).toContain(`example.org /var/lib/rexo/dkim/${keyFile}\n`);
@@ -488,7 +494,8 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
           localPart: 'hana',
           displayName: 'Hana Sato',
           quotaMb: 2048,
-          usedMb: 0,
+          usedMb: null,
+          usageUpdatedAt: null,
           canLogin: true,
           canSend: true,
           createdAt: expect.any(String),
@@ -559,6 +566,87 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
         expect(after).not.toBe(before);
         const { verify } = await import('@node-rs/bcrypt');
         expect(await verify('a-new-password-99', after)).toBe(true);
+      });
+    });
+
+    describe('storage usage from Dovecot\u2019s quota figures', () => {
+      const usageOf = async (q: string) => {
+        const item = (await owner.get(`/mailboxes?q=${q}`)).body.items[0];
+        return { usedMb: item.usedMb, usageUpdatedAt: item.usageUpdatedAt };
+      };
+
+      it('is unknown, not zero, while there is no usage file', async () => {
+        expect(await usageOf('hana')).toEqual({ usedMb: null, usageUpdatedAt: null });
+        const stats = await owner.get('/stats/overview');
+        expect(stats.body).toMatchObject({ storageUsedMb: null, usageUpdatedAt: null, mailboxes: 2 });
+      });
+
+      it('reports each mailbox\u2019s usage in MB to one decimal, with the time of the count', async () => {
+        const before = Date.now();
+        await t.writeUsage({ 'hana@example.org': 1536, 'omar@example.org': 51, 'stranger@example.net': 999999 });
+        const hana = await usageOf('hana');
+        expect(hana.usedMb).toBe(1.5);
+        expect(Math.abs(new Date(hana.usageUpdatedAt).getTime() - before)).toBeLessThan(5000);
+        // 51 KiB is 0.0498 MB: shown as 0, which here really means "almost nothing".
+        expect((await usageOf('omar')).usedMb).toBe(0);
+        const hanaId = (await owner.get('/mailboxes?q=hana')).body.items[0].id;
+        expect((await owner.get(`/mailboxes/${hanaId}`)).body.usedMb).toBe(1.5);
+        expect((await owner.patch(`/mailboxes/${hanaId}`, { displayName: 'Hana S.' })).body.usedMb).toBe(1.5);
+
+        // The total counts only mailboxes that exist here, not everything in the file.
+        const stats = await owner.get('/stats/overview');
+        expect(stats.body.storageUsedMb).toBe(1.5);
+        expect(stats.body.usageUpdatedAt).toBe(hana.usageUpdatedAt);
+      });
+
+      it('picks up a rewritten file', async () => {
+        await t.writeUsage({ 'hana@example.org': 4096, 'omar@example.org': 10240 });
+        expect((await usageOf('hana')).usedMb).toBe(4);
+        expect((await usageOf('omar')).usedMb).toBe(10);
+        expect((await owner.get('/stats/overview')).body.storageUsedMb).toBe(14);
+      });
+
+      it('is unknown for a mailbox the last count does not mention', async () => {
+        await t.writeUsage({ 'hana@example.org': 2048 });
+        expect((await usageOf('hana')).usedMb).toBe(2);
+        const omar = await usageOf('omar');
+        expect(omar.usedMb).toBeNull();
+        expect(omar.usageUpdatedAt).toEqual(expect.any(String));
+        expect((await owner.get('/stats/overview')).body.storageUsedMb).toBe(2);
+      });
+
+      it('is unknown when the figures are more than 30 minutes old, but still says how old', async () => {
+        await t.writeUsage({ 'hana@example.org': 2048 }, { ageMinutes: 29 });
+        expect((await usageOf('hana')).usedMb).toBe(2);
+        await t.writeUsage({ 'hana@example.org': 2048 }, { ageMinutes: 31 });
+        const stale = await usageOf('hana');
+        expect(stale.usedMb).toBeNull();
+        const age = Date.now() - new Date(stale.usageUpdatedAt).getTime();
+        expect(age).toBeGreaterThan(30 * 60 * 1000);
+        expect(age).toBeLessThan(32 * 60 * 1000);
+        const stats = await owner.get('/stats/overview');
+        expect(stats.body.storageUsedMb).toBeNull();
+        expect(stats.body.usageUpdatedAt).toBe(stale.usageUpdatedAt);
+      });
+
+      it('is unknown when the file is not valid, and recovers when it is again', async () => {
+        for (const broken of ['', '{not json', '{"username":"hana@example.org"}', '"text"', '[{"username":"hana@example.org","type":"STORAGE","value":"lots"}]']) {
+          await writeFile(t.usageFile, broken);
+          const usage = await usageOf('hana');
+          expect(usage.usedMb, JSON.stringify(broken)).toBeNull();
+        }
+        await writeFile(t.usageFile, 'garbage');
+        expect(await usageOf('hana')).toEqual({ usedMb: null, usageUpdatedAt: null });
+        expect((await owner.get('/stats/overview')).body).toMatchObject({ storageUsedMb: null, usageUpdatedAt: null });
+
+        await t.writeUsage({ 'hana@example.org': 3072 }, { extraRows: [null, 'junk', { username: 7 }, { username: 'omar@example.org', type: 'STORAGE', value: '-5' }] });
+        expect((await usageOf('hana')).usedMb).toBe(3);
+        expect((await usageOf('omar')).usedMb).toBeNull();
+      });
+
+      it('matches addresses whatever their letter case in the file', async () => {
+        await t.writeUsage({ 'HANA@Example.ORG': 5120 });
+        expect((await usageOf('hana')).usedMb).toBe(5);
       });
     });
 
@@ -660,7 +748,18 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
 
       it('removes a deleted mailbox from aliases and drops aliases left empty', async () => {
         const omar = (await owner.get('/mailboxes?q=omar')).body.items[0];
-        expect((await owner.delete(`/mailboxes/${omar.id}`)).status).toBe(200);
+        const deleted = await owner.delete(`/mailboxes/${omar.id}`);
+        expect(deleted.status).toBe(200);
+        // The mail is not touched, and the response says where it is.
+        expect(deleted.body).toEqual({
+          ok: true,
+          mailKeptOnDisk: true,
+          maildir: 'example.org/omar/',
+          message: expect.stringContaining('/var/vmail/example.org/omar/'),
+        });
+        expect(deleted.body.message).toMatch(/still on the server/);
+        const audit = await t.db.auditEvent.findFirstOrThrow({ where: { action: 'mailbox.delete', targetId: omar.id } });
+        expect(audit.details).toMatchObject({ maildir: 'example.org/omar/', mailKeptOnDisk: true });
         expect((await owner.get(`/mailboxes/${omar.id}`)).status).toBe(404);
         // "c" pointed only at omar and is gone; nothing else mentions omar any more.
         const sources = (await owner.get('/aliases?pageSize=100')).body.items as Array<{ source: string; destinations: string[] }>;
@@ -676,6 +775,15 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
         expect(refused.body.error.code).toBe('domain_not_empty');
         const forced = await owner.delete(`/domains/${domain.id}?force=true`);
         expect(forced.status).toBe(200);
+        expect(forced.body).toEqual({
+          ok: true,
+          mailKeptOnDisk: true,
+          maildir: 'example.org/',
+          mailboxesDeleted: 1,
+          message: expect.stringContaining('/var/vmail/example.org/'),
+        });
+        const audit = await t.db.auditEvent.findFirstOrThrow({ where: { action: 'domain.delete', targetId: domain.id } });
+        expect(audit.details).toMatchObject({ maildir: 'example.org/', mailKeptOnDisk: true, mailboxMaildirs: ['example.org/hana/'], forced: true });
         expect(await t.db.mailbox.count({ where: { domainId: domain.id } })).toBe(0);
         expect(await t.db.alias.count({ where: { domainId: domain.id } })).toBe(0);
         expect(await t.db.dkimKey.count({ where: { domainId: domain.id } })).toBe(0);
@@ -958,7 +1066,7 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
     it('returns overview statistics', async () => {
       const res = await owner.get('/stats/overview');
       expect(res.status).toBe(200);
-      expect(res.body).toEqual({ organizations: 1, domains: 1, mailboxes: 0, storageUsedMb: 0, queueSize: 1 });
+      expect(res.body).toEqual({ organizations: 1, domains: 1, mailboxes: 0, storageUsedMb: 0, usageUpdatedAt: expect.any(String), queueSize: 1 });
     });
   });
 

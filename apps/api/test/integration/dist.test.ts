@@ -59,7 +59,7 @@ describe('the compiled program', () => {
     const result = await runToExit({});
     expect(result.code).toBe(78);
     expect(result.stderr).toContain('Rexo API cannot start because its configuration is not valid');
-    for (const name of ['REXO_HOSTNAME', 'DATABASE_URL', 'REDIS_URL', 'REXO_SECRET_KEY', 'REXO_BOOTSTRAP_TOKEN', 'REXO_QUEUE_AGENT_TOKEN']) {
+    for (const name of ['REXO_HOSTNAME', 'DATABASE_URL', 'REDIS_URL', 'REXO_SECRET_KEY', 'REXO_QUEUE_AGENT_TOKEN']) {
       expect(result.stderr).toContain(`${name} is missing.`);
     }
     expect(result.stderr).not.toMatch(/\n\s+at /);
@@ -133,10 +133,24 @@ describe('the compiled program', () => {
       expect(Object.keys(schemas), `schema ${name}`).toContain(name);
     }
     expect(Object.keys(schemas.MailboxDto?.properties ?? {}).sort()).toEqual(
-      ['address', 'canLogin', 'canSend', 'createdAt', 'displayName', 'domainId', 'id', 'localPart', 'quotaMb', 'usedMb'].sort(),
+      ['address', 'canLogin', 'canSend', 'createdAt', 'displayName', 'domainId', 'id', 'localPart', 'quotaMb', 'usageUpdatedAt', 'usedMb'].sort(),
     );
     expect(schemas.CreateMailboxDto?.required?.sort()).toEqual(['domainId', 'localPart', 'password']);
     expect(schemas.StatsOverviewDto?.properties?.queueSize?.type).toEqual(['number', 'null']);
+    // Usage can be unknown, and the document says so.
+    expect(schemas.MailboxDto?.properties?.usedMb?.type).toEqual(['number', 'null']);
+    expect(schemas.StatsOverviewDto?.properties?.storageUsedMb?.type).toEqual(['number', 'null']);
+    expect(Object.keys(schemas.StatsOverviewDto?.properties ?? {})).toContain('usageUpdatedAt');
+
+    // Deleting never removes mail, and the document says that too.
+    for (const route of ['/api/v1/mailboxes/{id}', '/api/v1/domains/{id}']) {
+      const operation = doc.paths[route]?.delete as { description?: string; summary?: string } | undefined;
+      const text = `${operation?.summary ?? ''} ${operation?.description ?? ''}`.replace(/\s+/g, ' ');
+      expect(text, route).toMatch(/stays on the server's disk/);
+      expect(text, route).toContain('/var/vmail');
+    }
+    expect(Object.keys(schemas.DeletedMailboxDto?.properties ?? {}).sort()).toEqual(['mailKeptOnDisk', 'maildir', 'message', 'ok']);
+    expect(Object.keys(schemas.DeletedDomainDto?.properties ?? {}).sort()).toEqual(['mailKeptOnDisk', 'mailboxesDeleted', 'maildir', 'message', 'ok']);
     expect(doc.paths['/api/v1/mailboxes']?.post?.requestBody).toBeTruthy();
     expect(doc.paths['/api/v1/domains/{id}']?.get?.responses['200']?.content?.['application/json']?.schema.$ref).toBe('#/components/schemas/DomainDto');
     expect(JSON.stringify(doc)).not.toContain('"nullable"');

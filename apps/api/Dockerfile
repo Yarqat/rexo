@@ -3,7 +3,14 @@
 # Rexo.email control-plane API.
 # Build context is this directory only (apps/api); nothing else from the
 # workspace is needed. `pnpm-lock.yaml` here is this package's own lockfile
-# for exactly that reason (see README, "Docker image").
+# for exactly that reason; pnpm ignores it during a workspace install.
+# After changing a dependency version, refresh it:
+#
+#   tmp="$(mktemp -d)" && cp apps/api/package.json "$tmp/" \
+#     && (cd "$tmp" && pnpm install --lockfile-only) \
+#     && cp "$tmp/pnpm-lock.yaml" apps/api/pnpm-lock.yaml && rm -rf "$tmp"
+#
+# A unit test fails when the lockfile and package.json drift apart.
 
 ARG NODE_IMAGE=node:22-bookworm-slim
 
