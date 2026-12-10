@@ -1,0 +1,13 @@
+# The image is built with apps/admin as its whole context.
+node_modules
+.next
+coverage
+.env*
+!.env.example
+# Development and test helpers never go into the image.
+mock
+**/*.test.ts
+vitest.config.mts
+README.md
+Dockerfile
+.dockerignore
