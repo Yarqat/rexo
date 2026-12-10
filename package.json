@@ -1,0 +1,10 @@
+{
+  "name": "rexo",
+  "private": true,
+  "packageManager": "pnpm@10.33.2",
+  "scripts": {
+    "dev": "pnpm --filter @rexo/website dev",
+    "build": "pnpm --filter @rexo/website build",
+    "lint": "pnpm --filter @rexo/website lint"
+  }
+}
