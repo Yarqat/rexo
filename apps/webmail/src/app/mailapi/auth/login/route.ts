@@ -4,7 +4,7 @@ import { HttpError } from "@/lib/server/errors";
 import { assertSameOrigin, clientIp, json, open, readJson, setSessionCookie } from "@/lib/server/http";
 import { closeImapSession, verifyCredentials } from "@/lib/server/imap";
 import { createSession, destroySession, SESSION_COOKIE } from "@/lib/server/session";
-import { checkThrottle, recordFailure, recordSuccess } from "@/lib/server/throttle";
+import { recordSuccess, releaseAttempt, reserveAttempt } from "@/lib/server/throttle";
 
 // One message for every kind of wrong sign-in, so the form cannot be used to find out which mailboxes exist.
 const WRONG = "That address and password do not match. Check both and try again.";
@@ -19,7 +19,8 @@ export const POST = open(async (request) => {
   // Throttle on what was typed even when it is not a valid address, so garbage cannot dodge the count.
   const throttleKey = address ?? typed.slice(0, 254);
 
-  const state = await checkThrottle(ip, throttleKey);
+  // Counted before the password is checked, so parallel guesses cannot all get through.
+  const state = await reserveAttempt(ip, throttleKey);
   if (state.blocked) {
     const minutes = Math.ceil(state.retryAfter / 60);
     throw new HttpError(
@@ -32,7 +33,6 @@ export const POST = open(async (request) => {
   }
 
   if (!address || password.length === 0 || password.length > 1024) {
-    await recordFailure(ip, throttleKey);
     throw new HttpError(401, "invalid_credentials", WRONG);
   }
 
@@ -40,14 +40,14 @@ export const POST = open(async (request) => {
   try {
     ok = await verifyCredentials(address, password);
   } catch {
+    await releaseAttempt(ip, throttleKey);
     throw new HttpError(503, "mail_server_unavailable", "The mail server is not answering, so you cannot be signed in right now. Try again in a moment.");
   }
   if (!ok) {
-    await recordFailure(ip, throttleKey);
     throw new HttpError(401, "invalid_credentials", WRONG);
   }
 
-  await recordSuccess(address);
+  await recordSuccess(ip, address);
   // Signing in again on the same browser replaces the old session instead of leaving it behind.
   const previous = (await cookies()).get(SESSION_COOKIE)?.value;
   if (previous) {

@@ -32,8 +32,19 @@ export interface MailEndpoint {
   port: number;
   /** True for TLS from the first byte; false means STARTTLS is required. */
   implicitTls: boolean;
-  /** Accept a certificate that cannot be verified. Only for the internal container hop. */
+  /** Accept a certificate that cannot be verified. Off unless explicitly turned on. */
   allowSelfSigned: boolean;
+  /**
+   * Name the server's certificate must be valid for. Inside the compose
+   * network Dovecot and Postfix are reached by service name but present the
+   * server's real certificate for REXO_HOSTNAME (shared from Caddy), so that
+   * name is checked instead of the service name.
+   */
+  tlsServername: string | undefined;
+}
+
+function servername(variable: string): string | undefined {
+  return str(variable, str("REXO_HOSTNAME", "")) || undefined;
 }
 
 export function imapEndpoint(): MailEndpoint {
@@ -42,9 +53,11 @@ export function imapEndpoint(): MailEndpoint {
     host,
     port: int("IMAP_PORT", 143, 1, 65535),
     implicitTls: bool("IMAP_SECURE", false),
-    // Inside the compose network Dovecot is reached by its service name, which
-    // no public certificate can cover. Any other host is verified as usual.
-    allowSelfSigned: bool("IMAP_TLS_ALLOW_SELF_SIGNED", host === "dovecot"),
+    // Verified like any other TLS connection: anything on the private
+    // network that tried to sit in the middle would have to present a valid
+    // certificate for this server's name to read people's passwords.
+    allowSelfSigned: bool("IMAP_TLS_ALLOW_SELF_SIGNED", false),
+    tlsServername: servername("IMAP_TLS_SERVERNAME"),
   };
 }
 
@@ -54,7 +67,8 @@ export function smtpEndpoint(): MailEndpoint {
     host,
     port: int("SMTP_PORT", 587, 1, 65535),
     implicitTls: bool("SMTP_SECURE", false),
-    allowSelfSigned: bool("SMTP_TLS_ALLOW_SELF_SIGNED", host === "postfix"),
+    allowSelfSigned: bool("SMTP_TLS_ALLOW_SELF_SIGNED", false),
+    tlsServername: servername("SMTP_TLS_SERVERNAME"),
   };
 }
 

@@ -33,7 +33,8 @@ function newClient(creds: Credentials): ImapFlow {
     // Never fall back to an unencrypted login if the server stops offering STARTTLS.
     doSTARTTLS: endpoint.implicitTls ? undefined : true,
     auth: { user: creds.address, pass: creds.password },
-    tls: { rejectUnauthorized: !endpoint.allowSelfSigned, minVersion: "TLSv1.2" },
+    servername: endpoint.tlsServername,
+    tls: { rejectUnauthorized: !endpoint.allowSelfSigned, servername: endpoint.tlsServername, minVersion: "TLSv1.2" },
     // The library's log includes the commands it sends. Passwords must never reach a log.
     logger: false,
     disableAutoIdle: true,

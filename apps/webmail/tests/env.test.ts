@@ -21,8 +21,8 @@ afterEach(() => {
 describe("defaults follow the contract", () => {
   it("reaches Dovecot on 143 and Postfix on 587, both with STARTTLS", () => {
     clear();
-    expect(imapEndpoint()).toEqual({ host: "dovecot", port: 143, implicitTls: false, allowSelfSigned: true });
-    expect(smtpEndpoint()).toEqual({ host: "postfix", port: 587, implicitTls: false, allowSelfSigned: true });
+    expect(imapEndpoint()).toEqual({ host: "dovecot", port: 143, implicitTls: false, allowSelfSigned: false, tlsServername: undefined });
+    expect(smtpEndpoint()).toEqual({ host: "postfix", port: 587, implicitTls: false, allowSelfSigned: false, tlsServername: undefined });
     expect(redisUrl()).toBe("redis://redis:6379");
   });
 
@@ -35,17 +35,23 @@ describe("defaults follow the contract", () => {
 });
 
 describe("certificate checking", () => {
-  it("accepts an unverifiable certificate only from the internal container hosts", () => {
+  it("verifies certificates by default, including for the internal container hosts", () => {
     clear();
+    expect(imapEndpoint().allowSelfSigned).toBe(false);
+    expect(smtpEndpoint().allowSelfSigned).toBe(false);
     process.env.IMAP_HOST = "mail.example.org";
     process.env.SMTP_HOST = "mail.example.org";
     expect(imapEndpoint().allowSelfSigned).toBe(false);
     expect(smtpEndpoint().allowSelfSigned).toBe(false);
-    // Names that merely look similar get no exemption.
-    process.env.IMAP_HOST = "dovecot.evil.example.com";
-    process.env.SMTP_HOST = "postfix2";
-    expect(imapEndpoint().allowSelfSigned).toBe(false);
-    expect(smtpEndpoint().allowSelfSigned).toBe(false);
+  });
+
+  it("checks the certificate against the server's public name, not the container name", () => {
+    clear();
+    process.env.REXO_HOSTNAME = "mail.example.org";
+    expect(imapEndpoint()).toMatchObject({ host: "dovecot", tlsServername: "mail.example.org" });
+    expect(smtpEndpoint()).toMatchObject({ host: "postfix", tlsServername: "mail.example.org" });
+    process.env.IMAP_TLS_SERVERNAME = "imap.example.org";
+    expect(imapEndpoint().tlsServername).toBe("imap.example.org");
   });
 
   it("can be switched either way explicitly", () => {

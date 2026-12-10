@@ -5,7 +5,15 @@ import { deriveKey, open, seal } from "@/lib/server/crypto";
 import { closeRedis } from "@/lib/server/redis";
 import { createSession, destroySession, loadSession, SESSION_TTL_SECONDS } from "@/lib/server/session";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, validateSettings } from "@/lib/server/settings";
-import { checkThrottle, MAX_FAILURES_PER_ADDRESS, MAX_FAILURES_PER_IP, recordFailure, recordSuccess, THROTTLE_WINDOW_SECONDS } from "@/lib/server/throttle";
+import {
+  MAX_ATTEMPTS_PER_ADDRESS,
+  MAX_ATTEMPTS_PER_IP,
+  MAX_ATTEMPTS_PER_IP_AND_ADDRESS,
+  recordSuccess,
+  releaseAttempt,
+  reserveAttempt,
+  THROTTLE_WINDOW_SECONDS,
+} from "@/lib/server/throttle";
 import { startRedis, TEST_SECRET, type TestRedis } from "./helpers/redis";
 
 let server: TestRedis;
@@ -144,44 +152,67 @@ describe("sessions", () => {
 });
 
 describe("sign-in throttling", () => {
-  it("blocks an address after too many failures, whatever IP they come from", async () => {
-    for (let i = 0; i < MAX_FAILURES_PER_ADDRESS; i += 1) {
-      expect((await checkThrottle(`198.51.100.${i}`, "hana@example.org")).blocked).toBe(false);
-      await recordFailure(`198.51.100.${i}`, "hana@example.org");
+  it("allows a few attempts from one IP at one mailbox, then blocks with a retry time", async () => {
+    for (let i = 0; i < MAX_ATTEMPTS_PER_IP_AND_ADDRESS; i += 1) {
+      expect((await reserveAttempt("203.0.113.5", "hana@example.org")).blocked).toBe(false);
     }
-    const state = await checkThrottle("203.0.113.99", "hana@example.org");
+    const state = await reserveAttempt("203.0.113.5", "hana@example.org");
     expect(state.blocked).toBe(true);
     expect(state.retryAfter).toBeGreaterThan(0);
     expect(state.retryAfter).toBeLessThanOrEqual(THROTTLE_WINDOW_SECONDS);
-    // Other mailboxes are unaffected.
-    expect((await checkThrottle("203.0.113.99", "lukas@example.org")).blocked).toBe(false);
+    // The same person on another IP, and other mailboxes, are unaffected.
+    expect((await reserveAttempt("203.0.113.6", "hana@example.org")).blocked).toBe(false);
+    expect((await reserveAttempt("203.0.113.5", "lukas@example.org")).blocked).toBe(false);
+  });
+
+  it("counts parallel attempts atomically, so a burst cannot slip through", async () => {
+    const results = await Promise.all(
+      Array.from({ length: 40 }, () => reserveAttempt("203.0.113.9", "hana@example.org")),
+    );
+    expect(results.filter((r) => !r.blocked)).toHaveLength(MAX_ATTEMPTS_PER_IP_AND_ADDRESS);
+  });
+
+  it("caps attempts at one mailbox from many IPs at a higher limit", async () => {
+    for (let i = 0; i < MAX_ATTEMPTS_PER_ADDRESS; i += 1) {
+      expect((await reserveAttempt(`198.51.100.${i}`, "hana@example.org")).blocked).toBe(false);
+    }
+    expect((await reserveAttempt("192.0.2.1", "hana@example.org")).blocked).toBe(true);
   });
 
   it("treats upper and lower case as the same address", async () => {
-    for (let i = 0; i < MAX_FAILURES_PER_ADDRESS; i += 1) await recordFailure("203.0.113.1", "Hana@Example.org");
-    expect((await checkThrottle("203.0.113.2", "hana@example.org")).blocked).toBe(true);
+    for (let i = 0; i < MAX_ATTEMPTS_PER_IP_AND_ADDRESS; i += 1) await reserveAttempt("203.0.113.1", "Hana@Example.org");
+    expect((await reserveAttempt("203.0.113.1", "hana@example.org")).blocked).toBe(true);
   });
 
   it("blocks an IP that tries many different addresses", async () => {
-    for (let i = 0; i < MAX_FAILURES_PER_IP; i += 1) await recordFailure("203.0.113.7", `user${i}@example.org`);
-    expect((await checkThrottle("203.0.113.7", "fresh@example.org")).blocked).toBe(true);
-    expect((await checkThrottle("203.0.113.8", "fresh@example.org")).blocked).toBe(false);
+    for (let i = 0; i < MAX_ATTEMPTS_PER_IP; i += 1) await reserveAttempt("203.0.113.7", `user${i}@example.org`);
+    expect((await reserveAttempt("203.0.113.7", "fresh@example.org")).blocked).toBe(true);
+    expect((await reserveAttempt("203.0.113.8", "fresh@example.org")).blocked).toBe(false);
   });
 
-  it("clears the address count after a correct password, but not the IP count", async () => {
-    for (let i = 0; i < MAX_FAILURES_PER_ADDRESS - 1; i += 1) await recordFailure("203.0.113.7", "hana@example.org");
-    await recordSuccess("hana@example.org");
-    await recordFailure("203.0.113.7", "hana@example.org");
-    expect((await checkThrottle("203.0.113.7", "hana@example.org")).blocked).toBe(false);
-    for (let i = 0; i < MAX_FAILURES_PER_IP; i += 1) await recordFailure("203.0.113.7", `user${i}@example.org`);
-    await recordSuccess("hana@example.org");
-    expect((await checkThrottle("203.0.113.7", "hana@example.org")).blocked).toBe(true);
+  it("clears the mailbox counts after a correct password, but not the IP count", async () => {
+    for (let i = 0; i < MAX_ATTEMPTS_PER_IP_AND_ADDRESS - 1; i += 1) await reserveAttempt("203.0.113.7", "hana@example.org");
+    await recordSuccess("203.0.113.7", "hana@example.org");
+    expect((await reserveAttempt("203.0.113.7", "hana@example.org")).blocked).toBe(false);
+    for (let i = 0; i < MAX_ATTEMPTS_PER_IP; i += 1) await reserveAttempt("203.0.113.7", `user${i}@example.org`);
+    await recordSuccess("203.0.113.7", "hana@example.org");
+    expect((await reserveAttempt("203.0.113.7", "hana@example.org")).blocked).toBe(true);
+  });
+
+  it("gives an attempt back when the password could not be checked at all", async () => {
+    for (let i = 0; i < MAX_ATTEMPTS_PER_IP_AND_ADDRESS; i += 1) {
+      await reserveAttempt("203.0.113.3", "hana@example.org");
+      await releaseAttempt("203.0.113.3", "hana@example.org");
+    }
+    expect((await reserveAttempt("203.0.113.3", "hana@example.org")).blocked).toBe(false);
   });
 
   it("always sets an expiry on its counters", async () => {
-    await recordFailure("203.0.113.7", "hana@example.org");
-    await recordFailure("203.0.113.7", "hana@example.org");
-    for (const key of await raw.keys("rexo:webmail:throttle:*")) {
+    await reserveAttempt("203.0.113.7", "hana@example.org");
+    await reserveAttempt("203.0.113.7", "hana@example.org");
+    const keys = await raw.keys("rexo:webmail:throttle:*");
+    expect(keys.length).toBe(3);
+    for (const key of keys) {
       const ttl = await raw.ttl(key);
       expect(ttl).toBeGreaterThan(0);
       expect(ttl).toBeLessThanOrEqual(THROTTLE_WINDOW_SECONDS);

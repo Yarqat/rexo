@@ -181,7 +181,8 @@ export async function sendMessage(session: { address: string; password: string }
     // Refuse to send a password or a message over a connection that did not upgrade to TLS.
     requireTLS: !endpoint.implicitTls,
     auth: { user: session.address, pass: session.password },
-    tls: { rejectUnauthorized: !endpoint.allowSelfSigned, minVersion: "TLSv1.2" },
+    servername: endpoint.tlsServername,
+    tls: { rejectUnauthorized: !endpoint.allowSelfSigned, servername: endpoint.tlsServername, minVersion: "TLSv1.2" },
     connectionTimeout: 10_000,
     greetingTimeout: 10_000,
     socketTimeout: 120_000,
