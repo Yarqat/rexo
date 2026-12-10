@@ -1,0 +1,5 @@
+NAME="openSUSE MicroOS"
+ID="opensuse-microos"
+ID_LIKE="suse opensuse opensuse-tumbleweed"
+VERSION_ID="20241201"
+PRETTY_NAME="openSUSE MicroOS"

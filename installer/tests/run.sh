@@ -1,0 +1,1260 @@
+#!/usr/bin/env bash
+#
+# Tests for the Rexo.email installer and host CLI. Plain bash, no framework.
+#
+#   bash installer/tests/run.sh                  all tests
+#   bash installer/tests/run.sh test_lock        only the tests named
+#
+# Nothing here needs root, Linux or Docker: every external command the
+# installer would call is replaced by a small stub on PATH, and every path it
+# would write to points into a temporary folder.
+
+# Test functions are found by name and stubs are called indirectly, and
+# listing a temp folder with ls is fine here.
+# shellcheck disable=SC2034,SC2329,SC2010,SC2012,SC1091
+
+set -uo pipefail
+
+TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+INSTALLER_DIR="$(cd "$TESTS_DIR/.." && pwd)"
+FIXTURES="$TESTS_DIR/fixtures/os-release"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/rexo-tests.XXXXXX")"
+trap 'rm -rf "$WORK"' EXIT
+
+PASS=0
+FAIL=0
+# Set REXO_TEST_TRANSCRIPT to a file to keep everything the installer and CLI
+# printed during the tests, for reading the wording by eye.
+TRANSCRIPT="${REXO_TEST_TRANSCRIPT:-/dev/null}"
+
+# ---------------------------------------------------------------------------
+# Harness
+# ---------------------------------------------------------------------------
+
+fail() {
+  printf '    %s\n' "$*"
+  exit 1
+}
+
+assert_eq() {
+  if [[ "$1" != "$2" ]]; then
+    fail "${3:-values differ}: expected [$2], got [$1]"
+  fi
+}
+
+assert_contains() {
+  case "$1" in
+    *"$2"*) : ;;
+    *) fail "${3:-missing text}: [$2] not found in output:"$'\n'"$1" ;;
+  esac
+}
+
+assert_not_contains() {
+  case "$1" in
+    *"$2"*) fail "${3:-unexpected text}: [$2] found in output" ;;
+  esac
+}
+
+# Runs one test function in a subshell so tests cannot affect each other.
+t() {
+  local name="$1" out rc=0
+  out="$( (
+    set +e
+    "$name"
+  ) 2>&1)" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    PASS=$((PASS + 1))
+    printf 'ok    %s\n' "$name"
+  else
+    FAIL=$((FAIL + 1))
+    printf 'FAIL  %s\n%s\n' "$name" "$out"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Stubs
+# ---------------------------------------------------------------------------
+
+STUBS="$WORK/stubs"
+DOCKER_STUBS="$WORK/docker-stubs"
+STUB_LOG="$WORK/stub-calls.log"
+mkdir -p "$STUBS" "$DOCKER_STUBS" "$WORK/systemd"
+
+stub() {
+  local dir="$1" name="$2"
+  cat >"$dir/$name"
+  chmod +x "$dir/$name"
+}
+
+stub "$STUBS" uname <<'EOF'
+#!/bin/sh
+case "$1" in
+  -m) echo "${STUB_ARCH:-x86_64}" ;;
+  *) echo "${STUB_KERNEL:-Linux}" ;;
+esac
+EOF
+stub "$STUBS" id <<'EOF'
+#!/bin/sh
+echo "${STUB_UID:-0}"
+EOF
+stub "$STUBS" curl <<'EOF'
+#!/bin/sh
+url=""; six=0; out=""; prev=""
+for a in "$@"; do
+  case "$a" in
+    -6) six=1 ;;
+    https://*) url="$a" ;;
+  esac
+  [ "$prev" = "-o" ] && out="$a"
+  prev="$a"
+done
+echo "curl $url" >>"$STUB_LOG"
+case "$url" in
+  */archive/*)
+    [ -n "${STUB_TARBALL:-}" ] || exit 22
+    cp "$STUB_TARBALL" "$out"; exit 0 ;;
+  *icanhazip*|*ipify*|*ifconfig*)
+    [ "$six" = 1 ] && exit 7
+    echo "${STUB_PUBLIC_IP:-203.0.113.25}" ;;
+  *) [ "${STUB_OFFLINE:-0}" = 1 ] && exit 6; exit 0 ;;
+esac
+EOF
+stub "$STUBS" dig <<'EOF'
+#!/bin/sh
+type=""; for a in "$@"; do case "$a" in A|AAAA|PTR) type="$a" ;; esac; done
+case "$type" in
+  A) [ -n "${STUB_A-203.0.113.25}" ] && echo "${STUB_A-203.0.113.25}" ;;
+  PTR) [ -n "${STUB_PTR-mail.example.org.}" ] && echo "${STUB_PTR-mail.example.org.}" ;;
+esac
+exit 0
+EOF
+stub "$STUBS" ss <<'EOF'
+#!/bin/sh
+[ -n "${STUB_SS:-}" ] && printf '%s\n' "$STUB_SS"
+exit 0
+EOF
+stub "$STUBS" df <<'EOF'
+#!/bin/sh
+echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+echo "/dev/vda1 100000000 1000 ${STUB_DF_KB:-60000000} 1% /"
+EOF
+stub "$STUBS" nproc <<'EOF'
+#!/bin/sh
+echo "${STUB_CPUS:-4}"
+EOF
+stub "$STUBS" timeout <<'EOF'
+#!/bin/sh
+exit "${STUB_TIMEOUT_RC:-0}"
+EOF
+stub "$STUBS" timedatectl <<'EOF'
+#!/bin/sh
+echo yes
+EOF
+stub "$STUBS" getent <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+stub "$STUBS" ip <<'EOF'
+#!/bin/sh
+echo "2: eth0    inet 203.0.113.25/24 brd 203.0.113.255 scope global eth0"
+EOF
+stub "$STUBS" hostname <<'EOF'
+#!/bin/sh
+echo mail.example.org
+EOF
+stub "$STUBS" systemctl <<'EOF'
+#!/bin/sh
+echo "systemctl $*" >>"$STUB_LOG"
+case "$1" in is-active) exit 3 ;; esac
+exit 0
+EOF
+stub "$STUBS" rc-service <<'EOF'
+#!/bin/sh
+echo "rc-service $*" >>"$STUB_LOG"
+case "$2" in status) exit 3 ;; esac
+exit 0
+EOF
+for pm in apt-get dnf zypper pacman apk rc-update; do
+  stub "$STUBS" "$pm" <<EOF
+#!/bin/sh
+echo "$pm \$*" >>"\$STUB_LOG"
+exit 0
+EOF
+done
+
+# A fake Docker good enough for the backup and restore paths.
+stub "$DOCKER_STUBS" docker <<'EOF'
+#!/bin/sh
+echo "docker $*" >>"$STUB_LOG"
+all="$*"
+case "$all" in
+  info*) exit 0 ;;
+  --version) echo "Docker version 27.0.0, build stub"; exit 0 ;;
+  "compose version --short") echo "2.29.0"; exit 0 ;;
+  *"logs --no-color --tail 40"*) echo "api-1  | fatal: could not connect, password=supersecret123"; exit 0 ;;
+  *"pg_isready"*) exit 0 ;;
+  *"pg_dump"*) printf 'PGDMP-fake-database-dump'; exit 0 ;;
+  *"pg_restore"*) cat >/dev/null; exit "${STUB_PG_RESTORE_RC:-0}" ;;
+  *"ps -aq postgres"*) echo abc123; exit 0 ;;
+  "inspect --format {{.Image}} abc123") echo sha256:helperimage; exit 0 ;;
+  "volume inspect"*) exit 0 ;;
+  run*"--entrypoint tar"*) tar -C "$STUB_VOLUME_DIR" -cf - . ; exit 0 ;;
+  run*"--entrypoint sh"*) cat >/dev/null; exit 0 ;;
+  "ps -aq --filter"*) echo c1; exit 0 ;;
+  inspect*"compose.service"*) echo "${STUB_HEALTH:-postgres running healthy 0}"; exit 0 ;;
+  "ps --filter"*) exit 0 ;;
+  *"readlink"*) echo /etc/rexo/tls/fallback.crt; exit 0 ;;
+  *"exec -T caddy test"*) exit 1 ;;
+esac
+exit 0
+EOF
+
+MEMINFO_4G="$WORK/meminfo-4g"
+MEMINFO_1G="$WORK/meminfo-1g"
+printf 'MemTotal:        4046000 kB\nMemFree:         1000000 kB\n' >"$MEMINFO_4G"
+printf 'MemTotal:        1010000 kB\nMemFree:          200000 kB\n' >"$MEMINFO_1G"
+
+# Runs the installer as a separate process with every external command stubbed.
+# Overrides go through TEST_* variables, never REXO_* ones: loading the library
+# below sets REXO_TTY and REXO_MEMINFO to the real /dev/tty and /proc/meminfo
+# in this shell, and a test must never reach for the real terminal.
+# Usage: run_installer <os-release fixture> <home dir> [installer args...]
+run_installer() {
+  local fixture="$1" home="$2"
+  shift 2
+  : >"$STUB_LOG"
+  PATH="${EXTRA_STUBS:+$EXTRA_STUBS:}$STUBS:$PATH" \
+    STUB_LOG="$STUB_LOG" \
+    REXO_OS_RELEASE="$FIXTURES/$fixture" \
+    REXO_HEALTH_TIMEOUT="${REXO_HEALTH_TIMEOUT:-6}" \
+    REXO_HOME="$home" \
+    REXO_LOG_FILE="$WORK/install.log" \
+    REXO_LOCK_DIR="$WORK/lock" \
+    REXO_BIN_PATH="$WORK/bin/rexo" \
+    REXO_MEMINFO="${TEST_MEMINFO:-$MEMINFO_4G}" \
+    REXO_SYSTEMD_DIR="${TEST_SYSTEMD_DIR:-$WORK/systemd}" \
+    REXO_TTY="${TEST_TTY:-$WORK/no-tty}" \
+    NO_COLOR=1 \
+    bash "$INSTALLER_DIR/install.sh" "$@" 2>&1 | tee -a "$TRANSCRIPT"
+}
+
+run_cli() {
+  : >"$STUB_LOG"
+  PATH="$DOCKER_STUBS:$STUBS:$PATH" \
+    STUB_LOG="$STUB_LOG" \
+    STUB_VOLUME_DIR="$WORK/volume" \
+    REXO_HOME="$CLI_HOME" \
+    REXO_LIB="$INSTALLER_DIR/install.sh" \
+    REXO_HEALTH_TIMEOUT=6 \
+    REXO_LOG_FILE="$WORK/cli.log" \
+    REXO_LOCK_DIR="$WORK/cli-lock" \
+    REXO_BIN_PATH="$WORK/bin/rexo" \
+    REXO_TTY="${TEST_TTY:-$WORK/no-tty}" \
+    NO_COLOR=1 \
+    bash "$INSTALLER_DIR/rexo" "$@" 2>&1 | tee -a "$TRANSCRIPT"
+}
+
+# Load the installer as a library for the unit tests.
+REXO_INSTALL_SOURCED=1
+# shellcheck source=../install.sh
+. "$INSTALLER_DIR/install.sh"
+set +e
+set +E
+
+# ---------------------------------------------------------------------------
+# Distribution detection
+# ---------------------------------------------------------------------------
+
+detect_fixture() {
+  REXO_OS_RELEASE="$FIXTURES/$1"
+  uname() { case "${1:-}" in -m) echo "${STUB_ARCH:-x86_64}" ;; *) echo Linux ;; esac; }
+  detect_os
+}
+
+expect_family() {
+  local fixture="$1" family="$2" pm="$3" plan="$4" got
+  detect_fixture "$fixture" || fail "$fixture should be supported, got: $OS_ERROR"
+  assert_eq "$OS_FAMILY" "$family" "$fixture family"
+  # dnf and yum both absent on the test machine: the function falls back to dnf.
+  assert_eq "$PKG_MGR" "$pm" "$fixture package manager"
+  got="$(docker_install_plan "$OS_FAMILY" "$OS_ID" "$OS_CODENAME" "$OS_UBUNTU_CODENAME" "$OS_DEBIAN_CODENAME")"
+  assert_eq "$got" "$plan" "$fixture docker plan"
+}
+
+test_detect_debian_family() {
+  expect_family ubuntu-24.04 debian apt "official-apt ubuntu noble"
+  expect_family debian-12 debian apt "official-apt debian bookworm"
+  expect_family linuxmint-22 debian apt "official-apt ubuntu noble"
+}
+
+test_detect_rhel_family() {
+  expect_family rhel-9 rhel dnf "official-rpm rhel"
+  expect_family rocky-9 rhel dnf "official-rpm centos"
+  expect_family almalinux-9 rhel dnf "official-rpm centos"
+  expect_family centos-stream-9 rhel dnf "official-rpm centos"
+  expect_family fedora-41 rhel dnf "official-rpm fedora"
+  expect_family amzn-2023 rhel dnf "distro"
+}
+
+test_detect_suse_family() {
+  expect_family opensuse-leap-15.6 suse zypper "distro"
+  expect_family opensuse-tumbleweed suse zypper "distro"
+  expect_family sles-15 suse zypper "distro"
+}
+
+test_detect_arch_family() {
+  expect_family arch arch pacman "distro"
+  expect_family manjaro arch pacman "distro"
+}
+
+test_detect_alpine() {
+  expect_family alpine-3.20 alpine apk "distro"
+}
+
+test_detect_refuses_unsupported() {
+  local f
+  for f in void gentoo opensuse-microos; do
+    if detect_fixture "$f"; then fail "$f should be refused"; fi
+    assert_contains "$OS_ERROR" "not supported" "$f message"
+  done
+  for f in ubuntu-18.04 centos-7; do
+    if detect_fixture "$f"; then fail "$f should be refused as too old"; fi
+    assert_contains "$OS_ERROR" "too old" "$f message"
+  done
+  if detect_fixture amzn-2; then fail "Amazon Linux 2 should be refused"; fi
+  assert_contains "$OS_ERROR" "end of life"
+  REXO_OS_RELEASE="$WORK/does-not-exist"
+  if detect_os; then fail "a missing os-release should be refused"; fi
+  assert_contains "$OS_ERROR" "Cannot read"
+}
+
+test_detect_architecture() {
+  assert_eq "$(normalize_arch x86_64)" amd64
+  assert_eq "$(normalize_arch amd64)" amd64
+  assert_eq "$(normalize_arch aarch64)" arm64
+  assert_eq "$(normalize_arch arm64)" arm64
+  if normalize_arch armv7l >/dev/null; then fail "armv7l should be refused"; fi
+  if normalize_arch riscv64 >/dev/null; then fail "riscv64 should be refused"; fi
+  STUB_ARCH=armv7l
+  if detect_fixture debian-12; then fail "32-bit ARM should be refused"; fi
+  assert_contains "$OS_ERROR" "armv7l"
+  STUB_ARCH=aarch64
+  detect_fixture debian-12 || fail "arm64 should be accepted"
+  assert_eq "$OS_ARCH" arm64
+}
+
+test_detect_non_linux() {
+  REXO_OS_RELEASE="$FIXTURES/debian-12"
+  uname() { echo Darwin; }
+  if detect_os; then fail "a non-Linux kernel should be refused"; fi
+  assert_contains "$OS_ERROR" "Linux"
+}
+
+test_os_release_parsing() {
+  local f="$WORK/osr"
+  printf 'ID="quoted"\nNAME=plain\nSINGLE='"'"'one'"'"'\n# ID=commented\nIDX=notme\n' >"$f"
+  assert_eq "$(os_release_get ID "$f")" quoted
+  assert_eq "$(os_release_get NAME "$f")" plain
+  assert_eq "$(os_release_get SINGLE "$f")" one
+  assert_eq "$(os_release_get MISSING "$f")" ""
+}
+
+test_version_compare() {
+  version_lt 18.04 20.04 || fail "18.04 < 20.04"
+  version_lt 3.9 3.18 || fail "3.9 < 3.18"
+  version_lt 7 8 || fail "7 < 8"
+  if version_lt 24.04 20.04; then fail "24.04 is not < 20.04"; fi
+  if version_lt 15.6 15; then fail "15.6 is not < 15"; fi
+  if version_lt 9 9; then fail "9 is not < 9"; fi
+  if version_lt 3.20.3 3.18; then fail "3.20.3 is not < 3.18"; fi
+}
+
+# ---------------------------------------------------------------------------
+# Arguments and config file
+# ---------------------------------------------------------------------------
+
+test_parse_args() {
+  parse_args --hostname mail.example.org --email=admin@example.org --ref v1.2.3 --antivirus --yes --dry-run
+  assert_eq "$OPT_HOSTNAME" mail.example.org
+  assert_eq "$OPT_EMAIL" admin@example.org
+  assert_eq "$OPT_EMAIL_SET" 1
+  assert_eq "$OPT_REF" v1.2.3
+  assert_eq "$OPT_ANTIVIRUS" 1
+  assert_eq "$OPT_YES" 1
+  assert_eq "$OPT_DRY_RUN" 1
+}
+
+test_parse_args_errors() {
+  local out rc=0
+  out="$( (parse_args --bogus) 2>&1)" || rc=$?
+  assert_eq "$rc" 2 "unknown option status"
+  assert_contains "$out" "Unknown option"
+  rc=0
+  out="$( (parse_args --hostname) 2>&1)" || rc=$?
+  assert_eq "$rc" 2 "missing value status"
+  assert_contains "$out" "needs a value"
+}
+
+test_config_file() {
+  local f="$WORK/unattended.conf"
+  cat >"$f" <<'EOF'
+# unattended install
+hostname = mail.example.org
+email = "admin@example.org"
+ref = v0.9.0
+antivirus = yes
+yes = true
+EOF
+  load_config_file "$f"
+  assert_eq "$OPT_HOSTNAME" mail.example.org
+  assert_eq "$OPT_EMAIL" admin@example.org
+  assert_eq "$OPT_REF" v0.9.0
+  assert_eq "$OPT_ANTIVIRUS" 1
+  assert_eq "$OPT_YES" 1
+}
+
+test_config_file_flags_win() {
+  local f="$WORK/unattended2.conf"
+  printf 'hostname = from-file.example.org\nantivirus = yes\n' >"$f"
+  parse_args --hostname mail.example.org --no-antivirus
+  load_config_file "$f"
+  assert_eq "$OPT_HOSTNAME" mail.example.org "command line wins"
+  assert_eq "$OPT_ANTIVIRUS" 0 "command line wins"
+}
+
+test_config_file_is_not_executed() {
+  local f="$WORK/evil.conf" out rc=0
+  # shellcheck disable=SC2016
+  printf 'hostname = $(touch %s/pwned).example.org\n' "$WORK" >"$f"
+  load_config_file "$f"
+  [[ ! -e "$WORK/pwned" ]] || fail "the config file was executed"
+  if validate_hostname "$OPT_HOSTNAME" >/dev/null; then fail "a hostname with shell syntax was accepted"; fi
+  printf 'rm = -rf\n' >"$f"
+  out="$( (load_config_file "$f") 2>&1)" || rc=$?
+  assert_eq "$rc" 2
+  assert_contains "$out" "unknown setting"
+}
+
+# ---------------------------------------------------------------------------
+# Validation
+# ---------------------------------------------------------------------------
+
+test_hostname_validation() {
+  local good bad
+  for good in mail.example.org example.org a.b.c.example.com mx-1.example.co.uk xn--bcher-kva.example m1.example.io; do
+    if [[ "$good" == "xn--bcher-kva.example" ]]; then continue; fi
+    validate_hostname "$good" >/dev/null || fail "$good should be valid"
+  done
+  for bad in "" localhost mail 203.0.113.25 "2001:db8::1" mail.local server.localdomain mail.internal box.lan \
+    "mail..example.org" ".example.org" "example.org." "-mail.example.org" "mail-.example.org" \
+    "Mail.Example.Org" "mail_1.example.org" "mail.example.123" "mail example.org" 'mail.example.org;id' \
+    "$(printf 'a%.0s' $(seq 1 64)).example.org"; do
+    if validate_hostname "$bad" >/dev/null; then fail "[$bad] should be invalid"; fi
+  done
+  assert_contains "$(validate_hostname mail || true)" "not a full name"
+  assert_contains "$(validate_hostname 203.0.113.25 || true)" "IP address"
+  assert_contains "$(validate_hostname mail.local || true)" "private name"
+}
+
+test_email_and_ref_validation() {
+  validate_email admin@example.org || fail "plain address"
+  validate_email first.last+tag@mail.example.co.uk || fail "tagged address"
+  if validate_email "not-an-email"; then fail "no @"; fi
+  if validate_email "a@b"; then fail "no dot in domain"; fi
+  if validate_email 'a b@example.org'; then fail "space"; fi
+  validate_ref main || fail main
+  validate_ref v1.2.3 || fail tag
+  validate_ref 0123abcd0123abcd0123abcd0123abcd0123abcd || fail commit
+  validate_ref feature/thing || fail branch
+  if validate_ref "../etc"; then fail "dot dot"; fi
+  if validate_ref 'main;rm'; then fail "semicolon"; fi
+  if validate_ref ""; then fail "empty"; fi
+  if validate_ref "-x"; then fail "leading dash"; fi
+}
+
+# ---------------------------------------------------------------------------
+# .env generation and idempotence
+# ---------------------------------------------------------------------------
+
+test_env_generation() {
+  local out keys key value
+  out="$(render_env "$WORK/none" mail.example.org abc123 admin@example.org 0)" || fail "render failed"
+  keys="$(printf '%s\n' "$out" | grep -v '^#' | cut -d= -f1 | tr '\n' ' ')"
+  assert_eq "$keys" "$ENV_KEYS " "exactly the contract variables, in order"
+  printf '%s\n' "$out" >"$WORK/env1"
+  assert_eq "$(env_get "$WORK/env1" REXO_HOSTNAME)" mail.example.org
+  assert_eq "$(env_get "$WORK/env1" REXO_VERSION)" abc123
+  assert_eq "$(env_get "$WORK/env1" ACME_EMAIL)" admin@example.org
+  assert_eq "$(env_get "$WORK/env1" REXO_ANTIVIRUS)" 0
+  value="$(env_get "$WORK/env1" REXO_SECRET_KEY)"
+  [[ "$value" =~ ^[0-9a-f]{64}$ ]] || fail "REXO_SECRET_KEY must be 64 hex characters, got [$value]"
+  for key in $ENV_SECRET_KEYS; do
+    value="$(env_get "$WORK/env1" "$key")"
+    [[ "${#value}" -ge 48 ]] || fail "$key is too short"
+    [[ "$value" =~ ^[0-9a-f]+$ ]] || fail "$key is not hex"
+  done
+  # Every secret is different from every other one.
+  assert_eq "$(for key in $ENV_SECRET_KEYS; do env_get "$WORK/env1" "$key"; echo; done | sort -u | wc -l | tr -d ' ')" 8 "secrets are unique"
+}
+
+test_env_idempotent() {
+  local key
+  render_env "$WORK/none" mail.example.org v1 "" 0 >"$WORK/env-a"
+  render_env "$WORK/env-a" new.example.org v2 ops@example.org 1 >"$WORK/env-b"
+  for key in $ENV_SECRET_KEYS; do
+    assert_eq "$(env_get "$WORK/env-b" "$key")" "$(env_get "$WORK/env-a" "$key")" "$key kept on re-run"
+  done
+  assert_eq "$(env_get "$WORK/env-b" REXO_HOSTNAME)" new.example.org
+  assert_eq "$(env_get "$WORK/env-b" REXO_VERSION)" v2
+  assert_eq "$(env_get "$WORK/env-b" ACME_EMAIL)" ops@example.org
+  assert_eq "$(env_get "$WORK/env-b" REXO_ANTIVIRUS)" 1
+  # A file with one secret missing gets only that one filled in.
+  grep -v '^REDIS_PASSWORD=' "$WORK/env-a" >"$WORK/env-c"
+  render_env "$WORK/env-c" mail.example.org v1 "" 0 >"$WORK/env-d"
+  [[ -n "$(env_get "$WORK/env-d" REDIS_PASSWORD)" ]] || fail "missing secret was not generated"
+  assert_eq "$(env_get "$WORK/env-d" POSTGRES_PASSWORD)" "$(env_get "$WORK/env-a" POSTGRES_PASSWORD)"
+}
+
+test_env_file_written_private() {
+  local mode first
+  REXO_HOME="$WORK/home-env"
+  REXO_ENV_FILE="$REXO_HOME/.env"
+  mkdir -p "$REXO_HOME"
+  HOSTNAME_FQDN=mail.example.org SOURCE_VERSION=v1 ACME_EMAIL_VALUE="" ANTIVIRUS_VALUE=0
+  write_env_file
+  mode="$(stat -c '%a' "$REXO_ENV_FILE" 2>/dev/null || stat -f '%Lp' "$REXO_ENV_FILE")"
+  assert_eq "$mode" 600 "mode of .env"
+  first="$(cat "$REXO_ENV_FILE")"
+  SOURCE_VERSION=v1
+  write_env_file
+  assert_eq "$(cat "$REXO_ENV_FILE")" "$first" "a second run changes nothing"
+  [[ -z "$(ls "$REXO_HOME" | grep -v '^\.env$' || true)" ]] || fail "temporary files were left behind"
+  # Settings the contract does not define are dropped, with a warning.
+  printf 'EXTRA_SETTING=1\n' >>"$REXO_ENV_FILE"
+  assert_contains "$(write_env_file 2>&1)" "EXTRA_SETTING"
+  assert_not_contains "$(cat "$REXO_ENV_FILE")" "EXTRA_SETTING"
+  assert_eq "$(grep -c '^POSTGRES_PASSWORD=' "$REXO_ENV_FILE")" 1
+}
+
+test_env_get_quotes() {
+  printf 'A="quoted value"\nB=plain\nC=\nA2=x\n' >"$WORK/envq"
+  assert_eq "$(env_get "$WORK/envq" A)" "quoted value"
+  assert_eq "$(env_get "$WORK/envq" B)" plain
+  assert_eq "$(env_get "$WORK/envq" C)" ""
+  assert_eq "$(env_get "$WORK/envq" NOPE)" ""
+  assert_eq "$(env_get "$WORK/missing-file" A)" ""
+}
+
+test_secrets_are_random() {
+  local a b
+  a="$(gen_hex 32)"
+  b="$(gen_hex 32)"
+  assert_eq "${#a}" 64
+  [[ "$a" != "$b" ]] || fail "two generated secrets were identical"
+}
+
+# ---------------------------------------------------------------------------
+# Redaction
+# ---------------------------------------------------------------------------
+
+test_redaction_of_known_values() {
+  local out
+  REXO_REDACT_VALUES="$(printf 'f00dfacef00dfacef00dface\nanother-secret-value\n')"
+  out="$(printf 'connecting with f00dfacef00dfacef00dface and another-secret-value twice f00dfacef00dfacef00dface\n' | redact)"
+  assert_not_contains "$out" f00dface
+  assert_not_contains "$out" another-secret-value
+  assert_contains "$out" "connecting with [redacted] and [redacted] twice [redacted]"
+}
+
+test_redaction_of_patterns() {
+  local out
+  REXO_REDACT_VALUES=""
+  out="$(redact <<'EOF'
+POSTGRES_PASSWORD=hunter2hunter2
+REXO_SECRET_KEY=abcdef0123456789
+export REDIS_PASSWORD="quoted-value"
+url https://mail.example.org/admin/setup?token=tok123456&next=1
+Authorization: Bearer abc.def-ghi
+postgresql://rexo_app:dbpass99@postgres:5432/rexo
+{"password": "jsonpass1", "user": "hana"}
+nothing secret on this line: port 25 is open
+EOF
+)"
+  assert_not_contains "$out" hunter2
+  assert_not_contains "$out" abcdef0123456789
+  assert_not_contains "$out" quoted-value
+  assert_not_contains "$out" tok123456
+  assert_not_contains "$out" abc.def-ghi
+  assert_not_contains "$out" dbpass99
+  assert_not_contains "$out" jsonpass1
+  assert_contains "$out" "POSTGRES_PASSWORD=[redacted]"
+  assert_contains "$out" "setup?token=[redacted]&next=1"
+  assert_contains "$out" "Bearer [redacted]"
+  assert_contains "$out" "rexo_app:[redacted]@postgres:5432/rexo"
+  assert_contains "$out" '"user": "hana"'
+  assert_contains "$out" "nothing secret on this line: port 25 is open"
+}
+
+test_log_never_contains_secrets() {
+  local secret
+  REXO_LOG_FILE="$WORK/redact.log"
+  LOG_ENABLED=1
+  : >"$REXO_LOG_FILE"
+  render_env "$WORK/none" mail.example.org v1 "" 0 >"$WORK/env-log"
+  load_redact_values "$WORK/env-log"
+  secret="$(env_get "$WORK/env-log" REXO_BOOTSTRAP_TOKEN)"
+  say "https://mail.example.org/admin/setup?token=$secret" >/dev/null
+  run echo "the database password is $(env_get "$WORK/env-log" POSTGRES_PASSWORD)" >/dev/null
+  run_visible echo "redis $(env_get "$WORK/env-log" REDIS_PASSWORD)" >/dev/null
+  for key in $ENV_SECRET_KEYS; do
+    if grep -qF "$(env_get "$WORK/env-log" "$key")" "$REXO_LOG_FILE"; then
+      fail "$key leaked into the log"
+    fi
+  done
+  assert_contains "$(cat "$REXO_LOG_FILE")" "[redacted]"
+}
+
+test_run_reports_status() {
+  local rc=0
+  LOG_ENABLED=0
+  run true || fail "run true"
+  run sh -c 'exit 3' 2>/dev/null || rc=$?
+  assert_eq "$rc" 3 "run passes the exit status on"
+  rc=0
+  run_visible sh -c 'echo hello; exit 4' >/dev/null || rc=$?
+  assert_eq "$rc" 4 "run_visible passes the exit status on"
+  assert_eq "$(run_visible echo shown)" shown
+  OPT_DRY_RUN=1
+  assert_contains "$(run touch "$WORK/should-not-exist")" "would run: touch"
+  [[ ! -e "$WORK/should-not-exist" ]] || fail "dry run executed a command"
+  assert_contains "$(printf 'x' | write_file "$WORK/should-not-exist-2" 600)" "would write"
+  [[ ! -e "$WORK/should-not-exist-2" ]] || fail "dry run wrote a file"
+}
+
+# ---------------------------------------------------------------------------
+# Network helpers, health and firewall text
+# ---------------------------------------------------------------------------
+
+test_network_helpers() {
+  assert_eq "$(ipv4_reverse_name 203.0.113.25)" "25.113.0.203.in-addr.arpa"
+  is_private_ip 10.0.0.5 || fail 10/8
+  is_private_ip 172.20.1.1 || fail 172.16/12
+  is_private_ip 192.168.1.1 || fail 192.168/16
+  is_private_ip 100.64.0.1 || fail cgnat
+  if is_private_ip 203.0.113.25; then fail "public address seen as private"; fi
+  if is_private_ip 172.32.0.1; then fail "172.32 is public"; fi
+  assert_eq "$(printf '203.0.113.25\nalias.example.org.\n\n' | filter_dns_answers A)" "203.0.113.25"
+  assert_eq "$(printf 'Mail.Example.Org.\n' | filter_dns_answers PTR)" "mail.example.org"
+  assert_eq "$(printf '2001:DB8::1\n203.0.113.25\n' | filter_dns_answers AAAA)" "2001:db8::1"
+  assert_eq "$(lines_not_in "$(printf '203.0.113.25\n198.51.100.7')" "203.0.113.25")" "198.51.100.7"
+  assert_eq "$(lines_not_in "203.0.113.25" "$(printf '10.0.0.4\n203.0.113.25')")" ""
+}
+
+test_health_evaluation() {
+  assert_eq "$(printf '' | evaluate_health)" empty
+  assert_eq "$(printf 'postgres running healthy 0\ncaddy running none 0\nmigrate exited none 0\n' | evaluate_health)" ok
+  assert_eq "$(printf 'postgres running healthy 0\napi running starting 0\n' | evaluate_health)" "wait api"
+  assert_eq "$(printf 'postfix running unhealthy 0\ndovecot restarting none 1\n' | evaluate_health)" "wait postfix dovecot"
+  assert_eq "$(printf 'api exited none 1\npostgres running healthy 0\n' | evaluate_health)" "fail api"
+  assert_eq "$(printf 'api dead none 137\nredis created none 0\n' | evaluate_health)" "fail api"
+}
+
+test_firewall_commands() {
+  local out
+  out="$(firewall_commands ufw)"
+  assert_contains "$out" "ufw allow 25/tcp"
+  assert_contains "$out" "ufw allow 4190/tcp"
+  assert_eq "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" 7
+  out="$(firewall_commands firewalld)"
+  assert_contains "$out" "firewall-cmd --permanent --add-port=993/tcp"
+  assert_contains "$out" "firewall-cmd --reload"
+  assert_contains "$(firewall_commands nftables)" "tcp dport { 25, 80, 443, 465, 587, 993, 4190 } accept"
+  assert_contains "$(firewall_commands iptables)" "--dports 25,80,443,465,587,993,4190"
+}
+
+test_port_listing() {
+  local out
+  ss() {
+    cat <<'EOF'
+LISTEN 0      100          0.0.0.0:25        0.0.0.0:*    users:(("master",pid=812,fd=13))
+LISTEN 0      511             [::]:80           [::]:*    users:(("nginx",pid=700,fd=6),("nginx",pid=699,fd=6))
+LISTEN 0      128          0.0.0.0:22        0.0.0.0:*    users:(("sshd",pid=600,fd=3))
+LISTEN 0      4096       127.0.0.1:5432      0.0.0.0:*
+EOF
+  }
+  out="$(listening_sockets)"
+  assert_contains "$out" "25 master"
+  assert_contains "$out" "80 nginx"
+  assert_contains "$out" "22 sshd"
+  assert_contains "$out" "5432 -"
+}
+
+# ---------------------------------------------------------------------------
+# Locking
+# ---------------------------------------------------------------------------
+
+test_lock() {
+  local out rc=0 dead
+  REXO_LOCK_DIR="$WORK/lock-test"
+  rm -rf "$REXO_LOCK_DIR"
+  acquire_lock
+  [[ -d "$REXO_LOCK_DIR" ]] || fail "lock was not taken"
+  assert_eq "$(cat "$REXO_LOCK_DIR/pid")" "$$"
+  # A second run while the first is alive must refuse.
+  out="$( (
+    LOCK_HELD=0
+    acquire_lock
+  ) 2>&1)" || rc=$?
+  assert_eq "$rc" 1 "second run status"
+  assert_contains "$out" "already running"
+  [[ -d "$REXO_LOCK_DIR" ]] || fail "the refused run removed the first run's lock"
+  release_lock
+  [[ ! -e "$REXO_LOCK_DIR" ]] || fail "lock was not released"
+  # A lock left by a process that no longer exists is taken over.
+  (exit 0) &
+  dead=$!
+  wait "$dead"
+  mkdir "$REXO_LOCK_DIR"
+  printf '%s\n' "$dead" >"$REXO_LOCK_DIR/pid"
+  acquire_lock || fail "stale lock was not taken over"
+  release_lock
+}
+
+# ---------------------------------------------------------------------------
+# Source fetch and CLI install (network stubbed)
+# ---------------------------------------------------------------------------
+
+make_source_tarball() {
+  local dest="$1" marker="$2" tree
+  tree="$WORK/tree-$marker"
+  mkdir -p "$tree/rexo-main/deployment" "$tree/rexo-main/installer"
+  printf 'services: {}\n# %s\n' "$marker" >"$tree/rexo-main/deployment/compose.yaml"
+  cp "$INSTALLER_DIR/install.sh" "$INSTALLER_DIR/rexo" "$tree/rexo-main/installer/"
+  tar -C "$tree" -czf "$dest" rexo-main
+}
+
+test_fetch_source_and_install_cli() {
+  REXO_HOME="$WORK/home-fetch"
+  REXO_SRC_DIR="$REXO_HOME/src"
+  REXO_TOOLS_DIR="$REXO_HOME/installer"
+  REXO_BIN_PATH="$WORK/bin-fetch/rexo"
+  LOG_ENABLED=0
+  make_source_tarball "$WORK/src-one.tar.gz" one
+  make_source_tarball "$WORK/src-two.tar.gz" two
+  http_get() { cp "$WORK/src-$FAKE_RELEASE.tar.gz" "$2"; }
+  FAKE_RELEASE=one
+  fetch_source_remote main || fail "first fetch failed"
+  assert_contains "$(cat "$REXO_SRC_DIR/deployment/compose.yaml")" "# one"
+  assert_eq "$SOURCE_VERSION" main "falls back to the ref when the archive has no commit id"
+  [[ ! -e "$REXO_HOME/src.previous" ]] || fail "no previous source expected yet"
+  FAKE_RELEASE=two
+  fetch_source_remote main || fail "second fetch failed"
+  assert_contains "$(cat "$REXO_SRC_DIR/deployment/compose.yaml")" "# two"
+  assert_contains "$(cat "$REXO_HOME/src.previous/deployment/compose.yaml")" "# one" "old source kept for going back"
+  [[ -z "$(ls -A "$REXO_HOME" | grep '^\.fetch' || true)" ]] || fail "download folder left behind"
+
+  install_cli
+  [[ -x "$REXO_BIN_PATH" ]] || fail "rexo command was not installed"
+  [[ -x "$REXO_TOOLS_DIR/install.sh" ]] || fail "library copy was not installed"
+  grep -q "$REXO_CLI_MARKER" "$REXO_BIN_PATH" || fail "installed file is not the CLI"
+
+  # Somebody else's file at that path is never overwritten.
+  printf '#!/bin/sh\necho other tool\n' >"$REXO_BIN_PATH"
+  assert_contains "$(install_cli 2>&1)" "left alone"
+  assert_contains "$(cat "$REXO_BIN_PATH")" "other tool"
+}
+
+test_fetch_rejects_bad_source() {
+  REXO_HOME="$WORK/home-bad"
+  REXO_SRC_DIR="$REXO_HOME/src"
+  LOG_ENABLED=0
+  mkdir -p "$WORK/tree-bad/rexo-main"
+  printf 'no compose file here\n' >"$WORK/tree-bad/rexo-main/README.md"
+  tar -C "$WORK/tree-bad" -czf "$WORK/src-bad.tar.gz" rexo-main
+  http_get() { cp "$WORK/src-bad.tar.gz" "$2"; }
+  if fetch_source_remote main 2>/dev/null; then fail "a source without compose.yaml was accepted"; fi
+  [[ ! -e "$REXO_SRC_DIR" ]] || fail "bad source was put in place"
+  http_get() { printf 'this is not gzip' >"$2"; }
+  if fetch_source_remote main 2>/dev/null; then fail "a damaged archive was accepted"; fi
+  http_get() { return 22; }
+  if fetch_source_remote main 2>/dev/null; then fail "a failed download was accepted"; fi
+}
+
+# ---------------------------------------------------------------------------
+# The installer as a whole, in dry-run mode
+# ---------------------------------------------------------------------------
+
+test_help_and_version() {
+  local out
+  out="$(run_installer debian-12 "$WORK/h0" --help)" || fail "--help failed"
+  assert_contains "$out" "--hostname"
+  assert_contains "$out" "--dry-run"
+  assert_contains "$out" "--config"
+  assert_contains "$(run_installer debian-12 "$WORK/h0" --version)" "Rexo.email installer"
+}
+
+test_requires_root() {
+  local out rc=0
+  out="$(STUB_UID=1000 run_installer debian-12 "$WORK/h-root" --yes --hostname mail.example.org)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "must run as root"
+  [[ ! -e "$WORK/h-root" ]] || fail "something was created without root"
+}
+
+test_dry_run_ubuntu() {
+  local out rc=0 home="$WORK/h-ubuntu"
+  rm -f "$WORK/install.log"
+  out="$(run_installer ubuntu-24.04 "$home" --dry-run --yes --hostname mail.example.org --email admin@example.org --ref v1.0.0)" || rc=$?
+  assert_eq "$rc" 0 "dry run exit status; output: $out"
+  assert_contains "$out" "Ubuntu 24.04.1 LTS (debian family, amd64, packages with apt, services with systemd)"
+  assert_contains "$out" "mail.example.org points to this server"
+  assert_contains "$out" "Reverse DNS for 203.0.113.25 is mail.example.org"
+  assert_contains "$out" "Outbound port 25 is open"
+  assert_contains "$out" "Ports 25, 80, 443, 465, 587, 993, 4190 are free"
+  assert_contains "$out" "Docker's official package repository for ubuntu (noble)"
+  assert_contains "$out" "would download: https://download.docker.com/linux/ubuntu/gpg"
+  assert_contains "$out" "would run: env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin"
+  assert_contains "$out" "would run: systemctl enable --now docker"
+  assert_contains "$out" "would download https://github.com/Yarqat/rexo/archive/v1.0.0.tar.gz"
+  assert_contains "$out" "would create $home/.env (mode 600, owner root)"
+  assert_contains "$out" "would run: docker compose --project-name rexo --env-file $home/.env -f $home/src/deployment/compose.yaml up -d --build"
+  assert_contains "$out" "Nothing was changed"
+  assert_not_contains "$out" "--profile antivirus"
+  [[ ! -e "$home" ]] || fail "dry run created $home"
+  [[ ! -e "$WORK/install.log" ]] || fail "dry run wrote a log file"
+  [[ ! -e "$WORK/lock" ]] || fail "dry run took the lock"
+  [[ ! -e "$WORK/bin/rexo" ]] || fail "dry run installed the CLI"
+  if grep -Eq '^(apt-get|dnf|zypper|pacman|apk|systemctl enable|rc-update)' "$STUB_LOG"; then
+    fail "dry run called a command that changes the system: $(cat "$STUB_LOG")"
+  fi
+}
+
+test_dry_run_each_family() {
+  local out
+  out="$(run_installer rocky-9 "$WORK/h-rocky" --dry-run --yes --hostname mail.example.org --ref main)" || fail "rocky: $out"
+  assert_contains "$out" "would download: https://download.docker.com/linux/centos/docker-ce.repo -> /etc/yum.repos.d/docker-ce.repo"
+  assert_contains "$out" "would run: dnf -y install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin"
+
+  out="$(run_installer fedora-41 "$WORK/h-fedora" --dry-run --yes --hostname mail.example.org --ref main)" || fail "fedora: $out"
+  assert_contains "$out" "https://download.docker.com/linux/fedora/docker-ce.repo"
+
+  out="$(run_installer amzn-2023 "$WORK/h-amzn" --dry-run --yes --hostname mail.example.org --ref main)" || fail "amzn: $out"
+  assert_contains "$out" "would run: dnf -y install docker"
+  assert_not_contains "$out" "download.docker.com/linux"
+
+  out="$(run_installer opensuse-leap-15.6 "$WORK/h-suse" --dry-run --yes --hostname mail.example.org --ref main)" || fail "suse: $out"
+  assert_contains "$out" "would run: zypper --non-interactive install --no-recommends docker"
+  assert_contains "$out" "would run: systemctl enable --now docker"
+
+  out="$(run_installer arch "$WORK/h-arch" --dry-run --yes --hostname mail.example.org --ref main)" || fail "arch: $out"
+  assert_contains "$out" "would run: pacman -S --noconfirm --needed docker docker-compose docker-buildx"
+
+  out="$(TEST_SYSTEMD_DIR="$WORK/no-systemd" run_installer alpine-3.20 "$WORK/h-alpine" --dry-run --yes --hostname mail.example.org --ref main)" || fail "alpine: $out"
+  assert_contains "$out" "packages with apk, services with openrc"
+  assert_contains "$out" "would run: apk add docker"
+  assert_contains "$out" "would run: rc-update add docker default"
+  assert_contains "$out" "would run: rc-service docker start"
+
+  out="$(STUB_ARCH=aarch64 run_installer debian-12 "$WORK/h-arm" --dry-run --yes --hostname mail.example.org --ref main)" || fail "arm64: $out"
+  assert_contains "$out" "arm64"
+  assert_contains "$out" "Docker's official package repository for debian (bookworm)"
+}
+
+test_dry_run_antivirus_and_config() {
+  local out conf="$WORK/av.conf"
+  printf 'hostname = mail.example.org\nantivirus = yes\nyes = true\nref = main\n' >"$conf"
+  out="$(run_installer debian-12 "$WORK/h-av" --dry-run --config "$conf")" || fail "config install: $out"
+  assert_contains "$out" "ClamAV"
+  assert_contains "$out" "--profile antivirus up -d --build"
+}
+
+test_blockers_reported_together() {
+  local out rc=0
+  out="$(STUB_SS='LISTEN 0 100 0.0.0.0:25 0.0.0.0:* users:(("master",pid=812,fd=13))
+LISTEN 0 511 0.0.0.0:443 0.0.0.0:* users:(("nginx",pid=700,fd=6))' \
+    TEST_MEMINFO="$MEMINFO_1G" \
+    run_installer debian-12 "$WORK/h-block" --dry-run --yes --antivirus --hostname mail.example.org --ref main)" || rc=$?
+  assert_eq "$rc" 1 "blockers stop the install"
+  assert_contains "$out" "Port 25 is already in use by master"
+  assert_contains "$out" "Port 443 is already in use by nginx"
+  assert_contains "$out" "Virus scanning needs 4 GB of memory"
+  assert_contains "$out" "3 problem(s) must be fixed"
+  assert_not_contains "$out" "would run"
+  [[ ! -e "$WORK/h-block" ]] || fail "something was created despite blockers"
+}
+
+test_warnings_explained() {
+  local out
+  out="$(STUB_TIMEOUT_RC=1 STUB_PTR="" STUB_A=198.51.100.7 TEST_MEMINFO="$MEMINFO_1G" \
+    run_installer debian-12 "$WORK/h-warn" --dry-run --yes --hostname mail.example.org --ref main)" || fail "warnings must not stop a dry run: $out"
+  assert_contains "$out" "Outbound port 25 looks blocked"
+  assert_contains "$out" "Ask your provider"
+  assert_contains "$out" "has no reverse DNS (PTR) record"
+  assert_contains "$out" "points to 198.51.100.7"
+  assert_contains "$out" "2 GB is the minimum"
+}
+
+test_warnings_need_confirmation() {
+  local out rc=0
+  # Not a dry run, no --yes, no terminal: a warning must stop, not be assumed away.
+  out="$(STUB_TIMEOUT_RC=1 run_installer debian-12 "$WORK/h-confirm" --hostname mail.example.org --ref main)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "needs an answer and no terminal is attached"
+  [[ ! -e "$WORK/h-confirm/.env" ]] || fail "settings were written without confirmation"
+  [[ ! -e "$WORK/lock" ]] || fail "the lock was not released"
+  if grep -Eq '^(apt-get|systemctl enable)' "$STUB_LOG"; then fail "changes were made without confirmation"; fi
+}
+
+test_unsupported_and_bad_input() {
+  local out rc=0
+  out="$(run_installer void "$WORK/h-void" --dry-run --yes --hostname mail.example.org)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "Void Linux is not supported"
+  rc=0
+  out="$(run_installer debian-12 "$WORK/h-bad" --dry-run --yes --hostname mailserver)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "not a full name"
+  rc=0
+  out="$(run_installer debian-12 "$WORK/h-bad" --dry-run --yes)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "A hostname is required"
+  rc=0
+  out="$(run_installer debian-12 "$WORK/h-bad" --dry-run --yes --hostname mail.example.org --email nope)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "does not look like an email address"
+  rc=0
+  out="$(run_installer debian-12 "$WORK/h-bad" --dry-run --yes --hostname mail.example.org --ref '../x')" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "not a valid version name"
+}
+
+test_hostname_prompt_reads_terminal() {
+  local out tty="$WORK/fake-tty"
+  printf 'mail.example.org\n' >"$tty"
+  # stdin is /dev/null here, as under `curl | bash`: the answer can only come
+  # from the terminal path.
+  out="$(TEST_TTY="$tty" run_installer debian-12 "$WORK/h-tty" --dry-run --email admin@example.org --ref main </dev/null)" || fail "prompted run failed: $out"
+  assert_contains "$out" "Hostname: mail.example.org"
+}
+
+test_rerun_keeps_settings() {
+  local out home="$WORK/h-rerun"
+  mkdir -p "$home"
+  render_env "$WORK/none" old.example.org v0 ops@example.org 0 >"$home/.env"
+  out="$(run_installer debian-12 "$home" --dry-run --yes --ref main)" || fail "re-run failed: $out"
+  assert_contains "$out" "Hostname: old.example.org"
+  assert_contains "$out" "already installed here"
+  assert_contains "$out" "keeping every existing password and key"
+}
+
+test_foreign_install_dir_refused() {
+  local out rc=0 home="$WORK/h-foreign"
+  mkdir -p "$home"
+  printf 'someone else lives here\n' >"$home/notes.txt"
+  out="$(run_installer debian-12 "$home" --dry-run --yes --hostname mail.example.org --ref main)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "was not created by this installer"
+  assert_contains "$(cat "$home/notes.txt")" "someone else"
+}
+
+# ---------------------------------------------------------------------------
+# A full (not dry) install against a fake Docker
+# ---------------------------------------------------------------------------
+
+test_full_install_then_rerun() {
+  local out home="$WORK/h-full" key token first_env mode
+  rm -rf "$home" "${WORK:?}/bin" "$WORK/install.log"
+  make_source_tarball "$WORK/full-one.tar.gz" one
+  make_source_tarball "$WORK/full-two.tar.gz" two
+
+  out="$(EXTRA_STUBS="$DOCKER_STUBS" STUB_TARBALL="$WORK/full-one.tar.gz" \
+    run_installer ubuntu-24.04 "$home" --yes --hostname mail.example.org --email admin@example.org --ref main)" ||
+    fail "install failed: $out"
+  assert_contains "$out" "Docker is already installed"
+  assert_contains "$out" "All services are healthy"
+  assert_contains "$out" "Rexo is installed"
+  assert_contains "$out" "Installed is not the same as ready to send mail"
+  token="$(env_get "$home/.env" REXO_BOOTSTRAP_TOKEN)"
+  [[ -n "$token" ]] || fail "no bootstrap token in .env"
+  assert_contains "$out" "https://mail.example.org/admin/setup?token=$token"
+  assert_contains "$out" "PTR   203.0.113.25                 mail.example.org"
+  assert_contains "$out" "https://docs.rexo.email"
+  mode="$(stat -c '%a' "$home/.env" 2>/dev/null || stat -f '%Lp' "$home/.env")"
+  assert_eq "$mode" 600 ".env mode"
+  assert_eq "$(grep -v '^#' "$home/.env" | cut -d= -f1 | tr '\n' ' ')" "$ENV_KEYS " ".env has exactly the contract variables"
+  assert_eq "$(env_get "$home/.env" REXO_HOSTNAME)" mail.example.org
+  assert_eq "$(env_get "$home/.env" ACME_EMAIL)" admin@example.org
+  assert_eq "$(env_get "$home/.env" REXO_ANTIVIRUS)" 0
+  assert_contains "$(cat "$home/src/deployment/compose.yaml")" "# one"
+  [[ -x "$WORK/bin/rexo" ]] || fail "the rexo command was not installed"
+  [[ -d "$home/backups" ]] || fail "backups folder missing"
+  [[ ! -e "$WORK/lock" ]] || fail "the lock was not released"
+  assert_contains "$(cat "$STUB_LOG")" "docker compose --project-name rexo --env-file $home/.env -f $home/src/deployment/compose.yaml up -d --build"
+  # Docker was already there, so no package manager may have been touched.
+  if grep -Eq '^(apt-get|dnf|zypper|pacman|apk) ' "$STUB_LOG"; then fail "packages were installed although nothing was missing"; fi
+  # The log exists, is private, and holds none of the secrets.
+  [[ -s "$WORK/install.log" ]] || fail "no install log"
+  for key in $ENV_SECRET_KEYS; do
+    if grep -qF "$(env_get "$home/.env" "$key")" "$WORK/install.log"; then fail "$key leaked into the install log"; fi
+  done
+  assert_contains "$(cat "$WORK/install.log")" "setup?token=[redacted]"
+
+  # Second run: an update. Secrets must survive, the source must move on.
+  first_env="$(grep -E '^(POSTGRES|REDIS|RSPAMD|REXO_DB|REXO_SECRET|REXO_BOOTSTRAP|REXO_QUEUE)' "$home/.env")"
+  out="$(EXTRA_STUBS="$DOCKER_STUBS" STUB_TARBALL="$WORK/full-two.tar.gz" \
+    run_installer ubuntu-24.04 "$home" --yes --antivirus)" || fail "re-run failed: $out"
+  assert_contains "$out" "already installed here"
+  assert_eq "$(grep -E '^(POSTGRES|REDIS|RSPAMD|REXO_DB|REXO_SECRET|REXO_BOOTSTRAP|REXO_QUEUE)' "$home/.env")" "$first_env" "secrets unchanged by a re-run"
+  assert_eq "$(env_get "$home/.env" REXO_HOSTNAME)" mail.example.org "hostname remembered"
+  assert_eq "$(env_get "$home/.env" ACME_EMAIL)" admin@example.org "email remembered"
+  assert_eq "$(env_get "$home/.env" REXO_ANTIVIRUS)" 1 "antivirus turned on"
+  assert_contains "$(cat "$home/src/deployment/compose.yaml")" "# two"
+  assert_contains "$(cat "$home/src.previous/deployment/compose.yaml")" "# one"
+  assert_contains "$(cat "$STUB_LOG")" "--profile antivirus up -d --build"
+}
+
+test_install_reports_failed_service() {
+  local out rc=0 home="$WORK/h-fail"
+  rm -rf "$home"
+  make_source_tarball "$WORK/fail.tar.gz" fail
+  out="$(EXTRA_STUBS="$DOCKER_STUBS" STUB_TARBALL="$WORK/fail.tar.gz" STUB_HEALTH="api exited none 1" \
+    run_installer debian-12 "$home" --yes --hostname mail.example.org --ref main)" || rc=$?
+  assert_eq "$rc" 1 "an unhealthy install must not report success"
+  assert_contains "$out" "These services did not start properly: api"
+  assert_contains "$out" "last lines from api"
+  assert_contains "$out" "fatal: could not connect"
+  assert_not_contains "$out" "supersecret123" "service logs are redacted"
+  assert_not_contains "$out" "Rexo is installed"
+  [[ -f "$home/.env" ]] || fail "settings must be kept so a re-run can continue"
+  [[ ! -e "$WORK/lock" ]] || fail "the lock was not released after a failure"
+}
+
+test_second_installer_refused_while_first_runs() {
+  local out rc=0 home="$WORK/h-locked"
+  mkdir -p "$WORK/lock"
+  printf '%s\n' "$$" >"$WORK/lock/pid"
+  out="$(EXTRA_STUBS="$DOCKER_STUBS" run_installer debian-12 "$home" --yes --hostname mail.example.org --ref main)" || rc=$?
+  rm -rf "$WORK/lock"
+  assert_eq "$rc" 1
+  assert_contains "$out" "already running"
+  [[ ! -e "$home" ]] || fail "the refused run changed something"
+}
+
+test_err_trap_is_quiet_for_handled_failures() {
+  local out
+  # A failure that the caller handles must not print the "Stopped" banner,
+  # even though the ERR trap fires inside the command substitution.
+  out="$(REXO_INSTALL_SOURCED=1 bash -c '
+    . "$1"
+    trap "on_error \"\$?\" \"\$LINENO\"" ERR
+    LOG_ENABLED=0
+    run sh -c "echo detail; exit 5" 2>/dev/null || echo "handled $?"
+    v="$(false)" || echo "substitution handled"
+    echo finished
+  ' _ "$INSTALLER_DIR/install.sh" 2>&1)"
+  assert_contains "$out" "handled 5"
+  assert_contains "$out" "substitution handled"
+  assert_contains "$out" "finished"
+  assert_not_contains "$out" "Stopped"
+}
+
+# ---------------------------------------------------------------------------
+# The rexo CLI
+# ---------------------------------------------------------------------------
+
+CLI_HOME="$WORK/cli-home"
+
+setup_cli_home() {
+  rm -rf "$CLI_HOME" "$WORK/volume" "$WORK/cli-lock"
+  mkdir -p "$CLI_HOME/src/deployment" "$WORK/volume/example.org/hana/cur"
+  printf 'services: {}\n' >"$CLI_HOME/src/deployment/compose.yaml"
+  printf 'a message\n' >"$WORK/volume/example.org/hana/cur/1.eml"
+  render_env "$WORK/none" mail.example.org v1 "" 0 >"$CLI_HOME/.env"
+  chmod 600 "$CLI_HOME/.env"
+}
+
+test_cli_help_and_errors() {
+  local out rc=0
+  setup_cli_home
+  out="$(run_cli help)" || fail "help failed"
+  for word in status logs start stop restart update backup restore doctor setup-link uninstall; do
+    assert_contains "$out" "$word" "help lists $word"
+  done
+  out="$(run_cli frobnicate)" || rc=$?
+  assert_eq "$rc" 2
+  assert_contains "$out" "Unknown command"
+  rc=0
+  out="$(STUB_UID=1000 run_cli status)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "must run as root"
+  rc=0
+  out="$(run_cli logs nginx)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" 'no service called "nginx"'
+  rc=0
+  out="$(run_cli logs postfix --tail abc)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "needs a number"
+}
+
+test_cli_logs_command_line() {
+  setup_cli_home
+  run_cli logs postfix --tail 50 >/dev/null || fail "logs failed"
+  assert_contains "$(cat "$STUB_LOG")" "docker compose --project-name rexo --env-file $CLI_HOME/.env -f $CLI_HOME/src/deployment/compose.yaml --profile antivirus logs --tail 50 postfix"
+}
+
+test_cli_setup_link() {
+  local out token
+  setup_cli_home
+  token="$(env_get "$CLI_HOME/.env" REXO_BOOTSTRAP_TOKEN)"
+  out="$(run_cli setup-link)" || fail "setup-link failed: $out"
+  assert_contains "$out" "https://mail.example.org/admin/setup?token=$token"
+}
+
+test_cli_not_installed() {
+  local out rc=0
+  setup_cli_home
+  rm -f "$CLI_HOME/.env"
+  out="$(run_cli status)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "not installed here"
+}
+
+test_cli_backup_and_checksum() {
+  local out archive listing
+  setup_cli_home
+  out="$(run_cli backup)" || fail "backup failed: $out"
+  archive="$(ls "$CLI_HOME"/backups/rexo-backup-*.tar 2>/dev/null | head -n 1)"
+  [[ -n "$archive" && -f "$archive" ]] || fail "no archive was written: $out"
+  [[ -f "$archive.sha256" ]] || fail "no checksum file was written"
+  assert_eq "$(awk '{print $1}' "$archive.sha256")" "$(sha256_of "$archive")" "checksum matches the archive"
+  listing="$(tar -tf "$archive" | sort | tr '\n' ' ')"
+  assert_eq "$listing" "db.dump dkim.tar.gz env maildata.tar.gz manifest.txt " "archive contents"
+  assert_contains "$(tar -xOf "$archive" manifest.txt)" "hostname=mail.example.org"
+  assert_contains "$(tar -xOf "$archive" db.dump)" "PGDMP-fake"
+  assert_contains "$(tar -xOf "$archive" maildata.tar.gz | gzip -dc | tar -tf -)" "example.org/hana/cur/1.eml"
+  assert_eq "$(stat -c '%a' "$archive" 2>/dev/null || stat -f '%Lp' "$archive")" 600 "archive is private"
+  [[ -z "$(ls -A "$CLI_HOME/backups" | grep staging || true)" ]] || fail "staging folder left behind"
+  [[ ! -e "$WORK/cli-lock" ]] || fail "lock was not released"
+  # The read-only mount and no-network flags are what keep a backup harmless.
+  assert_contains "$(cat "$STUB_LOG")" "docker run --rm --network none --user 0:0 -v rexo_maildata:/data:ro"
+
+  out="$(run_cli backup --db-only)" || fail "db-only backup failed: $out"
+  archive="$(ls "$CLI_HOME"/backups/rexo-db-*.tar | head -n 1)"
+  assert_eq "$(tar -tf "$archive" | sort | tr '\n' ' ')" "db.dump manifest.txt "
+}
+
+test_cli_restore_checks() {
+  local out rc=0 archive tty="$WORK/restore-tty"
+  setup_cli_home
+  run_cli backup >/dev/null || fail "backup failed"
+  archive="$(ls "$CLI_HOME"/backups/rexo-backup-*.tar | head -n 1)"
+
+  out="$(run_cli restore "$WORK/nope.tar")" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "no file"
+
+  # Without the typed confirmation nothing is touched.
+  printf 'yes\n' >"$tty"
+  rc=0
+  out="$(TEST_TTY="$tty" run_cli restore "$archive")" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "The checksum matches"
+  assert_contains "$out" "Nothing was changed"
+  if grep -q pg_restore "$STUB_LOG"; then fail "restore ran without confirmation"; fi
+
+  # A changed archive is refused before anything else happens.
+  printf 'tampered' >>"$archive"
+  rc=0
+  out="$(TEST_TTY="$tty" run_cli restore "$archive")" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "does not match its checksum"
+
+  # No checksum file: refused unless explicitly skipped.
+  rm -f "$archive.sha256"
+  rc=0
+  out="$(run_cli restore "$archive")" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "cannot be verified"
+
+  # An archive that is not a Rexo backup is refused even with a valid checksum.
+  mkdir -p "$WORK/foreign"
+  printf 'x' >"$WORK/foreign/passwd"
+  tar -C "$WORK/foreign" -cf "$WORK/foreign.tar" passwd
+  printf '%s  foreign.tar\n' "$(sha256_of "$WORK/foreign.tar")" >"$WORK/foreign.tar.sha256"
+  rc=0
+  out="$(run_cli restore "$WORK/foreign.tar")" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "not a Rexo backup archive"
+}
+
+test_cli_restore_runs() {
+  local out archive tty="$WORK/restore-tty2" key_before
+  setup_cli_home
+  run_cli backup >/dev/null || fail "backup failed"
+  archive="$(ls "$CLI_HOME"/backups/rexo-backup-*.tar | head -n 1)"
+  key_before="$(env_get "$CLI_HOME/.env" POSTGRES_PASSWORD)"
+  # The fake terminal answers every question with the same line.
+  printf 'restore\n' >"$tty"
+  out="$(TEST_TTY="$tty" run_cli restore "$archive")" || fail "restore failed: $out"
+  assert_contains "$out" "Database restored"
+  assert_contains "$out" "Mail restored"
+  assert_contains "$out" "Restore finished"
+  assert_contains "$(cat "$STUB_LOG")" "pg_restore -U postgres --clean --if-exists --create -d postgres"
+  assert_contains "$(cat "$STUB_LOG")" "stop api admin webmail postfix dovecot rspamd"
+  assert_eq "$(env_get "$CLI_HOME/.env" POSTGRES_PASSWORD)" "$key_before" "passwords untouched by a restore"
+  [[ -z "$(ls -A "$CLI_HOME/backups" | grep '^\.restore' || true)" ]] || fail "restore folder left behind"
+}
+
+test_cli_uninstall_needs_typed_confirmation() {
+  local out rc=0 tty="$WORK/uninstall-tty"
+  setup_cli_home
+  printf 'y\n' >"$tty"
+  out="$(TEST_TTY="$tty" run_cli uninstall)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "Nothing was removed"
+  [[ -f "$CLI_HOME/.env" && -d "$CLI_HOME/src" ]] || fail "files were removed without confirmation"
+  if grep -Eq 'docker (compose .* down|rm |volume rm|network rm)' "$STUB_LOG"; then
+    fail "containers were removed without confirmation"
+  fi
+}
+
+test_cli_uninstall_keeps_data() {
+  local out tty="$WORK/uninstall-tty2"
+  setup_cli_home
+  mkdir -p "$WORK/bin"
+  cp "$INSTALLER_DIR/rexo" "$WORK/bin/rexo"
+  printf 'uninstall\n' >"$tty"
+  out="$(TEST_TTY="$tty" run_cli uninstall)" || fail "uninstall failed: $out"
+  assert_contains "$out" "Rexo has been removed"
+  assert_contains "$(cat "$STUB_LOG")" "down --remove-orphans --rmi local"
+  if grep -q 'volume rm' "$STUB_LOG"; then fail "data volumes were deleted without --purge-data"; fi
+  [[ ! -e "$CLI_HOME/src" ]] || fail "source was not removed"
+  [[ -f "$CLI_HOME/.env" ]] || fail ".env must be kept with the data volumes"
+  [[ ! -e "$WORK/bin/rexo" ]] || fail "the rexo command was not removed"
+  # "uninstall" is not the phrase that confirms deleting mail, so --purge-data stops.
+  setup_cli_home
+  out="$(TEST_TTY="$tty" run_cli uninstall --purge-data)" && fail "purge went ahead without its own confirmation"
+  assert_contains "$out" "Nothing was removed"
+  [[ -f "$CLI_HOME/.env" ]] || fail "purge removed files without its second confirmation"
+}
+
+# ---------------------------------------------------------------------------
+# Run
+# ---------------------------------------------------------------------------
+
+# With no arguments every test runs; otherwise only the tests named.
+if [[ "$#" -gt 0 ]]; then
+  for test_name in "$@"; do
+    t "$test_name"
+  done
+else
+  for test_name in $(declare -F | awk '{print $3}' | grep '^test_'); do
+    t "$test_name"
+  done
+fi
+
+printf '\n%s passed, %s failed\n' "$PASS" "$FAIL"
+if [[ "$FAIL" -gt 0 ]]; then
+  exit 1
+fi

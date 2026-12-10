@@ -1,0 +1,999 @@
+#!/usr/bin/env bash
+#
+# Rexo.email host CLI
+#
+# Day-to-day commands for a Rexo server: status, logs, start, stop, restart,
+# update, backup, restore, doctor, setup-link, uninstall.
+#
+# Shares its checks and helpers with the installer by loading install.sh as a
+# library, so `rexo doctor` runs exactly the checks the installer ran.
+
+set -Eeuo pipefail
+
+REXO_HOME="${REXO_HOME:-/opt/rexo}"
+
+find_library() {
+  local self dir candidate
+  self="${BASH_SOURCE[0]:-$0}"
+  dir="$(cd "$(dirname "$self")" 2>/dev/null && pwd || true)"
+  for candidate in "${REXO_LIB:-}" "$REXO_HOME/installer/install.sh" "$REXO_HOME/src/installer/install.sh" "$dir/install.sh"; do
+    if [[ -n "$candidate" && -r "$candidate" ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if ! REXO_LIB_PATH="$(find_library)"; then
+  printf 'error  The Rexo installer library is missing (%s/installer/install.sh).\n' "$REXO_HOME" >&2
+  printf '       Run the installer again to put it back:\n' >&2
+  printf '       curl -fsSL https://rexo.email/install.sh | sudo bash\n' >&2
+  exit 1
+fi
+REXO_INSTALL_SOURCED=1
+# shellcheck source=install.sh
+. "$REXO_LIB_PATH"
+
+VOL_MAIL="${REXO_PROJECT}_maildata"
+VOL_DKIM="${REXO_PROJECT}_dkim"
+BACKUP_MEMBERS="manifest.txt db.dump maildata.tar.gz dkim.tar.gz env"
+BACKUP_FILE=""
+MAIL_PAUSED=0
+
+# ---------------------------------------------------------------------------
+# Shared pieces
+# ---------------------------------------------------------------------------
+
+cli_usage() {
+  cat <<'USAGE'
+rexo - manage this Rexo.email server
+
+Usage: rexo <command> [options]
+
+  status                 What is running, its health, the certificate in use, disk space
+  logs [service]         Show recent log lines (-f to follow, --tail N for more)
+  start                  Start every service
+  stop                   Stop every service (mail is not accepted while stopped)
+  restart [service]      Restart everything, or one service
+  update [--ref <ref>]   Back up the database, fetch a newer version, rebuild, check health
+  backup                 Save the database, all mail and the DKIM keys to one archive
+                         (--db-only for just the database, --offline to pause mail
+                         services while mail is copied)
+  restore <file>         Replace the current data with a backup archive
+  doctor                 Re-run the server checks and say how to fix what is wrong
+  setup-link             Show the one-time link that creates the owner account
+  uninstall              Remove Rexo; mail and data are kept unless --purge-data is given
+  help                   Show this help
+
+Services: postgres redis api admin webmail postfix dovecot rspamd clamav caddy
+
+Documentation: https://docs.rexo.email
+USAGE
+}
+
+# shellcheck disable=SC2329  # called from the ERR trap
+cli_on_error() {
+  local status="$1" line="$2"
+  if [[ "${BASH_SUBSHELL:-0}" -gt 0 ]]; then
+    return 0
+  fi
+  trap - ERR
+  err "Stopped: a step failed (status $status, line $line)."
+  if [[ "$LOG_ENABLED" == "1" ]]; then
+    printf '       Details are in %s. To check the server, run: rexo doctor\n' "$REXO_LOG_FILE" >&2
+  fi
+  exit "$status"
+}
+
+# shellcheck disable=SC2329  # called from the EXIT trap
+cli_on_exit() {
+  if [[ "$MAIL_PAUSED" == "1" ]]; then
+    compose_all start postfix dovecot >/dev/null 2>&1 || true
+  fi
+  on_exit
+}
+
+require_root() {
+  if ! is_root; then
+    die "This command must run as root. Try: sudo rexo $*"
+  fi
+}
+
+require_installed() {
+  if [[ ! -f "$REXO_ENV_FILE" ]]; then
+    die "Rexo is not installed here ($REXO_ENV_FILE is missing). Install it with: curl -fsSL https://rexo.email/install.sh | sudo bash"
+  fi
+  if [[ ! -f "$REXO_SRC_DIR/$REXO_COMPOSE_REL" ]]; then
+    die "The Rexo source is missing from $REXO_SRC_DIR. Run the installer again to repair it; your settings and mail are kept."
+  fi
+  if ! have docker; then
+    die "Docker is not installed. Run the installer again to repair this server."
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    die "Docker is not running. Start it (systemctl start docker, or rc-service docker start) and try again."
+  fi
+  load_redact_values "$REXO_ENV_FILE"
+}
+
+# Takes the lock and starts logging: for commands that change something.
+begin_change() {
+  setup_logging "rexo $1"
+  acquire_lock
+}
+
+load_settings_from_env() {
+  HOSTNAME_FQDN="$(env_get "$REXO_ENV_FILE" REXO_HOSTNAME)"
+  ACME_EMAIL_VALUE="$(env_get "$REXO_ENV_FILE" ACME_EMAIL)"
+  ANTIVIRUS_VALUE="$(env_get "$REXO_ENV_FILE" REXO_ANTIVIRUS)"
+  ANTIVIRUS_VALUE="${ANTIVIRUS_VALUE:-0}"
+  SOURCE_VERSION="$(env_get "$REXO_ENV_FILE" REXO_VERSION)"
+  INSTALL_MODE="rerun"
+}
+
+state_get() {
+  env_get "$REXO_STATE_FILE" "$1"
+}
+
+valid_service() {
+  # shellcheck disable=SC2086
+  word_in_list "$1" $REXO_SERVICES
+}
+
+file_mode() {
+  stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1" 2>/dev/null || printf 'unknown'
+}
+
+# Asks the API something through Caddy on this machine. -k because the real
+# certificate may not be issued yet; the request never leaves the server.
+local_api() {
+  local host path="$1"
+  host="$(env_get "$REXO_ENV_FILE" REXO_HOSTNAME)"
+  have curl || return 2
+  curl -ksS --max-time 8 --resolve "$host:443:127.0.0.1" "https://$host$path" 2>/dev/null
+}
+
+# Prints "trusted", "temporary" or "unknown" for the certificate in use.
+certificate_state() {
+  local host link
+  host="$(env_get "$REXO_ENV_FILE" REXO_HOSTNAME)"
+  if compose exec -T caddy test -s "/data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/$host/$host.crt" </dev/null >/dev/null 2>&1; then
+    printf 'trusted'
+    return 0
+  fi
+  link="$(compose exec -T postfix readlink /etc/rexo/tls/live.crt </dev/null 2>/dev/null || true)"
+  if [[ "$link" == *fallback* ]]; then
+    printf 'temporary'
+  else
+    printf 'unknown'
+  fi
+}
+
+certificate_expiry() {
+  compose exec -T postfix sh -c 'openssl x509 -noout -enddate -in /etc/rexo/tls/live.crt' </dev/null 2>/dev/null | sed -n 's/^notAfter=//p' || true
+}
+
+# compose_all, shown to the user and written to the log.
+compose_all_visible() {
+  run_visible docker compose --project-name "$REXO_PROJECT" --env-file "$REXO_ENV_FILE" -f "$REXO_SRC_DIR/$REXO_COMPOSE_REL" --profile antivirus "$@"
+}
+
+start_and_wait() {
+  local timeout="$REXO_HEALTH_TIMEOUT"
+  compose_up "$@" || return 1
+  info "Waiting for the services to become healthy"
+  if ! wait_for_health "$timeout"; then
+    print_failed_services
+    return 1
+  fi
+  ok "All services are healthy"
+}
+
+# ---------------------------------------------------------------------------
+# status, logs, start, stop, restart, setup-link
+# ---------------------------------------------------------------------------
+
+cmd_status() {
+  local verdict cert expiry host docker_root
+  require_installed
+  host="$(env_get "$REXO_ENV_FILE" REXO_HOSTNAME)"
+  say "${C_BOLD}Rexo.email${C_RESET} on $host, version $(env_get "$REXO_ENV_FILE" REXO_VERSION)"
+  step "Containers"
+  compose_all ps </dev/null || true
+
+  step "Health"
+  verdict="$(health_lines | evaluate_health || true)"
+  case "${verdict%% *}" in
+    ok) ok "Every service is running and healthy" ;;
+    wait) warn "Still starting or not healthy yet: ${verdict#wait }" ;;
+    fail) warn "Stopped with an error: ${verdict#fail }   (see: rexo logs <service>)" ;;
+    *) warn "No Rexo containers exist. Start them with: rexo start" ;;
+  esac
+
+  step "Certificate"
+  cert="$(certificate_state)"
+  case "$cert" in
+    trusted)
+      expiry="$(certificate_expiry)"
+      ok "Let's Encrypt certificate for $host is in use${expiry:+ (valid until $expiry)}"
+      ;;
+    temporary)
+      warn "A temporary self-signed certificate is in use. Browsers and mail apps will warn about it."
+      info "A trusted one is issued automatically once $host points to this server and ports 80 and 443 are reachable."
+      ;;
+    *) warn "Could not tell which certificate is in use (is Rexo running?)." ;;
+  esac
+
+  step "Disk"
+  df -h "$REXO_HOME" 2>/dev/null || true
+  docker_root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"
+  if [[ -n "$docker_root" ]]; then
+    info "Mail, database and images are stored by Docker under $docker_root:"
+    df -h "$docker_root" 2>/dev/null | tail -n 1 || true
+  fi
+  if [[ -d "$REXO_BACKUP_DIR" ]]; then
+    info "Backups in $REXO_BACKUP_DIR: $(du -sh "$REXO_BACKUP_DIR" 2>/dev/null | awk '{print $1}' || echo unknown)"
+  fi
+}
+
+cmd_logs() {
+  local service="" follow=0 tail_n=200
+  local -a args
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      -f | --follow) follow=1 ;;
+      --tail)
+        [[ "$#" -ge 2 ]] || die "--tail needs a number, for example: rexo logs postfix --tail 500"
+        tail_n="$2"
+        shift
+        ;;
+      --tail=*) tail_n="${1#*=}" ;;
+      -*) die "Unknown option for logs: $1" ;;
+      *)
+        [[ -z "$service" ]] || die "Give one service at a time, for example: rexo logs postfix"
+        service="$1"
+        ;;
+    esac
+    shift
+  done
+  case "$tail_n" in
+    '' | *[!0-9]*) die "--tail needs a number, for example: rexo logs postfix --tail 500" ;;
+  esac
+  if [[ -n "$service" ]] && ! valid_service "$service"; then
+    die "There is no service called \"$service\". Choose one of: $REXO_SERVICES"
+  fi
+  require_installed
+  args=(logs --tail "$tail_n")
+  if [[ "$follow" == "1" ]]; then args+=(-f); fi
+  if [[ -n "$service" ]]; then args+=("$service"); fi
+  compose_all "${args[@]}" </dev/null
+}
+
+cmd_start() {
+  require_installed
+  begin_change start
+  load_settings_from_env
+  step "Starting Rexo"
+  start_and_wait || die "Rexo did not start cleanly. See the messages above."
+}
+
+cmd_stop() {
+  require_installed
+  begin_change stop
+  step "Stopping Rexo"
+  compose_all_visible stop ||
+    die "Could not stop the services."
+  ok "Stopped. Mail sent to this server is retried by the senders for a few days. Start again with: rexo start"
+}
+
+cmd_restart() {
+  local service="${1:-}"
+  if [[ -n "$service" ]] && ! valid_service "$service"; then
+    die "There is no service called \"$service\". Choose one of: $REXO_SERVICES"
+  fi
+  require_installed
+  begin_change restart
+  load_settings_from_env
+  if [[ -n "$service" ]]; then
+    step "Restarting $service"
+    compose_all_visible restart "$service" ||
+      die "Could not restart $service."
+  else
+    step "Restarting Rexo"
+    compose_all_visible restart ||
+      die "Could not restart the services."
+  fi
+  info "Waiting for the services to become healthy"
+  if ! wait_for_health "$REXO_HEALTH_TIMEOUT"; then
+    print_failed_services
+    exit 1
+  fi
+  ok "All services are healthy"
+}
+
+cmd_setup_link() {
+  local host token status=""
+  [[ -f "$REXO_ENV_FILE" ]] || die "Rexo is not installed here ($REXO_ENV_FILE is missing)."
+  host="$(env_get "$REXO_ENV_FILE" REXO_HOSTNAME)"
+  token="$(env_get "$REXO_ENV_FILE" REXO_BOOTSTRAP_TOKEN)"
+  [[ -n "$host" && -n "$token" ]] || die "$REXO_ENV_FILE has no hostname or setup token. Run the installer again to repair it."
+  status="$(local_api /api/v1/setup/status || true)"
+  if grep -E '"needsSetup"[[:space:]]*:[[:space:]]*false' <<<"$status" >/dev/null; then
+    say "Setup is already finished: the owner account exists, so the setup link no longer works."
+    say "Sign in at https://$host/admin"
+    return 0
+  fi
+  say "One-time setup link (keep it private; it works once):"
+  say ""
+  printf '  https://%s/admin/setup?token=%s\n' "$host" "$token"
+  say ""
+  if [[ -z "$status" ]]; then
+    say "Rexo did not answer on this server just now. If the link does not open, run: rexo status"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# backup and restore
+# ---------------------------------------------------------------------------
+
+postgres_ready() {
+  compose exec -T postgres pg_isready -U postgres -q </dev/null >/dev/null 2>&1
+}
+
+ensure_postgres() {
+  local i=0
+  if postgres_ready; then return 0; fi
+  info "Starting the database"
+  run compose up -d postgres || return 1
+  while [[ "$i" -lt 30 ]]; do
+    if postgres_ready; then return 0; fi
+    sleep 2
+    i=$((i + 1))
+  done
+  return 1
+}
+
+# Image used for the short-lived helper that reads or writes a volume. It is
+# the database image, which is always present, so nothing new is downloaded.
+helper_image() {
+  local id
+  id="$(compose_all ps -aq postgres </dev/null 2>/dev/null | head -n 1 || true)"
+  [[ -n "$id" ]] || return 1
+  docker inspect --format '{{.Image}}' "$id" 2>/dev/null
+}
+
+volume_exists() {
+  docker volume inspect "$1" >/dev/null 2>&1
+}
+
+volume_is_ours() {
+  [[ "$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$1" 2>/dev/null || true)" == "$REXO_PROJECT" ]]
+}
+
+volume_to_gzip() {
+  local volume="$1" dest="$2" image="$3"
+  docker run --rm --network none --user 0:0 -v "$volume:/data:ro" --entrypoint tar "$image" -C /data -cf - . </dev/null | gzip >"$dest"
+}
+
+gzip_to_volume() {
+  local src="$1" volume="$2" image="$3"
+  gzip -dc "$src" | docker run --rm -i --network none --user 0:0 -v "$volume:/data" --entrypoint sh "$image" \
+    -c 'find /data -mindepth 1 -delete && tar -C /data -xf -'
+}
+
+# Makes a backup archive and sets BACKUP_FILE. Mode is "full" or "db".
+do_backup() {
+  local mode="$1" offline="${2:-0}" ts stage archive image sum members="manifest.txt db.dump" contents="db"
+  ts="$(date -u +%Y%m%d-%H%M%S)"
+  mkdir -p "$REXO_BACKUP_DIR" || die "Could not create $REXO_BACKUP_DIR."
+  chmod 700 "$REXO_BACKUP_DIR"
+  # Left behind only if an earlier backup was interrupted; the lock means no
+  # other backup is running now.
+  rm -rf "$REXO_BACKUP_DIR"/.staging-* 2>/dev/null || true
+  stage="$REXO_BACKUP_DIR/.staging-$ts-$$"
+  (umask 077 && mkdir -p "$stage") || die "Could not create a working folder in $REXO_BACKUP_DIR."
+  remember_cleanup "$stage"
+  if [[ "$mode" == "full" ]]; then
+    archive="$REXO_BACKUP_DIR/rexo-backup-$ts.tar"
+  else
+    archive="$REXO_BACKUP_DIR/rexo-db-$ts.tar"
+  fi
+
+  ensure_postgres || die "The database is not running and could not be started, so it cannot be backed up. See: rexo logs postgres"
+  info "Saving the database"
+  if ! compose exec -T postgres pg_dump -U postgres -Fc rexo </dev/null >"$stage/db.dump" 2>"$stage/pg_dump.err"; then
+    redact <"$stage/pg_dump.err" | tail -n 15 >&2
+    die "The database backup failed. Nothing was saved."
+  fi
+  [[ -s "$stage/db.dump" ]] || die "The database backup came out empty. Nothing was saved."
+  rm -f "$stage/pg_dump.err"
+
+  if [[ "$mode" == "full" ]]; then
+    image="$(helper_image)" || die "Could not find the database container, which is needed to copy the mail volume. Is Rexo installed correctly? Try: rexo status"
+    volume_exists "$VOL_MAIL" || die "The mail volume ($VOL_MAIL) does not exist. Is Rexo installed correctly? Try: rexo status"
+    if [[ "$offline" == "1" ]]; then
+      info "Pausing mail services while mail is copied"
+      MAIL_PAUSED=1
+      compose_all stop postfix dovecot </dev/null >/dev/null 2>&1 || true
+    fi
+    info "Saving mail (this can take a while on large mailboxes)"
+    if ! volume_to_gzip "$VOL_MAIL" "$stage/maildata.tar.gz" "$image"; then
+      err "Copying the mail volume failed."
+      if [[ "$offline" != "1" ]]; then
+        info "Mail that arrives or moves during the copy can cause this. Try again with: rexo backup --offline"
+      fi
+      exit 1
+    fi
+    if [[ "$offline" == "1" ]]; then
+      compose_all start postfix dovecot </dev/null >/dev/null 2>&1 || warn "Could not start the mail services again. Run: rexo start"
+      MAIL_PAUSED=0
+    fi
+    members="$members maildata.tar.gz"
+    contents="$contents maildata"
+    if volume_exists "$VOL_DKIM"; then
+      info "Saving DKIM keys"
+      volume_to_gzip "$VOL_DKIM" "$stage/dkim.tar.gz" "$image" || die "Copying the DKIM keys failed."
+      members="$members dkim.tar.gz"
+      contents="$contents dkim"
+    else
+      warn "The DKIM volume ($VOL_DKIM) does not exist yet, so no DKIM keys were saved."
+    fi
+    (umask 077 && cp "$REXO_ENV_FILE" "$stage/env") || die "Could not copy $REXO_ENV_FILE into the backup."
+    members="$members env"
+    contents="$contents env"
+  fi
+
+  {
+    printf 'format=1\n'
+    printf 'created=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+    printf 'hostname=%s\n' "$(env_get "$REXO_ENV_FILE" REXO_HOSTNAME)"
+    printf 'version=%s\n' "$(env_get "$REXO_ENV_FILE" REXO_VERSION)"
+    printf 'contents=%s\n' "$contents"
+  } >"$stage/manifest.txt"
+
+  # Every step is checked by hand: this function is also called where bash
+  # ignores `set -e` (inside `if`), and a half-written archive must never be
+  # reported as a good backup.
+  # shellcheck disable=SC2086  # a word list of fixed file names
+  (umask 077 && tar -C "$stage" -cf "$archive.partial" $members) || die "Could not write the backup archive. Is the disk full? Check: df -h $REXO_BACKUP_DIR"
+  mv -f "$archive.partial" "$archive" || die "Could not write the backup archive."
+  sum="$(sha256_of "$archive")" || die "Could not calculate the checksum of the backup (sha256sum is missing)."
+  (umask 077 && printf '%s  %s\n' "$sum" "$(basename "$archive")" >"$archive.sha256") || die "Could not write the checksum file."
+  rm -rf "$stage"
+  BACKUP_FILE="$archive"
+  log_line "backup written: $archive ($contents)"
+}
+
+cmd_backup() {
+  local mode="full" offline=0
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --db-only) mode="db" ;;
+      --offline) offline=1 ;;
+      *) die "Unknown option for backup: $1" ;;
+    esac
+    shift
+  done
+  require_installed
+  begin_change backup
+  step "Backing up"
+  do_backup "$mode" "$offline"
+  ok "Backup saved: $BACKUP_FILE ($(du -h "$BACKUP_FILE" 2>/dev/null | awk '{print $1}' || echo 'size unknown'))"
+  info "Checksum:     $BACKUP_FILE.sha256"
+  if [[ "$mode" == "full" ]]; then
+    info "It holds the database, all mail, the DKIM keys and a copy of $REXO_ENV_FILE."
+    info "That file contains this server's passwords and keys: treat the archive as secret."
+    if [[ "$offline" != "1" ]]; then
+      info "Mail that arrived while the copy was running may not be in it."
+    fi
+  else
+    info "It holds the database only (no mail, no DKIM keys)."
+  fi
+  info "A backup on the same server does not protect against losing the server. Copy both files somewhere else."
+}
+
+# Replaces one value in the .env file, keeping everything else.
+env_set_key() {
+  local key="$1" value="$2"
+  REXO_NEW_VALUE="$value" awk -v k="$key" '
+    index($0, k "=") == 1 { print k "=" ENVIRON["REXO_NEW_VALUE"]; done = 1; next }
+    { print }
+    END { if (!done) print k "=" ENVIRON["REXO_NEW_VALUE"] }' "$REXO_ENV_FILE" | write_file "$REXO_ENV_FILE" 600
+}
+
+# Checks an archive against its .sha256 file. 0 match, 1 mismatch, 2 no file.
+verify_checksum() {
+  local file="$1" expected actual
+  [[ -f "$file.sha256" ]] || return 2
+  expected="$(awk '{print $1; exit}' "$file.sha256")"
+  actual="$(sha256_of "$file")" || return 1
+  [[ -n "$expected" && "$expected" == "$actual" ]]
+}
+
+# Refuses archives with anything but the files a Rexo backup contains, so a
+# crafted archive cannot write outside the staging folder.
+validate_archive_members() {
+  local file="$1" member seen_manifest=0 seen_db=0
+  while IFS= read -r member; do
+    member="${member#./}"
+    [[ -n "$member" ]] || continue
+    # shellcheck disable=SC2086
+    if ! word_in_list "$member" $BACKUP_MEMBERS; then
+      return 1
+    fi
+    if [[ "$member" == "manifest.txt" ]]; then seen_manifest=1; fi
+    if [[ "$member" == "db.dump" ]]; then seen_db=1; fi
+  done < <(tar -tf "$file" 2>/dev/null || true)
+  [[ "$seen_manifest" == "1" && "$seen_db" == "1" ]]
+}
+
+cmd_restore() {
+  local file="" skip_checksum=0 rc=0 stage image contents created from_host from_version backup_key current_key
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --skip-checksum) skip_checksum=1 ;;
+      -*) die "Unknown option for restore: $1" ;;
+      *)
+        [[ -z "$file" ]] || die "Give one backup file, for example: rexo restore $REXO_BACKUP_DIR/rexo-backup-20261211-020000.tar"
+        file="$1"
+        ;;
+    esac
+    shift
+  done
+  [[ -n "$file" ]] || die "Which backup? For example: rexo restore $REXO_BACKUP_DIR/rexo-backup-20261211-020000.tar"
+  [[ -f "$file" ]] || die "There is no file at $file."
+  file="$(cd "$(dirname "$file")" && pwd)/$(basename "$file")"
+  require_installed
+
+  step "Checking the backup"
+  verify_checksum "$file" || rc=$?
+  case "$rc" in
+    0) ok "The checksum matches: the file is complete and unchanged" ;;
+    2)
+      if [[ "$skip_checksum" == "1" ]]; then
+        warn "No checksum file ($file.sha256) was found; continuing because --skip-checksum was given."
+      else
+        die "The checksum file $file.sha256 is missing, so the backup cannot be verified. Copy it next to the archive, or pass --skip-checksum to restore without verifying."
+      fi
+      ;;
+    *) die "The backup does not match its checksum. It is damaged or has been changed, and was not restored." ;;
+  esac
+  validate_archive_members "$file" || die "$file is not a Rexo backup archive (unexpected or missing files inside)."
+
+  created="$(tar -xOf "$file" manifest.txt 2>/dev/null | sed -n 's/^created=//p' || true)"
+  from_host="$(tar -xOf "$file" manifest.txt 2>/dev/null | sed -n 's/^hostname=//p' || true)"
+  from_version="$(tar -xOf "$file" manifest.txt 2>/dev/null | sed -n 's/^version=//p' || true)"
+  contents="$(tar -xOf "$file" manifest.txt 2>/dev/null | sed -n 's/^contents=//p' || true)"
+  say ""
+  say "  Backup made    ${created:-unknown}"
+  say "  From server    ${from_host:-unknown} (version ${from_version:-unknown})"
+  say "  Contains       ${contents:-unknown}"
+  say ""
+  say "Restoring replaces what is on this server now with what is in the backup:"
+  case " $contents " in *" db "*) say "  - the whole database (accounts, domains, mailboxes, settings)" ;; esac
+  case " $contents " in *" maildata "*) say "  - all mail in every mailbox" ;; esac
+  case " $contents " in *" dkim "*) say "  - the DKIM signing keys" ;; esac
+  say "Anything created since the backup was made will be lost. Mail is paused during the restore."
+  say ""
+  confirm_typed "restore" "Type restore to continue:" || die "Nothing was changed."
+
+  begin_change restore
+  load_settings_from_env
+  if confirm "Make a backup of the current data first? (recommended)" y; then
+    if (do_backup full 0); then
+      ok "Current data saved in $REXO_BACKUP_DIR"
+    else
+      confirm "The safety backup failed. Restore anyway?" n || die "Nothing was changed."
+    fi
+  fi
+
+  stage="$REXO_BACKUP_DIR/.restore-$$"
+  (umask 077 && mkdir -p "$stage")
+  remember_cleanup "$stage"
+  tar -xf "$file" -C "$stage"
+
+  ensure_postgres || die "The database could not be started. Nothing was changed. See: rexo logs postgres"
+  step "Pausing Rexo"
+  compose_all stop api admin webmail postfix dovecot rspamd </dev/null 2>&1 | log_stream || true
+
+  step "Restoring the database"
+  compose exec -T postgres psql -U postgres -d postgres -Atc \
+    "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'rexo' and pid <> pg_backend_pid()" </dev/null >/dev/null 2>&1 || true
+  if ! compose exec -T postgres pg_restore -U postgres --clean --if-exists --create -d postgres <"$stage/db.dump" >"$stage/pg_restore.log" 2>&1; then
+    redact <"$stage/pg_restore.log" | tail -n 20 >&2
+    err "The database restore reported errors, so Rexo has been left stopped."
+    info "The database may be partly restored. Read the messages above, then either run the restore again"
+    info "or go back to the safety backup in $REXO_BACKUP_DIR. Start Rexo with: rexo start"
+    exit 1
+  fi
+  ok "Database restored"
+
+  if [[ -f "$stage/maildata.tar.gz" || -f "$stage/dkim.tar.gz" ]]; then
+    image="$(helper_image)" || die "Could not find the database container, which is needed to write the mail volume."
+  fi
+  if [[ -f "$stage/maildata.tar.gz" ]]; then
+    step "Restoring mail"
+    gzip_to_volume "$stage/maildata.tar.gz" "$VOL_MAIL" "$image" || die "Restoring mail failed. Rexo has been left stopped; run the restore again."
+    ok "Mail restored"
+  fi
+  if [[ -f "$stage/dkim.tar.gz" ]]; then
+    step "Restoring DKIM keys"
+    gzip_to_volume "$stage/dkim.tar.gz" "$VOL_DKIM" "$image" || die "Restoring the DKIM keys failed. Rexo has been left stopped; run the restore again."
+    ok "DKIM keys restored"
+  fi
+  if [[ -f "$stage/env" ]]; then
+    # Stored secrets in the database are encrypted with this key, so the key
+    # must travel with the database. Other passwords stay as they are here.
+    backup_key="$(env_get "$stage/env" REXO_SECRET_KEY)"
+    current_key="$(env_get "$REXO_ENV_FILE" REXO_SECRET_KEY)"
+    if [[ -n "$backup_key" && "$backup_key" != "$current_key" ]]; then
+      env_set_key REXO_SECRET_KEY "$backup_key"
+      load_redact_values "$REXO_ENV_FILE"
+      info "The secret key from the backup was put into $REXO_ENV_FILE so restored settings can be read."
+    fi
+  fi
+  rm -rf "$stage"
+
+  step "Starting Rexo"
+  start_and_wait || die "The data was restored but Rexo did not start cleanly. See the messages above."
+  say ""
+  ok "Restore finished."
+  if [[ -n "$from_host" && "$from_host" != "$HOSTNAME_FQDN" ]]; then
+    info "The backup came from $from_host and this server is $HOSTNAME_FQDN. Update DNS and mail apps to match."
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# update
+# ---------------------------------------------------------------------------
+
+cmd_update() {
+  local ref="" old_version old_ref db_backup failed=0
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --ref)
+        [[ "$#" -ge 2 ]] || die "--ref needs a version, for example: rexo update --ref main"
+        ref="$2"
+        shift
+        ;;
+      --ref=*) ref="${1#*=}" ;;
+      --yes | -y) OPT_YES=1 ;;
+      *) die "Unknown option for update: $1" ;;
+    esac
+    shift
+  done
+  require_installed
+  load_settings_from_env
+  old_version="$SOURCE_VERSION"
+  old_ref="$(state_get ref)"
+  if [[ -z "$ref" ]]; then
+    ref="$old_ref"
+    if [[ -z "$ref" || "$ref" == "local" ]]; then ref="$REXO_DEFAULT_REF"; fi
+  fi
+  validate_ref "$ref" || die "\"$ref\" is not a valid version name. Use a tag, branch or commit."
+
+  say "This will update Rexo to \"$ref\" (installed now: ${old_version:-unknown})."
+  say "The database is backed up first. Mail services restart, which takes a minute or two."
+  confirm "Update now?" y || die "Nothing was changed."
+
+  begin_change update
+  step "Backing up the database"
+  do_backup db 0
+  db_backup="$BACKUP_FILE"
+  ok "Saved: $db_backup"
+
+  step "Getting version \"$ref\""
+  SOURCE_REF="$ref"
+  SOURCE_MODE="remote"
+  fetch_source_remote "$ref" || die "Could not get the new version. Nothing was changed; Rexo is still running the old one."
+  ok "Source ready (version $SOURCE_VERSION)"
+  write_env_file
+  write_state_file
+  install_cli
+
+  step "Rebuilding and restarting"
+  if start_and_wait --build; then
+    say ""
+    if [[ "$SOURCE_VERSION" == "$old_version" ]]; then
+      ok "Rexo was already at this version; it has been rebuilt and is healthy."
+    else
+      ok "Rexo is updated to $SOURCE_VERSION and healthy."
+    fi
+  else
+    say ""
+    failed=1
+    err "The update did not finish cleanly: Rexo is not healthy on the new version."
+  fi
+  print_go_back "$old_version" "$db_backup"
+  if [[ "$failed" == "1" ]]; then
+    exit 1
+  fi
+}
+
+print_go_back() {
+  local old_version="$1" db_backup="$2"
+  say ""
+  say "How to go back"
+  case "$old_version" in
+    "" | local-*)
+      info "The source you had before is kept in $REXO_HOME/src.previous."
+      info "To return to it, run the installer again from the checkout it was installed from."
+      ;;
+    *)
+      info "Return to the version you had:   rexo update --ref $old_version"
+      ;;
+  esac
+  info "If the newer version changed the database and the older one will not start, put the database back first:"
+  info "  rexo restore $db_backup"
+  info "That backup holds the database only; mail is not touched by an update or by restoring it."
+}
+
+# ---------------------------------------------------------------------------
+# doctor
+# ---------------------------------------------------------------------------
+
+doctor_check_files() {
+  local key missing="" mode
+  if [[ ! -f "$REXO_ENV_FILE" ]]; then
+    add_finding block "$REXO_ENV_FILE is missing." "Run the installer again. If the data volumes still exist, restore the file from a backup first: new passwords would not match the existing database."
+    return 0
+  fi
+  for key in $ENV_KEYS; do
+    if [[ "$key" == "ACME_EMAIL" ]]; then continue; fi
+    if [[ -z "$(env_get "$REXO_ENV_FILE" "$key")" ]]; then missing="$missing $key"; fi
+  done
+  if [[ -n "$missing" ]]; then
+    add_finding block "$REXO_ENV_FILE has no value for:$missing" "Run the installer again; it fills in what is missing and keeps the rest."
+  fi
+  mode="$(file_mode "$REXO_ENV_FILE")"
+  if [[ "$mode" != "600" && "$mode" != "400" ]]; then
+    add_finding warn "$REXO_ENV_FILE can be read by other users on this server (mode $mode)." "Run: chmod 600 $REXO_ENV_FILE"
+  else
+    add_finding ok "Settings file is present and private"
+  fi
+  if [[ ! -f "$REXO_SRC_DIR/$REXO_COMPOSE_REL" ]]; then
+    add_finding block "The Rexo source is missing from $REXO_SRC_DIR." "Run the installer again; your settings and mail are kept."
+  fi
+}
+
+doctor_check_services() {
+  local verdict cert
+  if ! docker_usable; then
+    add_finding block "Docker is not running." "Start it: systemctl start docker (or: rc-service docker start). Then run: rexo start"
+    return 0
+  fi
+  verdict="$(health_lines | evaluate_health || true)"
+  case "${verdict%% *}" in
+    ok) add_finding ok "All Rexo services are running and healthy" ;;
+    wait) add_finding block "These services are not healthy:${verdict#wait}" "Look at their logs (rexo logs <service>), then try: rexo restart <service>" ;;
+    fail) add_finding block "These services stopped with an error:${verdict#fail}" "Look at their logs (rexo logs <service>), then try: rexo start" ;;
+    *)
+      add_finding block "No Rexo containers exist." "Start them with: rexo start"
+      return 0
+      ;;
+  esac
+  [[ -f "$REXO_SRC_DIR/$REXO_COMPOSE_REL" ]] || return 0
+  cert="$(certificate_state)"
+  case "$cert" in
+    trusted) add_finding ok "A trusted Let's Encrypt certificate is in use" ;;
+    temporary)
+      add_finding warn "A temporary self-signed certificate is in use; browsers and mail apps will warn about it." \
+        "Make sure $HOSTNAME_FQDN points to this server and that ports 80 and 443 are reachable from the internet. The trusted certificate then arrives within the hour. See: rexo logs caddy"
+      ;;
+    *) add_finding warn "Could not tell which certificate is in use." "See: rexo logs caddy" ;;
+  esac
+  if ! have curl; then
+    return 0
+  fi
+  if local_api /api/v1/health | grep '"status"' >/dev/null; then
+    add_finding ok "The API answers"
+  else
+    add_finding warn "The API did not answer on this server." "See: rexo logs api   and: rexo logs caddy"
+  fi
+}
+
+cmd_doctor() {
+  local blockers warnings
+  load_redact_values "$REXO_ENV_FILE"
+  load_settings_from_env
+  step "Checking this server"
+  if ! detect_os; then
+    warn "$OS_ERROR"
+    SERVICE_MGR="$(detect_service_manager)"
+  fi
+  PREFLIGHT_MODE="doctor"
+  if [[ -n "$HOSTNAME_FQDN" ]]; then
+    run_preflight
+  else
+    FIND_LEVEL=()
+    FIND_TITLE=()
+    FIND_FIX=()
+  fi
+  doctor_check_files
+  doctor_check_services
+  print_findings
+  print_firewall_advice
+  blockers="$(count_findings block)"
+  warnings="$(count_findings warn)"
+  say ""
+  if [[ "$blockers" -gt 0 ]]; then
+    err "$blockers problem(s) and $warnings warning(s). Each one above says how to fix it."
+    exit 1
+  elif [[ "$warnings" -gt 0 ]]; then
+    say "$warnings warning(s) and no blocking problems. Each warning above says how to fix it."
+  else
+    ok "Everything checked out."
+  fi
+  info "Inbound port 25 cannot be tested from the server itself. To confirm mail can reach you, send a message from another provider."
+}
+
+# ---------------------------------------------------------------------------
+# uninstall
+# ---------------------------------------------------------------------------
+
+remove_by_label() {
+  local ids
+  ids="$(docker ps -aq --filter "label=com.docker.compose.project=$REXO_PROJECT" 2>/dev/null || true)"
+  if [[ -n "$ids" ]]; then
+    # shellcheck disable=SC2086
+    run docker rm -f $ids || true
+  fi
+  ids="$(docker network ls -q --filter "label=com.docker.compose.project=$REXO_PROJECT" 2>/dev/null || true)"
+  if [[ -n "$ids" ]]; then
+    # shellcheck disable=SC2086
+    run docker network rm $ids || true
+  fi
+}
+
+cmd_uninstall() {
+  local purge=0 volumes="" vol have_docker=0
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --purge-data) purge=1 ;;
+      *) die "Unknown option for uninstall: $1" ;;
+    esac
+    shift
+  done
+  if docker_usable; then
+    have_docker=1
+    volumes="$(docker volume ls -q --filter "label=com.docker.compose.project=$REXO_PROJECT" 2>/dev/null || true)"
+  fi
+  load_redact_values "$REXO_ENV_FILE"
+  begin_change uninstall
+
+  say "${C_BOLD}Uninstall Rexo.email${C_RESET}"
+  say ""
+  say "This removes:"
+  say "  - Rexo's containers, their network and the images built for them"
+  say "  - the installed source and tools in $REXO_HOME"
+  say "  - the rexo command ($REXO_BIN_PATH)"
+  if [[ "$purge" == "1" ]]; then
+    say "  - ALL MAIL, the database, DKIM keys and certificates (Docker volumes rexo_*)"
+    say "  - $REXO_ENV_FILE (passwords and keys)"
+  fi
+  say ""
+  say "This keeps:"
+  if [[ "$purge" != "1" ]]; then
+    say "  - all mail, the database, DKIM keys and certificates (Docker volumes rexo_*)"
+    say "  - $REXO_ENV_FILE, which holds the passwords those volumes need if you install again"
+  fi
+  say "  - backups in $REXO_BACKUP_DIR"
+  say "  - Docker itself, your firewall rules and every other package"
+  say ""
+
+  if [[ "$have_docker" == "1" && -f "$REXO_ENV_FILE" && -f "$REXO_SRC_DIR/$REXO_COMPOSE_REL" ]]; then
+    if confirm "Make a backup first? (recommended)" y; then
+      if (do_backup full 0); then
+        ok "Backup saved in $REXO_BACKUP_DIR. Copy it off this server if you want to keep it."
+      else
+        confirm "The backup failed. Uninstall anyway?" n || die "Nothing was removed."
+      fi
+    fi
+  fi
+
+  confirm_typed "uninstall" "Type uninstall to remove Rexo from this server:" || die "Nothing was removed."
+  if [[ "$purge" == "1" ]]; then
+    say ""
+    say "${C_RED}--purge-data deletes every mailbox and the database on this server. This cannot be undone.${C_RESET}"
+    confirm_typed "delete all mail" "Type delete all mail to confirm:" || die "Nothing was removed."
+  fi
+
+  step "Removing containers"
+  if [[ "$have_docker" == "1" ]]; then
+    if [[ -f "$REXO_ENV_FILE" && -f "$REXO_SRC_DIR/$REXO_COMPOSE_REL" ]]; then
+      compose_all_visible down --remove-orphans --rmi local || true
+    fi
+    # Catches anything left when the source or settings were already gone.
+    remove_by_label
+    ok "Containers and network removed"
+  else
+    warn "Docker is not running, so containers could not be removed. Start Docker and run this again to finish."
+  fi
+
+  if [[ "$purge" == "1" && "$have_docker" == "1" ]]; then
+    step "Deleting data volumes"
+    for vol in $volumes; do
+      # Only volumes that Compose labelled as belonging to this project.
+      if volume_is_ours "$vol"; then
+        run docker volume rm "$vol" || warn "Could not delete volume $vol."
+      fi
+    done
+    ok "Data volumes deleted"
+  fi
+
+  step "Removing files"
+  rm -rf "$REXO_SRC_DIR" "$REXO_HOME/src.previous" "$REXO_TOOLS_DIR" "$REXO_STATE_FILE"
+  rm -rf "$REXO_HOME"/.fetch.* 2>/dev/null || true
+  if [[ "$purge" == "1" ]]; then
+    rm -f "$REXO_ENV_FILE"
+  fi
+  rmdir "$REXO_BACKUP_DIR" 2>/dev/null || true
+  rmdir "$REXO_HOME" 2>/dev/null || true
+  if [[ -f "$REXO_BIN_PATH" ]] && grep -q "$REXO_CLI_MARKER" "$REXO_BIN_PATH" 2>/dev/null; then
+    rm -f "$REXO_BIN_PATH"
+  fi
+  ok "Rexo has been removed"
+
+  say ""
+  say "Left on this server"
+  if [[ "$purge" != "1" ]]; then
+    info "Mail and data, in Docker volumes:  docker volume ls --filter label=com.docker.compose.project=$REXO_PROJECT"
+    info "Passwords and keys for that data:  $REXO_ENV_FILE"
+    info "Installing Rexo again picks both up. To delete them for good: reinstall, then rexo uninstall --purge-data"
+  fi
+  if [[ -d "$REXO_BACKUP_DIR" ]]; then
+    info "Backups: $REXO_BACKUP_DIR (delete them yourself when you no longer need them)"
+  fi
+  info "Docker was not removed; other software may use it."
+}
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+
+cli_main() {
+  local command="${1:-help}"
+  if [[ "$#" -gt 0 ]]; then shift; fi
+  setup_colors
+  trap cli_on_exit EXIT
+  trap 'cli_on_error "$?" "$LINENO"' ERR
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+
+  case "$command" in
+    help | --help | -h)
+      cli_usage
+      return 0
+      ;;
+    version | --version)
+      printf 'rexo %s\n' "$REXO_INSTALLER_VERSION"
+      return 0
+      ;;
+  esac
+
+  if ! word_in_list "$command" status logs start stop restart update backup restore doctor setup-link uninstall; then
+    err "Unknown command: $command"
+    cli_usage >&2
+    exit 2
+  fi
+  require_root "$command"
+
+  case "$command" in
+    status) cmd_status "$@" ;;
+    logs) cmd_logs "$@" ;;
+    start) cmd_start "$@" ;;
+    stop) cmd_stop "$@" ;;
+    restart) cmd_restart "$@" ;;
+    update) cmd_update "$@" ;;
+    backup) cmd_backup "$@" ;;
+    restore) cmd_restore "$@" ;;
+    doctor) cmd_doctor "$@" ;;
+    setup-link) cmd_setup_link "$@" ;;
+    uninstall) cmd_uninstall "$@" ;;
+  esac
+}
+
+# The trailing exit keeps bash from reading further into this file after the
+# command finishes, which matters when `rexo update` replaces the file.
+cli_main "$@"
+exit $?
