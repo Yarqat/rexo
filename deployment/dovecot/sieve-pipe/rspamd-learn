@@ -1,0 +1,50 @@
+#!/bin/bash
+# Teaches Rspamd that the message on standard input is spam or not spam.
+# Called by Dovecot (learn-spam.sieve, learn-ham.sieve) as the vmail user.
+#
+#   rspamd-learn spam|ham < message
+#
+# Always exits 0. Training is best effort: if Rspamd is down, or has already
+# learned this message, moving mail between folders must still work.
+set -Eeuo pipefail
+
+# Dovecot starts this with an almost empty environment.
+export PATH=/usr/local/bin:/usr/bin:/bin
+
+note() {
+  printf 'rspamd-learn: %s\n' "$*" >&2
+}
+
+message=""
+trap '[[ -z "$message" ]] || rm -f "$message"' EXIT
+# Anything unexpected (no temporary space, for example) must not fail the
+# person's move: swallow the rest of the input and report success.
+trap 'note "unexpected error; message not learned"; cat > /dev/null 2>&1 || true; exit 0' ERR
+
+message="$(mktemp)"
+
+# Read all of the input first. Dovecot treats the action as failed if the
+# program stops before the end of the message.
+cat > "$message"
+
+case "${1:-}" in
+  spam) command=learn_spam ;;
+  ham) command=learn_ham ;;
+  *)
+    note "expected 'spam' or 'ham', got '${1:-}'"
+    exit 0
+    ;;
+esac
+
+# Written by the container entrypoint, readable by root and vmail only.
+password_file=/etc/rexo/rspamd-controller-password
+if [[ ! -r "$password_file" ]]; then
+  note "cannot read ${password_file}; message not learned"
+  exit 0
+fi
+password="$(< "$password_file")"
+
+if ! output="$(rspamc -h rspamd:11334 -P "$password" -t 15 "$command" < "$message" 2>&1)"; then
+  note "${command} was not accepted: ${output}"
+fi
+exit 0

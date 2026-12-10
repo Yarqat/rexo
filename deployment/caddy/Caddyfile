@@ -1,0 +1,55 @@
+# Rexo.email: the web front door.
+#
+# Caddy serves the three web apps over HTTPS on one host name and obtains
+# the certificate for it. Postfix and Dovecot read that same certificate from
+# Caddy's data volume, so mail and web always present the same one.
+#
+# REXO_HOSTNAME and ACME_EMAIL come from /opt/rexo/.env through compose.yaml.
+
+{
+	# Use Let's Encrypt only. Without this, Caddy may fall back to another
+	# certificate authority and store the certificate in a different
+	# directory from the one the mail services read:
+	# /data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/<host>/
+	acme_ca https://acme-v02.api.letsencrypt.org/directory
+}
+
+{$REXO_HOSTNAME} {
+	# The contact address for the certificate authority. ACME_EMAIL may be
+	# empty, which leaves `tls` without an address; that is valid. The
+	# authority is named here as well as above so that this site can only
+	# ever use Let's Encrypt.
+	tls {$ACME_EMAIL} {
+		ca https://acme-v02.api.letsencrypt.org/directory
+	}
+
+	encode zstd gzip
+
+	header {
+		# Browsers must use HTTPS for this host for the next year.
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		# The two below are defaults: an app that sets its own stricter
+		# value keeps it.
+		?X-Frame-Options "SAMEORIGIN"
+		?Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# The API serves everything under /api/v1.
+	@api path /api /api/*
+	handle @api {
+		reverse_proxy api:4000
+	}
+
+	# The admin panel is a Next.js app with basePath "/admin".
+	@admin path /admin /admin/*
+	handle @admin {
+		reverse_proxy admin:3000
+	}
+
+	# Everything else is webmail, including its own /mailapi/* routes.
+	handle {
+		reverse_proxy webmail:3001
+	}
+}

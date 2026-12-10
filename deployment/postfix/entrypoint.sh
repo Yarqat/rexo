@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Starts Postfix for Rexo.email.
+#
+# 1. Checks the environment and writes the settings that depend on it.
+# 2. Chooses a TLS certificate (Caddy's, or a self-signed fallback).
+# 3. Runs three processes and stops the container if any of them ends, so
+#    Docker restarts everything together:
+#      - Postfix in the foreground
+#      - the queue agent on port 8025
+#      - the certificate watcher, which reloads Postfix after a renewal
+set -Eeuo pipefail
+
+log() {
+  printf 'rexo-postfix: %s\n' "$*"
+}
+
+fail() {
+  printf 'rexo-postfix: error: %s\n' "$*" >&2
+  exit 78
+}
+
+: "${REXO_HOSTNAME:?REXO_HOSTNAME is not set}"
+: "${REXO_DB_MAIL_PASSWORD:?REXO_DB_MAIL_PASSWORD is not set}"
+: "${REXO_QUEUE_AGENT_TOKEN:?REXO_QUEUE_AGENT_TOKEN is not set}"
+
+# These values are written into configuration files, so refuse anything that
+# could change the meaning of a line instead of trying to escape it.
+[[ "$REXO_HOSTNAME" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] \
+  || fail "REXO_HOSTNAME must be a plain host name such as mail.example.org"
+[[ "$REXO_DB_MAIL_PASSWORD" =~ ^[A-Za-z0-9._~+/=@:,-]+$ ]] \
+  || fail "REXO_DB_MAIL_PASSWORD may only contain letters, digits and . _ ~ + / = @ : , -"
+
+# --- PostgreSQL lookup tables -------------------------------------------------
+
+# One file per question Postfix asks. Each reads a view and nothing else.
+# %s is the address or domain being looked up; Postfix quotes it safely.
+pgsql_dir=/etc/postfix/pgsql
+
+write_map() {
+  local name="$1" query="$2"
+  printf '%s\n' \
+    "# Written by the container entrypoint at start. Do not edit." \
+    "hosts = postgres" \
+    "dbname = rexo" \
+    "user = rexo_mail" \
+    "password = ${REXO_DB_MAIL_PASSWORD}" \
+    "query = ${query}" \
+    > "${pgsql_dir}/${name}.cf"
+}
+
+# The files hold the database password: readable by root and Postfix only.
+mkdir -p "$pgsql_dir"
+chown root:postfix "$pgsql_dir"
+chmod 750 "$pgsql_dir"
+(
+  umask 027
+  write_map domains "SELECT domain FROM mail_domains WHERE domain = '%s'"
+  write_map mailboxes "SELECT 1 FROM mail_mailboxes WHERE email = '%s'"
+  write_map aliases "SELECT destination FROM mail_aliases WHERE source = '%s'"
+  write_map sender-logins "SELECT login FROM mail_sender_logins WHERE sender = '%s'"
+  # Looked up with the signed-in mailbox. A row means sending is suspended.
+  write_map send-denied "SELECT 'REJECT Sending is suspended for this account' FROM mail_mailboxes WHERE email = '%s' AND NOT can_send"
+)
+chown root:postfix "$pgsql_dir"/*.cf
+
+# --- Host name ----------------------------------------------------------------
+
+postconf -e "myhostname = ${REXO_HOSTNAME}"
+
+# --- TLS ------------------------------------------------------------------------
+
+/usr/local/bin/rexo-tls-sync ensure
+
+# --- Run ------------------------------------------------------------------------
+
+pids=()
+
+stop_all() {
+  trap - TERM INT
+  log "stopping"
+  postfix stop >/dev/null 2>&1 || true
+  if [[ ${#pids[@]} -gt 0 ]]; then
+    kill "${pids[@]}" 2>/dev/null || true
+  fi
+}
+trap 'stop_all; exit 0' TERM INT
+
+/usr/local/bin/rexo-queue-agent &
+pids+=("$!")
+
+/usr/local/bin/rexo-tls-sync watch postfix reload &
+pids+=("$!")
+
+# `start-fg` checks the configuration and the queue directories first, then
+# keeps the master process in the foreground with logging on standard output.
+postfix start-fg &
+pids+=("$!")
+
+# Wait until the first of the three ends, whichever it is.
+status=0
+wait -n || status=$?
+log "a process ended (status ${status}); stopping the container so it restarts cleanly"
+stop_all
+exit 1
