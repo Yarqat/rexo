@@ -1,0 +1,214 @@
+import nodemailer from "nodemailer";
+import MailComposer from "nodemailer/lib/mail-composer";
+import type { Address, ComposePayload, Settings, UploadInfo } from "@/lib/shared/types";
+import { parseRecipients } from "./addresses";
+import { randomToken } from "./crypto";
+import { maxAttachmentBytes, smtpEndpoint } from "./env";
+import { HttpError } from "./errors";
+import { htmlToText, sanitizeComposeHtml } from "./sanitize";
+import { readUpload } from "./uploads";
+
+export const DRAFT_HEADER = "X-Rexo-Draft";
+const MAX_RECIPIENTS = 100;
+
+export interface BuiltMessage {
+  /** The message as stored in Sent or Drafts, including the Bcc header. */
+  stored: Buffer;
+  /** The message as handed to the mail server: identical, without Bcc. */
+  wire: Buffer;
+  from: string;
+  recipients: string[];
+  messageId: string;
+  uploads: UploadInfo[];
+}
+
+function cleanHeaderText(value: string, max: number): string {
+  return value.replace(/[\r\n\0]+/g, " ").trim().slice(0, max);
+}
+
+function cleanMessageId(value: string): string | null {
+  const id = value.trim().replace(/^<|>$/g, "");
+  return /^[^\s<>@]+@[^\s<>@]+$/.test(id) && id.length <= 250 ? `<${id}>` : null;
+}
+
+export interface BuildOptions {
+  /** Drafts may be half finished: missing or mistyped recipients are kept, not refused. */
+  draft: boolean;
+}
+
+/**
+ * Validates what the compose window sent and turns it into a MIME message.
+ * The From address is always the signed-in mailbox; nothing from the browser can change it.
+ */
+export async function buildMessage(
+  session: { address: string },
+  settings: Settings,
+  payload: ComposePayload,
+  options: BuildOptions,
+): Promise<BuiltMessage> {
+  const fields: Record<string, string> = {};
+  const parsed = {
+    to: parseRecipients(String(payload.to ?? "")),
+    cc: parseRecipients(String(payload.cc ?? "")),
+    bcc: parseRecipients(String(payload.bcc ?? "")),
+  };
+
+  if (!options.draft) {
+    for (const name of ["to", "cc", "bcc"] as const) {
+      const bad = parsed[name].invalid;
+      if (bad.length > 0) fields[name] = `${bad.length === 1 ? "This is not a valid address" : "These are not valid addresses"}: ${bad.slice(0, 3).join(", ")}`;
+    }
+    const count = parsed.to.valid.length + parsed.cc.valid.length + parsed.bcc.valid.length;
+    if (count === 0 && !fields.to) fields.to = "Add at least one recipient.";
+    if (count > MAX_RECIPIENTS) fields.to = `A message can go to at most ${MAX_RECIPIENTS} people at once.`;
+    if (Object.keys(fields).length > 0) {
+      throw new HttpError(400, "invalid_recipients", "Check the recipients and try again.", fields);
+    }
+  }
+
+  const uploadIds = Array.isArray(payload.uploads) ? payload.uploads.filter((x): x is string => typeof x === "string").slice(0, 50) : [];
+  const attachments: Array<{ info: UploadInfo; body: Buffer }> = [];
+  let total = 0;
+  for (const id of new Set(uploadIds)) {
+    const upload = await readUpload(session.address, id);
+    if (!upload) {
+      throw new HttpError(400, "attachment_missing", "One of the attachments is no longer available. Remove it and attach it again.");
+    }
+    total += upload.info.size;
+    attachments.push(upload);
+  }
+  const limit = maxAttachmentBytes();
+  // The same limit the browser checks; enforced here because the browser cannot be trusted to.
+  if (total > limit) {
+    throw new HttpError(413, "attachments_too_large", `The attachments are too large. They can total ${Math.floor(limit / 1024 / 1024)} MB per message.`);
+  }
+
+  const isHtml = payload.format === "html";
+  const html = isHtml ? sanitizeComposeHtml(String(payload.html ?? "").slice(0, 2_000_000)) : "";
+  const text = isHtml ? htmlToText(html) : String(payload.text ?? "").slice(0, 2_000_000);
+
+  const from: Address = { name: settings.displayName, address: session.address };
+  const domain = session.address.slice(session.address.lastIndexOf("@") + 1);
+  const messageId = `<${randomToken(18)}@${domain}>`;
+  const inReplyTo = payload.inReplyTo ? cleanMessageId(String(payload.inReplyTo)) : null;
+  const references = (Array.isArray(payload.references) ? payload.references : [])
+    .slice(-50)
+    .map((r) => cleanMessageId(String(r)))
+    .filter((r): r is string => r !== null);
+
+  const draftHeader = options.draft
+    ? Buffer.from(
+        JSON.stringify({
+          to: cleanHeaderText(String(payload.to ?? ""), 4000),
+          cc: cleanHeaderText(String(payload.cc ?? ""), 4000),
+          bcc: cleanHeaderText(String(payload.bcc ?? ""), 4000),
+          format: isHtml ? "html" : "text",
+        }),
+        "utf8",
+      ).toString("base64")
+    : null;
+
+  const date = new Date();
+  const boundary = randomToken(12);
+  const compile = (keepBcc: boolean) => {
+    const composer = new MailComposer({
+      from,
+      to: parsed.to.valid,
+      cc: parsed.cc.valid,
+      bcc: parsed.bcc.valid,
+      subject: cleanHeaderText(String(payload.subject ?? ""), 900),
+      messageId,
+      date,
+      inReplyTo: inReplyTo ?? undefined,
+      references: references.length > 0 ? references : undefined,
+      text,
+      html: isHtml ? html : undefined,
+      attachments: attachments.map((a) => ({
+        filename: a.info.filename,
+        contentType: a.info.contentType,
+        content: a.body,
+        contentDisposition: "attachment",
+      })),
+      headers: draftHeader ? { [DRAFT_HEADER]: draftHeader } : undefined,
+      // Both copies must be byte-identical apart from Bcc, so the boundary is fixed up front.
+      baseBoundary: boundary,
+      xMailer: false,
+      // Message content can never make the server read a local file or fetch a URL.
+      disableFileAccess: true,
+      disableUrlAccess: true,
+    });
+    const node = composer.compile();
+    node.keepBcc = keepBcc;
+    return node.build();
+  };
+  const [stored, wire] = await Promise.all([compile(true), compile(false)]);
+
+  return {
+    stored,
+    wire,
+    from: session.address,
+    recipients: [...parsed.to.valid, ...parsed.cc.valid, ...parsed.bcc.valid].map((a) => a.address),
+    messageId,
+    uploads: attachments.map((a) => a.info),
+  };
+}
+
+/** Reads the exact text of the recipient fields back out of a saved draft. */
+export function parseDraftHeader(value: string): { to: string; cc: string; bcc: string; format: "html" | "text" } | null {
+  try {
+    const parsed = JSON.parse(Buffer.from(value.replace(/\s+/g, ""), "base64").toString("utf8")) as Record<string, unknown>;
+    const s = (v: unknown) => (typeof v === "string" ? v : "");
+    return { to: s(parsed.to), cc: s(parsed.cc), bcc: s(parsed.bcc), format: parsed.format === "text" ? "text" : "html" };
+  } catch {
+    return null;
+  }
+}
+
+interface SmtpError {
+  code?: string;
+  responseCode?: number;
+  response?: string;
+  rejected?: string[];
+}
+
+/** Hands a built message to Postfix, signed in as the mailbox owner. */
+export async function sendMessage(session: { address: string; password: string }, message: BuiltMessage): Promise<void> {
+  const endpoint = smtpEndpoint();
+  const transport = nodemailer.createTransport({
+    host: endpoint.host,
+    port: endpoint.port,
+    secure: endpoint.implicitTls,
+    // Refuse to send a password or a message over a connection that did not upgrade to TLS.
+    requireTLS: !endpoint.implicitTls,
+    auth: { user: session.address, pass: session.password },
+    tls: { rejectUnauthorized: !endpoint.allowSelfSigned, minVersion: "TLSv1.2" },
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 120_000,
+    logger: false,
+    disableFileAccess: true,
+    disableUrlAccess: true,
+  });
+  try {
+    await transport.sendMail({ envelope: { from: message.from, to: message.recipients }, raw: message.wire });
+  } catch (err) {
+    const e = err as SmtpError;
+    const reply = (e.response ?? "").replace(/^\d{3}[ -](\d\.\d+\.\d+ )?/, "").trim();
+    if (e.code === "EAUTH") {
+      throw new HttpError(403, "send_not_allowed", "The mail server did not let this mailbox send. Sending may be switched off for it; ask your administrator.");
+    }
+    if (e.responseCode === 552 || /size|too (large|big)/i.test(reply)) {
+      throw new HttpError(413, "message_too_large", "The mail server says this message is too large. Remove an attachment and try again.");
+    }
+    if (e.code === "EENVELOPE" || (e.responseCode && e.responseCode >= 500)) {
+      const who = e.rejected && e.rejected.length > 0 ? ` (${e.rejected.slice(0, 3).join(", ")})` : "";
+      throw new HttpError(400, "send_refused", `The mail server refused the message${who}${reply ? `: ${reply}` : "."}`);
+    }
+    if (e.responseCode && e.responseCode >= 400) {
+      throw new HttpError(503, "send_deferred", `The mail server cannot take the message right now${reply ? `: ${reply}` : "."} Your draft is kept; try again shortly.`);
+    }
+    throw new HttpError(503, "mail_server_unavailable", "The outgoing mail server is not answering. Your draft is kept; try again in a moment.");
+  } finally {
+    transport.close();
+  }
+}

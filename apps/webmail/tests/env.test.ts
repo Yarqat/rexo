@@ -1,0 +1,82 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { cookieSecure, imapEndpoint, maxAttachmentBytes, redisUrl, secretKeyHex, smtpEndpoint } from "@/lib/server/env";
+
+const KEYS = [
+  "IMAP_HOST", "IMAP_PORT", "IMAP_SECURE", "IMAP_TLS_ALLOW_SELF_SIGNED", "SMTP_HOST", "SMTP_PORT", "SMTP_SECURE",
+  "SMTP_TLS_ALLOW_SELF_SIGNED", "REDIS_URL", "REXO_SECRET_KEY", "WEBMAIL_COOKIE_SECURE", "WEBMAIL_MAX_ATTACHMENT_MB",
+];
+const saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
+
+function clear() {
+  for (const k of KEYS) delete process.env[k];
+}
+
+afterEach(() => {
+  for (const k of KEYS) {
+    if (saved[k] === undefined) delete process.env[k];
+    else process.env[k] = saved[k];
+  }
+});
+
+describe("defaults follow the contract", () => {
+  it("reaches Dovecot on 143 and Postfix on 587, both with STARTTLS", () => {
+    clear();
+    expect(imapEndpoint()).toEqual({ host: "dovecot", port: 143, implicitTls: false, allowSelfSigned: true });
+    expect(smtpEndpoint()).toEqual({ host: "postfix", port: 587, implicitTls: false, allowSelfSigned: true });
+    expect(redisUrl()).toBe("redis://redis:6379");
+  });
+
+  it("sets the Secure flag on the session cookie unless told otherwise", () => {
+    clear();
+    expect(cookieSecure()).toBe(true);
+    process.env.WEBMAIL_COOKIE_SECURE = "false";
+    expect(cookieSecure()).toBe(false);
+  });
+});
+
+describe("certificate checking", () => {
+  it("accepts an unverifiable certificate only from the internal container hosts", () => {
+    clear();
+    process.env.IMAP_HOST = "mail.example.org";
+    process.env.SMTP_HOST = "mail.example.org";
+    expect(imapEndpoint().allowSelfSigned).toBe(false);
+    expect(smtpEndpoint().allowSelfSigned).toBe(false);
+    // Names that merely look similar get no exemption.
+    process.env.IMAP_HOST = "dovecot.evil.example.com";
+    process.env.SMTP_HOST = "postfix2";
+    expect(imapEndpoint().allowSelfSigned).toBe(false);
+    expect(smtpEndpoint().allowSelfSigned).toBe(false);
+  });
+
+  it("can be switched either way explicitly", () => {
+    clear();
+    process.env.IMAP_TLS_ALLOW_SELF_SIGNED = "false";
+    expect(imapEndpoint().allowSelfSigned).toBe(false);
+    process.env.SMTP_HOST = "127.0.0.1";
+    process.env.SMTP_TLS_ALLOW_SELF_SIGNED = "true";
+    expect(smtpEndpoint().allowSelfSigned).toBe(true);
+  });
+});
+
+describe("validation", () => {
+  it("refuses a missing or malformed secret", () => {
+    clear();
+    expect(() => secretKeyHex()).toThrow();
+    process.env.REXO_SECRET_KEY = "z".repeat(64);
+    expect(() => secretKeyHex()).toThrow();
+    process.env.REXO_SECRET_KEY = "a".repeat(63);
+    expect(() => secretKeyHex()).toThrow();
+    process.env.REXO_SECRET_KEY = "A1".repeat(32);
+    expect(secretKeyHex()).toBe("A1".repeat(32));
+  });
+
+  it("refuses nonsense numbers instead of guessing", () => {
+    clear();
+    process.env.IMAP_PORT = "imap";
+    expect(() => imapEndpoint()).toThrow(/IMAP_PORT/);
+    process.env.WEBMAIL_MAX_ATTACHMENT_MB = "0";
+    expect(() => maxAttachmentBytes()).toThrow(/WEBMAIL_MAX_ATTACHMENT_MB/);
+    process.env.WEBMAIL_MAX_ATTACHMENT_MB = "25";
+    expect(maxAttachmentBytes()).toBe(25 * 1024 * 1024);
+  });
+});

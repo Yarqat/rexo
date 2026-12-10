@@ -1,0 +1,425 @@
+"use client";
+
+import { AlertTriangle, Check, Loader2, X } from "lucide-react";
+import { createContext, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+
+export function cx(...parts: Array<string | false | null | undefined>): string {
+  return parts.filter(Boolean).join(" ");
+}
+
+/* -------------------------------- Buttons -------------------------------- */
+
+type Variant = "primary" | "brand" | "outline" | "ghost" | "danger";
+
+const VARIANTS: Record<Variant, string> = {
+  primary: "bg-ink text-bg hover:opacity-90",
+  brand: "bg-brand text-white hover:bg-brand-deep",
+  outline: "border border-line-strong bg-surface hover:bg-blush",
+  ghost: "hover:bg-blush",
+  danger: "bg-[#c62828] text-white hover:opacity-90",
+};
+
+export function Button({
+  variant = "outline",
+  busy = false,
+  className,
+  children,
+  disabled,
+  type = "button",
+  ...rest
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: Variant; busy?: boolean }) {
+  return (
+    <button
+      type={type}
+      disabled={disabled || busy}
+      aria-busy={busy || undefined}
+      className={cx(
+        "inline-flex h-10 items-center justify-center gap-2 rounded-full px-4 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+        VARIANTS[variant],
+        className,
+      )}
+      {...rest}
+    >
+      {busy && <Loader2 className="size-4 animate-spin" aria-hidden />}
+      {children}
+    </button>
+  );
+}
+
+export function IconButton({
+  label,
+  shortcut,
+  active = false,
+  className,
+  children,
+  type = "button",
+  ...rest
+}: React.ButtonHTMLAttributes<HTMLButtonElement> & { label: string; shortcut?: string; active?: boolean }) {
+  return (
+    <button
+      type={type}
+      aria-label={label}
+      title={shortcut ? `${label} (${shortcut})` : label}
+      className={cx(
+        "inline-grid size-10 shrink-0 place-items-center rounded-full text-muted transition-colors hover:bg-blush hover:text-ink disabled:cursor-not-allowed disabled:opacity-40 md:size-9",
+        active && "bg-brand-tint text-brand-text",
+        className,
+      )}
+      {...rest}
+    >
+      {children}
+    </button>
+  );
+}
+
+export function Spinner({ label = "Loading" }: { label?: string }) {
+  return (
+    <span role="status" className="inline-flex items-center gap-2 text-sm text-muted">
+      <Loader2 className="size-4 animate-spin" aria-hidden />
+      {label}
+    </span>
+  );
+}
+
+/* --------------------------------- States -------------------------------- */
+
+export function EmptyState({ icon, title, children }: { icon: React.ReactNode; title: string; children?: React.ReactNode }) {
+  return (
+    <div className="grid place-items-center px-6 py-16 text-center">
+      <div className="grid max-w-xs justify-items-center gap-3">
+        <span className="grid size-12 place-items-center rounded-2xl bg-brand-tint text-brand-text">{icon}</span>
+        <p className="heading text-base">{title}</p>
+        {children && <div className="prose-body text-sm text-muted">{children}</div>}
+      </div>
+    </div>
+  );
+}
+
+export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return (
+    <div role="alert" className="grid place-items-center px-6 py-12 text-center">
+      <div className="grid max-w-sm justify-items-center gap-3">
+        <span className="grid size-12 place-items-center rounded-2xl bg-sun-tint text-warn">
+          <AlertTriangle className="size-5" aria-hidden />
+        </span>
+        <p className="prose-body text-sm">{message}</p>
+        {onRetry && <Button onClick={onRetry}>Try again</Button>}
+      </div>
+    </div>
+  );
+}
+
+export function InlineError({ id, children }: { id?: string; children: React.ReactNode }) {
+  if (!children) return null;
+  return (
+    <p id={id} role="alert" className="flex items-start gap-1.5 text-sm text-[var(--danger)]">
+      <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+      <span>{children}</span>
+    </p>
+  );
+}
+
+/* --------------------------------- Avatar -------------------------------- */
+
+const TONES = ["bg-brand", "bg-violet", "bg-mint", "bg-sun", "bg-sky", "bg-pink", "bg-orange"];
+
+export function Avatar({ name, seed, className = "size-8 text-[0.65rem]" }: { name: string; seed: string; className?: string }) {
+  const initials =
+    name
+      .replace(/[^\p{L}\p{N}\s@.]/gu, "")
+      .split(/[\s@.]+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((w) => w[0]!.toUpperCase())
+      .join("") || "?";
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  return (
+    <span aria-hidden className={cx("grid shrink-0 place-items-center rounded-full font-bold text-white", TONES[hash % TONES.length], className)}>
+      {initials}
+    </span>
+  );
+}
+
+/* --------------------------------- Dialog -------------------------------- */
+
+export function Modal({
+  open,
+  onClose,
+  title,
+  children,
+  footer,
+  wide = false,
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  children: React.ReactNode;
+  footer?: React.ReactNode;
+  wide?: boolean;
+}) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+
+  // The native dialog traps focus, closes on Escape and returns focus to the opener.
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (open && !dialog.open) dialog.showModal();
+    if (!open && dialog.open) dialog.close();
+  }, [open]);
+
+  if (!open) return null;
+  return (
+    <dialog
+      ref={ref}
+      aria-labelledby={titleId}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onClick={(e) => {
+        if (e.target === ref.current) onClose();
+      }}
+      className={cx(
+        "rise m-auto max-h-[92dvh] w-[calc(100vw-1.5rem)] overflow-hidden rounded-3xl border border-line bg-surface p-0 shadow-lift",
+        wide ? "max-w-2xl" : "max-w-md",
+      )}
+    >
+      <div className="flex max-h-[92dvh] flex-col">
+        <header className="flex items-center gap-3 border-b border-line px-5 py-3.5">
+          <h2 id={titleId} className="heading mr-auto text-lg">
+            {title}
+          </h2>
+          <IconButton label="Close" onClick={onClose}>
+            <X className="size-4" aria-hidden />
+          </IconButton>
+        </header>
+        <div className="pane-scroll px-5 py-4">{children}</div>
+        {footer && <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-line px-5 py-3.5">{footer}</footer>}
+      </div>
+    </dialog>
+  );
+}
+
+export function ConfirmDialog({
+  open,
+  title,
+  children,
+  confirmLabel,
+  danger = false,
+  busy = false,
+  onConfirm,
+  onClose,
+}: {
+  open: boolean;
+  title: string;
+  children: React.ReactNode;
+  confirmLabel: string;
+  danger?: boolean;
+  busy?: boolean;
+  onConfirm: () => void;
+  onClose: () => void;
+}) {
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={title}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant={danger ? "danger" : "primary"} busy={busy} onClick={onConfirm}>
+            {confirmLabel}
+          </Button>
+        </>
+      }
+    >
+      <div className="prose-body text-sm text-muted">{children}</div>
+    </Modal>
+  );
+}
+
+/* ---------------------------------- Menu --------------------------------- */
+
+export interface MenuItem {
+  label: string;
+  icon?: React.ReactNode;
+  onSelect: () => void;
+  danger?: boolean;
+  disabled?: boolean;
+}
+
+/** A button that opens a short list of actions. Arrow keys move, Escape closes. */
+export function Menu({
+  label,
+  icon,
+  items,
+  align = "right",
+  buttonClassName,
+  heading,
+  up = false,
+  narrow = false,
+}: {
+  label: string;
+  icon: React.ReactNode;
+  items: MenuItem[];
+  align?: "left" | "right";
+  buttonClassName?: string;
+  heading?: string;
+  /** Open above the button, for menus at the bottom of the screen. */
+  up?: boolean;
+  /** For menus inside the folder rail, which is not much wider than the menu itself. */
+  narrow?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: MouseEvent) => {
+      if (!root.current?.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", outside);
+    list.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+    return () => document.removeEventListener("mousedown", outside);
+  }, [open]);
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      setOpen(false);
+      root.current?.querySelector<HTMLButtonElement>("button")?.focus();
+      return;
+    }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const buttons = [...(list.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    const next = e.key === "ArrowDown" ? (index + 1) % buttons.length : (index - 1 + buttons.length) % buttons.length;
+    buttons[next]?.focus();
+  };
+
+  return (
+    <div ref={root} className="relative" onKeyDown={onKeyDown}>
+      <IconButton label={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((v) => !v)} className={buttonClassName}>
+        {icon}
+      </IconButton>
+      {open && (
+        <div
+          ref={list}
+          role="menu"
+          aria-label={label}
+          className={cx(
+            "rise pane-scroll absolute z-40 max-h-[60dvh] rounded-2xl border border-line bg-surface p-1.5 shadow-lift",
+            narrow ? "w-48" : "w-60",
+            up ? "bottom-full mb-1" : "top-full mt-1",
+            align === "right" ? "right-0" : "left-0",
+          )}
+        >
+          {heading && <p className="label px-2.5 pb-1 pt-1.5 text-[0.65rem] text-muted">{heading}</p>}
+          {items.length === 0 && <p className="px-2.5 py-2 text-sm text-muted">Nothing here yet.</p>}
+          {items.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              disabled={item.disabled}
+              onClick={() => {
+                setOpen(false);
+                item.onSelect();
+              }}
+              className={cx(
+                "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm hover:bg-blush disabled:opacity-40",
+                item.danger && "text-[var(--danger)]",
+              )}
+            >
+              {item.icon}
+              <span className="truncate">{item.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* --------------------------------- Toasts -------------------------------- */
+
+interface Toast {
+  id: number;
+  message: string;
+  tone: "info" | "error";
+}
+
+const ToastContext = createContext<(message: string, tone?: Toast["tone"]) => void>(() => {});
+
+export function useToast() {
+  return useContext(ToastContext);
+}
+
+export function ToastProvider({ children }: { children: React.ReactNode }) {
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  const nextId = useRef(1);
+
+  const push = useCallback((message: string, tone: Toast["tone"] = "info") => {
+    const id = nextId.current++;
+    setToasts((list) => [...list.slice(-2), { id, message, tone }]);
+    // Errors stay longer: they usually say what to do next.
+    window.setTimeout(() => setToasts((list) => list.filter((t) => t.id !== id)), tone === "error" ? 9000 : 4000);
+  }, []);
+  const value = useMemo(() => push, [push]);
+
+  return (
+    <ToastContext.Provider value={value}>
+      {children}
+      <div aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-4 z-[60] grid justify-items-center gap-2 px-4">
+        {toasts.map((toast) => (
+          <div
+            key={toast.id}
+            role={toast.tone === "error" ? "alert" : "status"}
+            className="rise pointer-events-auto flex max-w-md items-start gap-2.5 rounded-2xl bg-ink px-4 py-3 text-sm text-bg shadow-lift"
+          >
+            {toast.tone === "error" ? <AlertTriangle className="mt-0.5 size-4 shrink-0 text-sun" aria-hidden /> : <Check className="mt-0.5 size-4 shrink-0 text-mint" aria-hidden />}
+            <span>{toast.message}</span>
+            <button
+              type="button"
+              aria-label="Dismiss"
+              className="-mr-1 ml-1 rounded-full p-0.5 opacity-70 hover:opacity-100"
+              onClick={() => setToasts((list) => list.filter((t) => t.id !== toast.id))}
+            >
+              <X className="size-3.5" aria-hidden />
+            </button>
+          </div>
+        ))}
+      </div>
+    </ToastContext.Provider>
+  );
+}
+
+/* --------------------------------- Fields -------------------------------- */
+
+export const inputClass =
+  "h-10 w-full rounded-xl border border-line-strong bg-surface px-3 text-sm placeholder:text-muted focus:border-brand focus:outline-none focus:ring-2 focus:ring-brand/25";
+
+export function Field({ label, error, hint, children }: { label: string; error?: string; hint?: string; children: (props: { id: string; "aria-describedby"?: string; "aria-invalid"?: boolean }) => React.ReactNode }) {
+  const id = useId();
+  const describedBy = error ? `${id}-error` : hint ? `${id}-hint` : undefined;
+  return (
+    <div className="grid gap-1.5">
+      <label htmlFor={id} className="text-sm font-semibold">
+        {label}
+      </label>
+      {children({ id, "aria-describedby": describedBy, "aria-invalid": error ? true : undefined })}
+      {hint && !error && (
+        <p id={`${id}-hint`} className="text-xs text-muted">
+          {hint}
+        </p>
+      )}
+      <InlineError id={`${id}-error`}>{error}</InlineError>
+    </div>
+  );
+}

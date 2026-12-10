@@ -1,0 +1,199 @@
+"use client";
+
+import { Check, Copy, Monitor, Moon, Smartphone, Sun } from "lucide-react";
+import { useState } from "react";
+import { api, ApiError } from "@/lib/client/api";
+import type { Density, SessionInfo, Settings, Theme } from "@/lib/shared/types";
+import { Button, cx, Field, InlineError, inputClass, Modal } from "./ui";
+
+const THEMES: Array<{ value: Theme; label: string; icon: typeof Sun }> = [
+  { value: "system", label: "Match my device", icon: Monitor },
+  { value: "light", label: "Light", icon: Sun },
+  { value: "dark", label: "Dark", icon: Moon },
+];
+const DENSITIES: Array<{ value: Density; label: string; hint: string }> = [
+  { value: "comfortable", label: "Comfortable", hint: "More space, with a preview line" },
+  { value: "compact", label: "Compact", hint: "More messages on screen" },
+];
+
+export function SettingsDialog({ open, session, onClose, onSaved }: { open: boolean; session: SessionInfo; onClose: () => void; onSaved: (settings: Settings) => void }) {
+  // Remounting on open resets the form to what is saved, so abandoned edits do not linger.
+  return open ? <SettingsForm session={session} onClose={onClose} onSaved={onSaved} /> : null;
+}
+
+function SettingsForm({ session, onClose, onSaved }: { session: SessionInfo; onClose: () => void; onSaved: (settings: Settings) => void }) {
+  const [form, setForm] = useState<Settings>(session.settings);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  const set = (patch: Partial<Settings>) => setForm((f) => ({ ...f, ...patch }));
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const saved = await api<Settings>("/mailapi/settings", { method: "PUT", body: form });
+      onSaved(saved);
+      onClose();
+    } catch (err) {
+      setError(err instanceof ApiError ? err : new ApiError(0, "unexpected", "Something went wrong. Try again."));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      wide
+      onClose={onClose}
+      title="Settings"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" form="settings-form" busy={busy}>
+            Save settings
+          </Button>
+        </>
+      }
+    >
+      <form id="settings-form" onSubmit={submit} className="grid gap-7">
+        <section className="grid gap-4" aria-labelledby="settings-you">
+          <h3 id="settings-you" className="label text-[0.7rem] text-muted">
+            Your messages
+          </h3>
+          <Field label="Your name" hint={`Shown to people you write to, next to ${session.address}.`} error={error?.fields.displayName}>
+            {(p) => <input {...p} value={form.displayName} maxLength={100} autoComplete="name" onChange={(e) => set({ displayName: e.target.value })} className={inputClass} />}
+          </Field>
+          <Field label="Signature" hint="Added to the end of new messages and replies. You can still change it before sending." error={error?.fields.signature}>
+            {(p) => (
+              <textarea {...p} value={form.signature} maxLength={2000} rows={4} onChange={(e) => set({ signature: e.target.value })} className={cx(inputClass, "h-auto resize-y py-2 leading-relaxed")} />
+            )}
+          </Field>
+        </section>
+
+        <section className="grid gap-4" aria-labelledby="settings-look">
+          <h3 id="settings-look" className="label text-[0.7rem] text-muted">
+            Appearance
+          </h3>
+          <fieldset className="grid gap-1.5">
+            <legend className="mb-1.5 text-sm font-semibold">Theme</legend>
+            <div className="grid gap-2 sm:grid-cols-3">
+              {THEMES.map((t) => (
+                <label key={t.value} className={cx("flex cursor-pointer items-center gap-2.5 rounded-xl border px-3 py-2.5 text-sm has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-brand", form.theme === t.value ? "border-brand bg-brand-tint font-semibold" : "border-line-strong hover:bg-blush")}>
+                  <input type="radio" name="theme" value={t.value} checked={form.theme === t.value} onChange={() => set({ theme: t.value })} className="sr-only" />
+                  <t.icon className="size-4" aria-hidden />
+                  {t.label}
+                </label>
+              ))}
+            </div>
+            <InlineError>{error?.fields.theme}</InlineError>
+          </fieldset>
+          <fieldset className="grid gap-1.5">
+            <legend className="mb-1.5 text-sm font-semibold">Message list</legend>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {DENSITIES.map((d) => (
+                <label key={d.value} className={cx("grid cursor-pointer gap-0.5 rounded-xl border px-3 py-2.5 text-sm has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-brand", form.density === d.value ? "border-brand bg-brand-tint" : "border-line-strong hover:bg-blush")}>
+                  <input type="radio" name="density" value={d.value} checked={form.density === d.value} onChange={() => set({ density: d.value })} className="sr-only" />
+                  <span className="font-semibold">{d.label}</span>
+                  <span className="text-xs text-muted">{d.hint}</span>
+                </label>
+              ))}
+            </div>
+            <InlineError>{error?.fields.density}</InlineError>
+          </fieldset>
+        </section>
+
+        {error && Object.keys(error.fields).length === 0 && <InlineError>{error.message}</InlineError>}
+
+        <MailAppCard session={session} />
+      </form>
+    </Modal>
+  );
+}
+
+function CopyValue({ label, value }: { label: string; value: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <div className="flex items-center gap-2 py-1.5">
+      <dt className="w-24 shrink-0 text-xs text-muted">{label}</dt>
+      <dd className="min-w-0 flex-1 truncate font-mono text-[0.8rem]">{value}</dd>
+      <button
+        type="button"
+        aria-label={`Copy ${label.toLowerCase()}`}
+        title={copied ? "Copied" : "Copy"}
+        onClick={() => {
+          void navigator.clipboard?.writeText(value).then(() => {
+            setCopied(true);
+            window.setTimeout(() => setCopied(false), 1500);
+          });
+        }}
+        className="grid size-7 shrink-0 place-items-center rounded-lg text-muted hover:bg-blush hover:text-ink"
+      >
+        {copied ? <Check className="size-3.5 text-pass" aria-hidden /> : <Copy className="size-3.5" aria-hidden />}
+      </button>
+      <span className="sr-only" aria-live="polite">
+        {copied ? "Copied" : ""}
+      </span>
+    </div>
+  );
+}
+
+/** The settings another mail app (a phone, Thunderbird, Apple Mail, Outlook) needs for this mailbox. */
+function MailAppCard({ session }: { session: SessionInfo }) {
+  const { host, imapPort, smtpPort, smtpStartTlsPort } = session.mailApp;
+  return (
+    <section aria-labelledby="settings-mail-app" className="rounded-2xl border border-line bg-blush/60 p-4">
+      <div className="flex items-start gap-3">
+        <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-sky-tint text-sky">
+          <Smartphone className="size-5" aria-hidden />
+        </span>
+        <div>
+          <h3 id="settings-mail-app" className="heading text-base">
+            Set up a mail app
+          </h3>
+          <p className="prose-body mt-0.5 text-sm text-muted">
+            To read this mailbox on your phone or in an app like Thunderbird, Apple Mail or Outlook, add an account there with these details.
+          </p>
+        </div>
+      </div>
+      {!host ? (
+        <p className="mt-3 text-sm text-muted">The server&apos;s public name is not set, so the details cannot be shown here. Ask your administrator for them.</p>
+      ) : (
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <div className="rounded-xl border border-line bg-surface px-3 py-2">
+            <p className="label pb-1 pt-0.5 text-[0.65rem] text-muted">Incoming mail (IMAP)</p>
+            <dl className="divide-y divide-line">
+              <CopyValue label="Server" value={host} />
+              <CopyValue label="Port" value={String(imapPort)} />
+              <CopyValue label="Security" value="SSL/TLS" />
+            </dl>
+          </div>
+          <div className="rounded-xl border border-line bg-surface px-3 py-2">
+            <p className="label pb-1 pt-0.5 text-[0.65rem] text-muted">Outgoing mail (SMTP)</p>
+            <dl className="divide-y divide-line">
+              <CopyValue label="Server" value={host} />
+              <CopyValue label="Port" value={String(smtpPort)} />
+              <CopyValue label="Security" value="SSL/TLS" />
+            </dl>
+          </div>
+          <div className="rounded-xl border border-line bg-surface px-3 py-2 sm:col-span-2">
+            <p className="label pb-1 pt-0.5 text-[0.65rem] text-muted">Sign-in, for both</p>
+            <dl className="divide-y divide-line">
+              <CopyValue label="Username" value={session.address} />
+              <div className="flex items-center gap-2 py-1.5">
+                <dt className="w-24 shrink-0 text-xs text-muted">Password</dt>
+                <dd className="text-sm">The same password you use here</dd>
+              </div>
+            </dl>
+          </div>
+          <p className="prose-body text-xs text-muted sm:col-span-2">
+            If the app cannot use port {smtpPort} for outgoing mail, use port {smtpStartTlsPort} with STARTTLS instead.
+          </p>
+        </div>
+      )}
+    </section>
+  );
+}

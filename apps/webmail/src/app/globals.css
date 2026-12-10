@@ -1,0 +1,323 @@
+@import "tailwindcss";
+
+/*
+  Rexo.email design tokens.
+  Light, airy and colourful: soft pastel fields, white rounded surfaces,
+  red as the brand accent, and one supporting colour per product area.
+*/
+
+:root {
+  /* Brand colour. Change these three to re-skin the whole site. */
+  --brand: #1f5bff;
+  --brand-deep: #1646d6;
+  --brand-text: #1a4fe0;
+  /* Highlighter-pen colour drawn behind the key words of a headline. */
+  --hl: #ffd84d;
+  --bg: #ffffff;
+  --surface: #ffffff;
+  --blush: #f4f7fb;
+  --ink: #0f1626;
+  --muted: #5b6577;
+  --line: rgba(15, 22, 38, 0.1);
+  --line-strong: rgba(15, 22, 38, 0.2);
+  --pass: #0b8a52;
+  --warn: #b76a00;
+  /* Supporting colours. Each product area owns one. */
+  --violet: #a445f2;
+  --mint: #00a377;
+  --sun: #f5a300;
+  --sky: #1487e6;
+  --pink: #f0348c;
+  --orange: #ff6a3d;
+  --tint: 12%;
+  /* The pastel sky behind heroes */
+  --field-base: #eef5ff;
+  --field-a: #bfdcff;
+  --field-b: #d6e6ff;
+  --field-c: #ffe3cf;
+  --field-d: #d3f3e4;
+  --shadow: 0 1px 0 rgba(15, 22, 38, 0.03), 0 30px 70px -30px rgba(20, 50, 120, 0.3);
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --brand: #4d7dff;
+  --brand-deep: #3a68ee;
+  --brand-text: #8fb0ff;
+  --hl: #1f5bff;
+  --bg: #0a0f1a;
+  --surface: #121a2a;
+  --blush: #0e1522;
+  --ink: #eef3fb;
+  --muted: #9aa6ba;
+  --line: rgba(238, 243, 251, 0.12);
+  --line-strong: rgba(238, 243, 251, 0.24);
+  --pass: #3fd08e;
+  --warn: #f0a93a;
+  --violet: #c78bff;
+  --mint: #2fd6a6;
+  --sun: #ffc44d;
+  --sky: #4fb4ff;
+  --pink: #ff6bb3;
+  --orange: #ff8a4d;
+  --tint: 18%;
+  --field-base: #0b1220;
+  --field-a: #12305f;
+  --field-b: #142a52;
+  --field-c: #3d2418;
+  --field-d: #0f3a30;
+  --shadow: 0 1px 0 rgba(255, 255, 255, 0.04), 0 30px 70px -30px rgba(0, 0, 0, 0.75);
+  color-scheme: dark;
+}
+
+:root,
+[data-theme] {
+  --brand-tint: color-mix(in srgb, var(--brand) var(--tint), var(--bg));
+  --violet-tint: color-mix(in srgb, var(--violet) var(--tint), var(--bg));
+  --mint-tint: color-mix(in srgb, var(--mint) var(--tint), var(--bg));
+  --sun-tint: color-mix(in srgb, var(--sun) calc(var(--tint) * 1.4), var(--bg));
+  --sky-tint: color-mix(in srgb, var(--sky) var(--tint), var(--bg));
+  --pink-tint: color-mix(in srgb, var(--pink) var(--tint), var(--bg));
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-blush: var(--blush);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-brand: var(--brand);
+  --color-brand-deep: var(--brand-deep);
+  --color-brand-text: var(--brand-text);
+  --color-pass: var(--pass);
+  --color-warn: var(--warn);
+  --color-violet: var(--violet);
+  --color-mint: var(--mint);
+  --color-sun: var(--sun);
+  --color-sky: var(--sky);
+  --color-pink: var(--pink);
+  --color-orange: var(--orange);
+  --color-brand-tint: var(--brand-tint);
+  --color-violet-tint: var(--violet-tint);
+  --color-mint-tint: var(--mint-tint);
+  --color-sun-tint: var(--sun-tint);
+  --color-sky-tint: var(--sky-tint);
+  --color-pink-tint: var(--pink-tint);
+  --font-sans: var(--font-body), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-code), ui-monospace, SFMono-Regular, monospace;
+  --shadow-lift: var(--shadow);
+  --animate-marquee: marquee 38s linear infinite;
+  --animate-blink: blink 1.1s steps(2, start) infinite;
+
+  @keyframes marquee {
+    to {
+      transform: translateX(-50%);
+    }
+  }
+  @keyframes blink {
+    to {
+      visibility: hidden;
+    }
+  }
+}
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 6rem;
+}
+
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--brand);
+  color: #fff;
+}
+
+:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 3px;
+  border-radius: 6px;
+}
+
+/* Type roles */
+@utility display {
+  font-weight: 600;
+  letter-spacing: -0.045em;
+  line-height: 1.02;
+  text-wrap: balance;
+}
+/* A stroke of highlighter pen behind the phrase in a headline that matters most. */
+@utility hl {
+  background-image: linear-gradient(
+    transparent 54%,
+    color-mix(in srgb, var(--hl) 85%, transparent) 54% 90%,
+    transparent 90%
+  );
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  padding-inline: 0.06em;
+  margin-inline: -0.06em;
+}
+@utility heading {
+  font-weight: 600;
+  letter-spacing: -0.022em;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+@utility label {
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  line-height: 1.2;
+}
+@utility prose-body {
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+/* The pastel sky: peach, pink, lilac and blue drifting into each other. */
+@utility field {
+  background:
+    radial-gradient(55% 70% at 8% 0%, var(--field-a) 0%, transparent 62%),
+    radial-gradient(50% 65% at 96% 4%, var(--field-b) 0%, transparent 62%),
+    radial-gradient(60% 70% at 88% 100%, var(--field-c) 0%, transparent 62%),
+    radial-gradient(60% 70% at 6% 100%, var(--field-d) 0%, transparent 62%), var(--field-base);
+}
+/* One deep, saturated moment for the closing section. */
+@utility field-deep {
+  background:
+    radial-gradient(50% 70% at 6% 0%, #1f5bff 0%, transparent 62%),
+    radial-gradient(45% 65% at 100% 8%, #0f8fd6 0%, transparent 62%),
+    radial-gradient(45% 65% at 85% 115%, #ff6a3d 0%, transparent 60%),
+    radial-gradient(40% 60% at 15% 115%, #00a377 0%, transparent 62%), #0b1a3d;
+}
+
+/* A thin band of every supporting colour, used as a divider and progress bar. */
+@utility spectrum {
+  background-image: linear-gradient(
+    90deg,
+    var(--brand),
+    var(--sky),
+    var(--mint),
+    var(--sun),
+    var(--orange),
+    var(--pink)
+  );
+}
+
+@utility grain {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .5 0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+
+.marquee-track:hover {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .marquee-track {
+    animation: none !important;
+  }
+}
+
+/* ------------------------------- Webmail -------------------------------- */
+/* Everything above is the shared Rexo token block, copied unchanged from the
+   website. What follows is specific to the mail app. */
+
+/* Destructive actions and error text. The shared tokens have no red of their own. */
+:root {
+  --danger: #c62828;
+}
+[data-theme="dark"] {
+  --danger: #ff8a80;
+}
+
+/* The app fills the window and scrolls inside its panes, not as a page. */
+.app-shell {
+  height: 100dvh;
+  overflow: hidden;
+}
+
+/* Quiet scrollbars that do not shift the layout. */
+.pane-scroll {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+dialog {
+  color: var(--ink);
+}
+dialog::backdrop {
+  background: color-mix(in srgb, #0a0f1a 45%, transparent);
+  backdrop-filter: blur(2px);
+}
+
+/* The rich-text editor. Only simple formatting is possible, so only that is styled. */
+.editor {
+  /* Quoted mail lives in here. Nothing inside may draw outside this box. */
+  position: relative;
+  overflow: hidden;
+  outline: none;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+}
+.editor:empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted);
+}
+.editor a {
+  color: var(--brand-text);
+  text-decoration: underline;
+}
+.editor ul {
+  list-style: disc;
+  padding-left: 1.4em;
+}
+.editor ol {
+  list-style: decimal;
+  padding-left: 1.4em;
+}
+.editor blockquote {
+  margin: 0.5em 0 0.5em 0.2em;
+  padding-left: 0.8em;
+  border-left: 3px solid var(--line-strong);
+  color: var(--muted);
+}
+
+@keyframes rexo-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+.rise {
+  animation: rexo-rise 0.18s ease-out;
+}
+@keyframes rexo-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+.skeleton {
+  background: var(--blush);
+  border-radius: 6px;
+  animation: rexo-pulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rise,
+  .skeleton {
+    animation: none;
+  }
+}

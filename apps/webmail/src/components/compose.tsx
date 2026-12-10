@@ -1,0 +1,663 @@
+"use client";
+
+import { Bold, ChevronDown, ChevronUp, Italic, Link as LinkIcon, List, ListOrdered, Paperclip, RemoveFormatting, Send, TextQuote, Trash2, Type, Underline, X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { api, ApiError, messageOf, uploadFile } from "@/lib/client/api";
+import { escapeHtml, fileSize, startDraft, textToHtml, type ComposeKind } from "@/lib/client/format";
+import type { ComposePayload, DraftState, MessageDetail, SessionInfo, UploadInfo } from "@/lib/shared/types";
+import { Button, ConfirmDialog, cx, ErrorState, IconButton, InlineError, Spinner } from "./ui";
+
+export interface ComposeRequest {
+  key: number;
+  kind: ComposeKind;
+  /** The message being answered or forwarded. */
+  original?: { folder: string; uid: number };
+  /** A saved draft to continue. */
+  draft?: { folder: string; uid: number };
+}
+
+export type ComposeResult = "sent" | "sent-not-saved" | "saved" | "discarded" | "closed";
+
+interface Fields {
+  to: string;
+  cc: string;
+  bcc: string;
+  subject: string;
+  format: "html" | "text";
+  text: string;
+}
+
+interface UploadItem {
+  localId: string;
+  name: string;
+  size: number;
+  progress: number;
+  status: "uploading" | "done" | "error";
+  error?: string;
+  info?: UploadInfo;
+  abort?: () => void;
+}
+
+type SaveState = { status: "idle" } | { status: "saving" } | { status: "saved"; at: Date } | { status: "error"; message: string };
+
+const TITLES: Record<ComposeKind, string> = { new: "New message", reply: "Reply", replyAll: "Reply all", forward: "Forward" };
+const AUTOSAVE_MS = 2500;
+
+export function ComposeWindow({ request, session, onClose }: { request: ComposeRequest; session: SessionInfo; onClose: (result: ComposeResult) => void }) {
+  const [fields, setFields] = useState<Fields | null>(null);
+  const [loadError, setLoadError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [uploads, setUploads] = useState<UploadItem[]>([]);
+  const [showCopies, setShowCopies] = useState(false);
+  const [minimised, setMinimised] = useState(false);
+  const [saveState, setSaveState] = useState<SaveState>({ status: "idle" });
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+  const [attachError, setAttachError] = useState("");
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [linkUrl, setLinkUrl] = useState("");
+  const [version, setVersion] = useState(0);
+  const [editor0, setEditor0] = useState({ seed: 0, html: "" });
+  const [hasDraft, setHasDraft] = useState(request.draft !== undefined);
+
+  // The values asynchronous work (autosave, send) needs at the moment it runs, not when it was scheduled.
+  const html = useRef("");
+  const threading = useRef<{ inReplyTo: string; references: string[] }>({ inReplyTo: "", references: [] });
+  const draft = useRef<{ folder: string; uid: number } | null>(request.draft ?? null);
+  const latest = useRef<{ fields: Fields | null; uploads: UploadItem[]; version: number; sending: boolean }>({ fields: null, uploads: [], version: 0, sending: false });
+  const savedVersion = useRef(0);
+  const chain = useRef<Promise<unknown>>(Promise.resolve());
+  const editor = useRef<HTMLDivElement>(null);
+  const toInput = useRef<HTMLInputElement>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const savedRange = useRef<Range | null>(null);
+
+  useEffect(() => {
+    latest.current = { fields, uploads, version, sending };
+  });
+
+  const touch = useCallback(() => setVersion((v) => v + 1), []);
+  const title = request.draft ? "Draft" : TITLES[request.kind];
+
+  /* ------------------------------- Loading ------------------------------- */
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        let state: DraftState;
+        let warning = "";
+        if (request.draft) {
+          state = await api<DraftState>(`/mailapi/drafts?folder=${encodeURIComponent(request.draft.folder)}&uid=${request.draft.uid}`);
+        } else if (request.original && request.kind !== "new") {
+          const { folder, uid } = request.original;
+          // "compose" mode returns formatting-only HTML, safe to place in the editor as the quoted text.
+          const original = await api<MessageDetail>(`/mailapi/message?folder=${encodeURIComponent(folder)}&uid=${uid}&mode=compose`);
+          state = startDraft(request.kind, session.address, session.settings.signature, original);
+          if (request.kind === "forward" && original.attachments.length > 0) {
+            try {
+              state.uploads = (await api<{ items: UploadInfo[] }>("/mailapi/uploads/from-message", { method: "POST", body: { folder, uid } })).items;
+            } catch (err) {
+              warning = `The attachments were not added. ${messageOf(err)}`;
+            }
+          }
+        } else {
+          state = startDraft("new", session.address, session.settings.signature);
+        }
+        if (cancelled) return;
+        html.current = state.html;
+        setEditor0({ seed: 0, html: state.html });
+        threading.current = { inReplyTo: state.inReplyTo, references: state.references };
+        setUploads(state.uploads.map((info) => ({ localId: info.id, name: info.filename, size: info.size, progress: 1, status: "done", info })));
+        setShowCopies(!!state.cc || !!state.bcc);
+        setNotice(warning);
+        setFields({ to: state.to, cc: state.cc, bcc: state.bcc, subject: state.subject, format: state.format, text: state.text });
+      } catch (err) {
+        if (!cancelled) setLoadError(messageOf(err));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // Runs once per compose window; the parent gives each request its own key.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const ready = fields !== null;
+  useEffect(() => {
+    if (!ready) return;
+    // Start where the person will type first: the recipient for a new message, the text for a reply.
+    if (!latest.current.fields?.to && toInput.current) toInput.current.focus();
+    else editor.current?.focus();
+  }, [ready]);
+
+  /* -------------------------------- Saving -------------------------------- */
+
+  const payload = useCallback((): ComposePayload => {
+    const f = latest.current.fields!;
+    return {
+      to: f.to,
+      cc: f.cc,
+      bcc: f.bcc,
+      subject: f.subject,
+      format: f.format,
+      html: f.format === "html" ? html.current : "",
+      text: f.format === "text" ? f.text : "",
+      uploads: latest.current.uploads.flatMap((u) => (u.info ? [u.info.id] : [])),
+      inReplyTo: threading.current.inReplyTo || undefined,
+      references: threading.current.references,
+      draft: draft.current,
+      source: request.original && request.kind !== "new" ? { ...request.original, kind: request.kind === "forward" ? "forward" : "reply" } : null,
+    };
+  }, [request]);
+
+  /** Saves the draft. Saves are queued so two can never overlap and leave two copies behind. */
+  const save = useCallback((): Promise<boolean> => {
+    const run = async (): Promise<boolean> => {
+      const now = latest.current;
+      if (!now.fields || now.sending) return false;
+      if (now.version === savedVersion.current) return true;
+      if (now.uploads.some((u) => u.status === "uploading")) {
+        setSaveState({ status: "error", message: "Waiting for attachments to finish uploading." });
+        return false;
+      }
+      setSaveState({ status: "saving" });
+      try {
+        const result = await api<{ folder: string; uid: number | null }>("/mailapi/drafts", { method: "POST", body: payload() });
+        draft.current = result.uid ? { folder: result.folder, uid: result.uid } : null;
+        setHasDraft(draft.current !== null);
+        savedVersion.current = now.version;
+        setSaveState({ status: "saved", at: new Date() });
+        return true;
+      } catch (err) {
+        setSaveState({ status: "error", message: `Not saved. ${messageOf(err)}` });
+        return false;
+      }
+    };
+    const next = chain.current.then(run, run);
+    chain.current = next.catch(() => false);
+    return next;
+  }, [payload]);
+
+  useEffect(() => {
+    if (!ready || sending || version === 0 || version === savedVersion.current) return;
+    const timer = window.setTimeout(() => void save(), AUTOSAVE_MS);
+    return () => window.clearTimeout(timer);
+  }, [version, ready, sending, save]);
+
+  // Closing the tab with unsaved text gets the browser's own "leave site?" question.
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => {
+      if (latest.current.version !== savedVersion.current) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, []);
+
+  const update = (patch: Partial<Fields>) => {
+    setFields((f) => (f ? { ...f, ...patch } : f));
+    setFieldErrors({});
+    touch();
+  };
+
+  /* ------------------------------ Attachments ----------------------------- */
+
+  const addFiles = (files: File[]) => {
+    if (files.length === 0) return;
+    setAttachError("");
+    const used = uploads.reduce((sum, u) => sum + u.size, 0);
+    const adding = files.reduce((sum, f) => sum + f.size, 0);
+    const limit = session.maxAttachmentBytes;
+    // Checked here for a fast answer; the server checks again and has the final say.
+    if (used + adding > limit) {
+      const left = Math.max(0, limit - used);
+      setAttachError(
+        `${files.length === 1 ? `"${files[0]!.name}" is` : "Those files are"} too large to attach. Attachments can total ${fileSize(limit)} per message, and ${left > 0 ? `${fileSize(left)} is left` : "none of that is left"}.`,
+      );
+      return;
+    }
+    for (const file of files) {
+      const localId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const patch = (change: Partial<UploadItem>) => setUploads((list) => list.map((u) => (u.localId === localId ? { ...u, ...change } : u)));
+      const handle = uploadFile(file, (progress) => patch({ progress }));
+      setUploads((list) => [...list, { localId, name: file.name, size: file.size, progress: 0, status: "uploading", abort: handle.abort }]);
+      handle.promise.then(
+        (info) => {
+          patch({ status: "done", progress: 1, info, name: info.filename, abort: undefined });
+          touch();
+        },
+        (err: unknown) => {
+          if (err instanceof ApiError && err.code === "aborted") return;
+          patch({ status: "error", error: messageOf(err), abort: undefined });
+        },
+      );
+    }
+  };
+
+  const removeUpload = (item: UploadItem) => {
+    item.abort?.();
+    setUploads((list) => list.filter((u) => u.localId !== item.localId));
+    setAttachError("");
+    if (item.info) {
+      void api(`/mailapi/uploads?id=${encodeURIComponent(item.info.id)}`, { method: "DELETE" }).catch(() => {});
+      touch();
+    }
+  };
+
+  /* ------------------------------- Rich text ------------------------------ */
+
+  const command = (name: string, value?: string) => {
+    editor.current?.focus();
+    // execCommand is old but is still the only built-in way to format a selection, and every browser has it.
+    document.execCommand(name, false, value);
+    html.current = editor.current?.innerHTML ?? "";
+    touch();
+  };
+
+  const openLink = () => {
+    const selection = window.getSelection();
+    savedRange.current = selection && selection.rangeCount > 0 && editor.current?.contains(selection.anchorNode) ? selection.getRangeAt(0).cloneRange() : null;
+    setLinkUrl("");
+    setLinkOpen(true);
+  };
+
+  const applyLink = () => {
+    let url = linkUrl.trim();
+    if (!url) return setLinkOpen(false);
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(url)) url = `mailto:${url}`;
+    else if (!/^(https?:\/\/|mailto:)/i.test(url)) url = `https://${url}`;
+    setLinkOpen(false);
+    editor.current?.focus();
+    const selection = window.getSelection();
+    if (savedRange.current && selection) {
+      selection.removeAllRanges();
+      selection.addRange(savedRange.current);
+    }
+    if (selection && !selection.isCollapsed) command("createLink", url);
+    else command("insertHTML", `<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>`);
+  };
+
+  const switchFormat = () => {
+    if (!fields) return;
+    if (fields.format === "html") {
+      update({ format: "text", text: editor.current?.innerText ?? "" });
+    } else {
+      const next = textToHtml(fields.text);
+      html.current = next;
+      // A new seed remounts the editor so it starts from the converted text.
+      setEditor0((e) => ({ seed: e.seed + 1, html: next }));
+      update({ format: "html" });
+    }
+  };
+
+  /* --------------------------- Send, close, discard ------------------------ */
+
+  const send = async () => {
+    if (!fields || sending) return;
+    setSendError("");
+    if (uploads.some((u) => u.status === "uploading")) return setSendError("Wait for the attachments to finish uploading, then send.");
+    if (uploads.some((u) => u.status === "error")) return setSendError("One attachment did not upload. Remove it, or attach it again, then send.");
+    if (!fields.to.trim() && !fields.cc.trim() && !fields.bcc.trim()) {
+      setFieldErrors({ to: "Add at least one recipient." });
+      toInput.current?.focus();
+      return;
+    }
+    setSending(true);
+    latest.current.sending = true;
+    // Let a save that is already under way finish, so the draft it wrote is the one removed after sending.
+    await chain.current;
+    try {
+      const result = await api<{ savedToSent: boolean }>("/mailapi/send", { method: "POST", body: payload() });
+      savedVersion.current = latest.current.version;
+      onClose(result.savedToSent ? "sent" : "sent-not-saved");
+    } catch (err) {
+      setSending(false);
+      if (err instanceof ApiError && Object.keys(err.fields).length > 0) {
+        setFieldErrors(err.fields);
+        if (err.fields.cc || err.fields.bcc) setShowCopies(true);
+      }
+      setSendError(messageOf(err));
+    }
+  };
+
+  const close = async () => {
+    if (!fields) return onClose("closed");
+    if (version === savedVersion.current) return onClose(version === 0 ? "closed" : "saved");
+    if (await save()) onClose("saved");
+  };
+
+  const discard = async () => {
+    setDiscarding(true);
+    await chain.current;
+    for (const u of uploads) {
+      u.abort?.();
+      if (u.info) void api(`/mailapi/uploads?id=${encodeURIComponent(u.info.id)}`, { method: "DELETE" }).catch(() => {});
+    }
+    try {
+      if (draft.current) await api("/mailapi/drafts", { method: "DELETE", body: draft.current });
+      savedVersion.current = latest.current.version;
+      onClose("discarded");
+    } catch (err) {
+      setDiscarding(false);
+      setConfirmDiscard(false);
+      setSendError(`The draft could not be deleted. ${messageOf(err)}`);
+    }
+  };
+
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      void send();
+    } else if (e.key === "Escape" && !e.defaultPrevented && !linkOpen) {
+      e.preventDefault();
+      void close();
+    }
+  };
+
+  /* --------------------------------- Render -------------------------------- */
+
+  const saveLabel =
+    saveState.status === "saving"
+      ? "Saving"
+      : saveState.status === "saved"
+        ? `Saved to Drafts at ${saveState.at.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}`
+        : saveState.status === "error"
+          ? saveState.message
+          : "";
+  const lineClass = "flex items-center gap-2 border-b border-line px-4";
+  const lineInput = "h-10 min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted";
+  const hasContent = version > 0 || hasDraft;
+
+  return (
+    <div
+      role="dialog"
+      aria-label={title}
+      onKeyDown={onKeyDown}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        if (e.dataTransfer.files.length === 0) return;
+        e.preventDefault();
+        addFiles([...e.dataTransfer.files]);
+      }}
+      className={cx(
+        "rise fixed z-30 flex flex-col border-line bg-surface shadow-lift",
+        minimised
+          ? "bottom-0 right-3 w-72 rounded-t-2xl border md:right-6"
+          : "inset-0 md:inset-auto md:bottom-0 md:right-6 md:h-[min(680px,calc(100dvh-4.5rem))] md:w-[600px] md:rounded-t-3xl md:border",
+      )}
+    >
+      <header className="flex h-12 shrink-0 items-center gap-1 rounded-t-[inherit] bg-blush pl-4 pr-1.5">
+        <h2 className="heading truncate text-sm">{fields?.subject.trim() || title}</h2>
+        <p className={cx("ml-2 mr-auto truncate text-xs", saveState.status === "error" ? "text-[var(--danger)]" : "text-muted")} aria-live="polite">
+          {saveLabel}
+        </p>
+        <IconButton label={minimised ? "Expand" : "Minimise"} onClick={() => setMinimised((v) => !v)} className="max-md:hidden">
+          {minimised ? <ChevronUp className="size-4" aria-hidden /> : <ChevronDown className="size-4" aria-hidden />}
+        </IconButton>
+        <IconButton label="Save and close" shortcut="Esc" onClick={() => void close()}>
+          <X className="size-4" aria-hidden />
+        </IconButton>
+      </header>
+
+      {minimised ? null : loadError ? (
+        <ErrorState message={loadError} />
+      ) : !fields ? (
+        <div className="grid flex-1 place-items-center">
+          <Spinner label={request.draft ? "Opening draft" : "Preparing message"} />
+        </div>
+      ) : (
+        <>
+          <div className={lineClass}>
+            <label htmlFor="compose-to" className="w-12 shrink-0 text-sm text-muted">
+              To
+            </label>
+            <input
+              id="compose-to"
+              ref={toInput}
+              value={fields.to}
+              onChange={(e) => update({ to: e.target.value })}
+              autoComplete="off"
+              autoCapitalize="none"
+              spellCheck={false}
+              inputMode="email"
+              placeholder="name@example.org, another@example.org"
+              aria-invalid={fieldErrors.to ? true : undefined}
+              aria-describedby={fieldErrors.to ? "compose-to-error" : undefined}
+              className={lineInput}
+            />
+            {!showCopies && (
+              <button type="button" className="shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-muted hover:bg-blush hover:text-ink" onClick={() => setShowCopies(true)}>
+                Cc Bcc
+              </button>
+            )}
+          </div>
+          {fieldErrors.to && (
+            <div className="border-b border-line px-4 py-1.5">
+              <InlineError id="compose-to-error">{fieldErrors.to}</InlineError>
+            </div>
+          )}
+          {showCopies &&
+            (["cc", "bcc"] as const).map((name) => (
+              <div key={name}>
+                <div className={lineClass}>
+                  <label htmlFor={`compose-${name}`} className="w-12 shrink-0 text-sm text-muted">
+                    {name === "cc" ? "Cc" : "Bcc"}
+                  </label>
+                  <input
+                    id={`compose-${name}`}
+                    value={fields[name]}
+                    onChange={(e) => update({ [name]: e.target.value })}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    inputMode="email"
+                    aria-invalid={fieldErrors[name] ? true : undefined}
+                    aria-describedby={fieldErrors[name] ? `compose-${name}-error` : undefined}
+                    className={lineInput}
+                  />
+                </div>
+                {fieldErrors[name] && (
+                  <div className="border-b border-line px-4 py-1.5">
+                    <InlineError id={`compose-${name}-error`}>{fieldErrors[name]}</InlineError>
+                  </div>
+                )}
+              </div>
+            ))}
+          <div className={lineClass}>
+            <label htmlFor="compose-subject" className="w-12 shrink-0 text-sm text-muted">
+              Subject
+            </label>
+            <input id="compose-subject" value={fields.subject} maxLength={900} onChange={(e) => update({ subject: e.target.value })} className={cx(lineInput, "font-medium")} />
+          </div>
+
+          {fields.format === "html" && (
+            <div role="toolbar" aria-label="Formatting" className="relative flex shrink-0 flex-wrap items-center gap-0.5 border-b border-line px-2 py-1" onMouseDown={(e) => (e.target as HTMLElement).tagName !== "INPUT" && e.preventDefault()}>
+              <IconButton label="Bold" onClick={() => command("bold")} className="!size-8">
+                <Bold className="size-4" aria-hidden />
+              </IconButton>
+              <IconButton label="Italic" onClick={() => command("italic")} className="!size-8">
+                <Italic className="size-4" aria-hidden />
+              </IconButton>
+              <IconButton label="Underline" onClick={() => command("underline")} className="!size-8">
+                <Underline className="size-4" aria-hidden />
+              </IconButton>
+              <IconButton label="Bulleted list" onClick={() => command("insertUnorderedList")} className="!size-8">
+                <List className="size-4" aria-hidden />
+              </IconButton>
+              <IconButton label="Numbered list" onClick={() => command("insertOrderedList")} className="!size-8">
+                <ListOrdered className="size-4" aria-hidden />
+              </IconButton>
+              <IconButton label="Quote" onClick={() => command("formatBlock", "blockquote")} className="!size-8">
+                <TextQuote className="size-4" aria-hidden />
+              </IconButton>
+              <IconButton label="Add link" aria-expanded={linkOpen} active={linkOpen} onClick={() => (linkOpen ? setLinkOpen(false) : openLink())} className="!size-8">
+                <LinkIcon className="size-4" aria-hidden />
+              </IconButton>
+              <IconButton label="Remove formatting" onClick={() => command("removeFormat")} className="!size-8">
+                <RemoveFormatting className="size-4" aria-hidden />
+              </IconButton>
+              {linkOpen && (
+                <form
+                  className="flex w-full items-center gap-2 px-1 pb-1 pt-1.5"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    applyLink();
+                  }}
+                >
+                  <input
+                    autoFocus
+                    aria-label="Link address"
+                    placeholder="example.org/page"
+                    value={linkUrl}
+                    onChange={(e) => setLinkUrl(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.stopPropagation();
+                        setLinkOpen(false);
+                        editor.current?.focus();
+                      }
+                    }}
+                    className="h-8 min-w-0 flex-1 rounded-lg border border-line-strong bg-surface px-2.5 text-sm outline-none focus:border-brand"
+                  />
+                  <Button type="submit" variant="primary" className="h-8 px-3 text-xs">
+                    Add link
+                  </Button>
+                </form>
+              )}
+            </div>
+          )}
+
+          <div className="pane-scroll min-h-0 flex-1 px-4 py-3" onClick={(e) => e.target === e.currentTarget && editor.current?.focus()}>
+            {notice && (
+              <p role="status" className="mb-3 rounded-xl bg-sun-tint px-3 py-2 text-xs">
+                {notice}
+              </p>
+            )}
+            {fields.format === "html" ? (
+              <RichEditor
+                key={editor0.seed}
+                editorRef={editor}
+                initialHtml={editor0.html}
+                onChange={(value) => {
+                  html.current = value;
+                  touch();
+                }}
+              />
+            ) : (
+              <textarea
+                ref={editor as unknown as React.RefObject<HTMLTextAreaElement>}
+                aria-label="Message"
+                placeholder="Write your message"
+                value={fields.text}
+                onChange={(e) => update({ text: e.target.value })}
+                className="block min-h-full w-full resize-none bg-transparent font-mono text-sm leading-relaxed outline-none placeholder:font-sans placeholder:text-muted"
+                rows={12}
+              />
+            )}
+          </div>
+
+          {(uploads.length > 0 || attachError) && (
+            <div className="pane-scroll max-h-40 shrink-0 border-t border-line px-3 py-2">
+              <ul className="grid gap-1.5" aria-label="Attachments">
+                {uploads.map((u) => (
+                  <li key={u.localId} className="flex items-center gap-2.5 rounded-xl bg-blush px-2.5 py-1.5 text-sm">
+                    <Paperclip className="size-3.5 shrink-0 text-muted" aria-hidden />
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-baseline gap-2">
+                        <span className="truncate font-medium">{u.name}</span>
+                        <span className="shrink-0 text-xs text-muted">{fileSize(u.size)}</span>
+                      </span>
+                      {u.status === "uploading" && (
+                        <span className="mt-1 flex items-center gap-2">
+                          <progress value={u.progress} max={1} aria-label={`Uploading ${u.name}`} className="h-1 flex-1 overflow-hidden rounded-full [&::-moz-progress-bar]:bg-brand [&::-webkit-progress-bar]:bg-line [&::-webkit-progress-value]:bg-brand" />
+                          <span className="w-9 shrink-0 text-right text-xs tabular-nums text-muted">{Math.round(u.progress * 100)}%</span>
+                        </span>
+                      )}
+                      {u.status === "error" && <span className="block text-xs text-[var(--danger)]">{u.error}</span>}
+                    </span>
+                    <IconButton label={u.status === "uploading" ? `Cancel upload of ${u.name}` : `Remove ${u.name}`} onClick={() => removeUpload(u)} className="!size-7">
+                      <X className="size-3.5" aria-hidden />
+                    </IconButton>
+                  </li>
+                ))}
+              </ul>
+              {attachError && (
+                <div className="mt-1.5">
+                  <InlineError>{attachError}</InlineError>
+                </div>
+              )}
+            </div>
+          )}
+
+          {sendError && (
+            <div className="shrink-0 border-t border-line px-4 py-2">
+              <InlineError>{sendError}</InlineError>
+            </div>
+          )}
+
+          <footer className="flex shrink-0 items-center gap-1 border-t border-line px-3 py-2.5">
+            <Button variant="brand" busy={sending} onClick={() => void send()} title="Send (Ctrl+Enter)">
+              {!sending && <Send className="size-4" aria-hidden />}
+              {sending ? "Sending" : "Send"}
+            </Button>
+            <input
+              ref={fileInput}
+              type="file"
+              multiple
+              className="sr-only"
+              tabIndex={-1}
+              aria-hidden
+              onChange={(e) => {
+                addFiles([...(e.target.files ?? [])]);
+                e.target.value = "";
+              }}
+            />
+            <IconButton label={`Attach files (up to ${fileSize(session.maxAttachmentBytes)} in total)`} onClick={() => fileInput.current?.click()}>
+              <Paperclip className="size-4" aria-hidden />
+            </IconButton>
+            <IconButton label={fields.format === "html" ? "Switch to plain text" : "Switch to rich text"} aria-pressed={fields.format === "text"} active={fields.format === "text"} onClick={switchFormat}>
+              <Type className="size-4" aria-hidden />
+            </IconButton>
+            <IconButton label="Discard" onClick={() => (hasContent ? setConfirmDiscard(true) : onClose("closed"))} className="ml-auto">
+              <Trash2 className="size-4" aria-hidden />
+            </IconButton>
+          </footer>
+        </>
+      )}
+
+      <ConfirmDialog open={confirmDiscard} danger busy={discarding} title="Discard this message?" confirmLabel="Discard" onClose={() => setConfirmDiscard(false)} onConfirm={() => void discard()}>
+        <p>What you have written will be deleted, including the copy in Drafts.</p>
+      </ConfirmDialog>
+    </div>
+  );
+}
+
+function RichEditor({ initialHtml, onChange, editorRef }: { initialHtml: string; onChange: (html: string) => void; editorRef: React.RefObject<HTMLDivElement | null> }) {
+  // The starting HTML is either built from escaped text or comes from the server's
+  // compose sanitiser (formatting only: no scripts, images, styles sheets or handlers).
+  useEffect(() => {
+    if (editorRef.current) editorRef.current.innerHTML = initialHtml;
+    // Set once; afterwards the browser owns the content and React must not rewrite it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div
+      ref={editorRef}
+      role="textbox"
+      aria-multiline="true"
+      aria-label="Message"
+      data-placeholder="Write your message"
+      contentEditable
+      suppressContentEditableWarning
+      onInput={(e) => onChange(e.currentTarget.innerHTML)}
+      className="editor min-h-full text-[0.94rem]"
+    />
+  );
+}

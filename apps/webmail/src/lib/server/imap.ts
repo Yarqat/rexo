@@ -1,0 +1,605 @@
+import { ImapFlow } from "imapflow";
+import type { FetchMessageObject, FetchQueryObject, ListResponse, MessageAddressObject, SearchObject } from "imapflow";
+import type {
+  Address,
+  AttachmentInfo,
+  Folder,
+  FolderRole,
+  MessageAction,
+  MessageFlags,
+  MessageList,
+  MessageSummary,
+  SearchQuery,
+} from "@/lib/shared/types";
+import { imapEndpoint, imapIdleMs, imapPoolSize } from "./env";
+import { HttpError } from "./errors";
+import { decodeBodyFragment, makePreview, readHeader, summariseStructure, type StructureSummary } from "./mime";
+import { KeyedPool } from "./pool";
+import { assignThreads, normaliseMessageId, parseMessageIds } from "./threading";
+
+/* ------------------------------ Connections ------------------------------ */
+
+interface Credentials {
+  address: string;
+  password: string;
+}
+
+function newClient(creds: Credentials): ImapFlow {
+  const endpoint = imapEndpoint();
+  const client = new ImapFlow({
+    host: endpoint.host,
+    port: endpoint.port,
+    secure: endpoint.implicitTls,
+    // Never fall back to an unencrypted login if the server stops offering STARTTLS.
+    doSTARTTLS: endpoint.implicitTls ? undefined : true,
+    auth: { user: creds.address, pass: creds.password },
+    tls: { rejectUnauthorized: !endpoint.allowSelfSigned, minVersion: "TLSv1.2" },
+    // The library's log includes the commands it sends. Passwords must never reach a log.
+    logger: false,
+    disableAutoIdle: true,
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 5 * 60_000,
+    clientInfo: { name: "Rexo webmail" },
+  });
+  // Without a listener a dropped connection would crash the whole process.
+  client.on("error", () => {});
+  return client;
+}
+
+/** True when the mail server said the address and password are wrong (not merely that it cannot check right now). */
+export function isAuthFailure(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const e = err as { authenticationFailed?: boolean; serverResponseCode?: string };
+  // Dovecot answers [UNAVAILABLE] when its own database is down. That is an outage,
+  // and must not sign people out or count against them as a wrong password.
+  return e.authenticationFailed === true && e.serverResponseCode !== "UNAVAILABLE";
+}
+
+/** Signs in to the mail server once to find out whether the password is right. */
+export async function verifyCredentials(address: string, password: string): Promise<boolean> {
+  const client = newClient({ address, password });
+  try {
+    await client.connect();
+  } catch (err) {
+    client.close();
+    if (isAuthFailure(err)) return false;
+    throw err;
+  }
+  await client.logout().catch(() => client.close());
+  return true;
+}
+
+interface PoolHolder {
+  __rexoWebmailImap?: { pool: KeyedPool<ImapFlow>; creds: Map<string, Credentials> };
+}
+const holder = globalThis as typeof globalThis & PoolHolder;
+
+function state() {
+  if (!holder.__rexoWebmailImap) {
+    const creds = new Map<string, Credentials>();
+    const pool = new KeyedPool<ImapFlow>({
+      create: async (key) => {
+        const c = creds.get(key);
+        if (!c) throw new Error("No credentials for this session.");
+        const client = newClient(c);
+        try {
+          await client.connect();
+        } catch (err) {
+          client.close();
+          throw err;
+        }
+        return client;
+      },
+      destroy: async (client) => {
+        await client.logout().catch(() => client.close());
+      },
+      isAlive: (client) => client.usable,
+      maxPerKey: imapPoolSize(),
+      idleMs: imapIdleMs(),
+    });
+    holder.__rexoWebmailImap = { pool, creds };
+  }
+  return holder.__rexoWebmailImap;
+}
+
+/** Runs `fn` on one of the session's IMAP connections. */
+export async function withImap<R>(session: { id: string; address: string; password: string }, fn: (client: ImapFlow) => Promise<R>): Promise<R> {
+  const { pool, creds } = state();
+  creds.set(session.id, { address: session.address, password: session.password });
+  return pool.use(session.id, fn);
+}
+
+export async function closeImapSession(sessionId: string): Promise<void> {
+  const { pool, creds } = state();
+  creds.delete(sessionId);
+  await pool.drain(sessionId);
+}
+
+async function locked<R>(client: ImapFlow, folder: string, fn: () => Promise<R>): Promise<R> {
+  let lock;
+  try {
+    lock = await client.getMailboxLock(folder);
+  } catch (err) {
+    if ((err as { responseStatus?: string }).responseStatus === "NO") {
+      throw new HttpError(404, "folder_not_found", "That folder no longer exists. Pick another folder.");
+    }
+    throw err;
+  }
+  try {
+    return await fn();
+  } finally {
+    lock.release();
+  }
+}
+
+/* -------------------------------- Folders -------------------------------- */
+
+const ROLES: Record<string, FolderRole> = {
+  "\\Inbox": "inbox",
+  "\\Drafts": "drafts",
+  "\\Sent": "sent",
+  "\\Archive": "archive",
+  "\\Junk": "junk",
+  "\\Trash": "trash",
+};
+const ROLE_ORDER: FolderRole[] = ["inbox", "drafts", "sent", "archive", "junk", "trash"];
+
+function toFolder(entry: ListResponse): Folder {
+  const role = entry.path.toUpperCase() === "INBOX" ? "inbox" : (ROLES[entry.specialUse ?? ""] ?? null);
+  return {
+    path: entry.path,
+    name: role === "inbox" ? "Inbox" : entry.name,
+    delimiter: entry.delimiter,
+    parentPath: entry.parentPath ?? "",
+    role,
+    selectable: !entry.flags.has("\\Noselect") && !entry.flags.has("\\NonExistent"),
+    total: entry.status?.messages ?? 0,
+    unread: entry.status?.unseen ?? 0,
+  };
+}
+
+export async function listFolders(client: ImapFlow): Promise<Folder[]> {
+  const entries = await client.list({ statusQuery: { messages: true, unseen: true } });
+  const folders = entries.map(toFolder);
+  const rank = (f: Folder) => (f.role ? ROLE_ORDER.indexOf(f.role) : ROLE_ORDER.length);
+  return folders.sort((a, b) => rank(a) - rank(b) || a.path.localeCompare(b.path, undefined, { sensitivity: "base" }));
+}
+
+/** Finds the folder with a role, creating it under its usual name if the mailbox has none. */
+export async function folderForRole(client: ImapFlow, role: Exclude<FolderRole, null>): Promise<string> {
+  const entries = await client.list();
+  const found = entries.map(toFolder).find((f) => f.role === role && f.selectable);
+  if (found) return found.path;
+  const name = { inbox: "INBOX", drafts: "Drafts", sent: "Sent", archive: "Archive", junk: "Junk", trash: "Trash" }[role];
+  await client.mailboxCreate(name);
+  return name;
+}
+
+function checkFolderName(name: string, delimiter: string): string {
+  const clean = name.trim();
+  if (!clean || clean.length > 80 || /[\u0000-\u001f\u007f]/.test(clean)) {
+    throw new HttpError(400, "invalid_name", "Give the folder a name of up to 80 characters.", { name: "Enter a folder name." });
+  }
+  if (delimiter && clean.includes(delimiter)) {
+    throw new HttpError(400, "invalid_name", `A folder name cannot contain "${delimiter}".`, { name: `Remove "${delimiter}" from the name.` });
+  }
+  if (/[%*]/.test(clean)) {
+    throw new HttpError(400, "invalid_name", "A folder name cannot contain % or *.", { name: "Remove % and * from the name." });
+  }
+  return clean;
+}
+
+async function findFolder(client: ImapFlow, path: string): Promise<Folder> {
+  const folder = (await client.list()).map(toFolder).find((f) => f.path === path);
+  if (!folder) throw new HttpError(404, "folder_not_found", "That folder no longer exists.");
+  return folder;
+}
+
+export async function createFolder(client: ImapFlow, name: string, parentPath: string): Promise<string> {
+  const entries = await client.list();
+  const parent = parentPath ? entries.find((e) => e.path === parentPath) : undefined;
+  if (parentPath && !parent) throw new HttpError(404, "folder_not_found", "The folder to create this in no longer exists.");
+  const delimiter = parent?.delimiter ?? entries[0]?.delimiter ?? "/";
+  const clean = checkFolderName(name, delimiter);
+  const path = parent ? `${parent.path}${delimiter}${clean}` : clean;
+  if (entries.some((e) => e.path.toLowerCase() === path.toLowerCase())) {
+    throw new HttpError(409, "folder_exists", "A folder with that name already exists.", { name: "Choose a different name." });
+  }
+  const created = await client.mailboxCreate(path);
+  await client.mailboxSubscribe(created.path).catch(() => false);
+  return created.path;
+}
+
+export async function renameFolder(client: ImapFlow, path: string, name: string): Promise<string> {
+  const folder = await findFolder(client, path);
+  if (folder.role) throw new HttpError(400, "protected_folder", `${folder.name} is a built-in folder and cannot be renamed.`);
+  const clean = checkFolderName(name, folder.delimiter);
+  const newPath = folder.parentPath ? `${folder.parentPath}${folder.delimiter}${clean}` : clean;
+  if (newPath === path) return path;
+  const renamed = await client.mailboxRename(path, newPath);
+  await client.mailboxSubscribe(renamed.newPath).catch(() => false);
+  return renamed.newPath;
+}
+
+export async function deleteFolder(client: ImapFlow, path: string): Promise<void> {
+  const folder = await findFolder(client, path);
+  if (folder.role) throw new HttpError(400, "protected_folder", `${folder.name} is a built-in folder and cannot be deleted.`);
+  const all = (await client.list()).map(toFolder);
+  if (all.some((f) => f.parentPath === path)) {
+    throw new HttpError(400, "folder_not_empty", "This folder contains other folders. Delete or move those first.");
+  }
+  await client.mailboxDelete(path);
+}
+
+/** Permanently removes every message. Only allowed for Trash and Junk. */
+export async function emptyFolder(client: ImapFlow, path: string): Promise<number> {
+  const folder = await findFolder(client, path);
+  if (folder.role !== "trash" && folder.role !== "junk") {
+    throw new HttpError(400, "not_allowed", "Only Trash and Junk can be emptied.");
+  }
+  return locked(client, path, async () => {
+    const count = client.mailbox ? client.mailbox.exists : 0;
+    if (count > 0) await client.messageDelete("1:*");
+    return count;
+  });
+}
+
+/* -------------------------------- Messages ------------------------------- */
+
+const SUMMARY_QUERY: FetchQueryObject = {
+  uid: true,
+  flags: true,
+  envelope: true,
+  internalDate: true,
+  size: true,
+  bodyStructure: true,
+  headers: ["references"],
+};
+const PREVIEW_BYTES = 3000;
+
+function toAddresses(list: MessageAddressObject[] | undefined): Address[] {
+  return (list ?? []).filter((a) => a.address).map((a) => ({ name: (a.name ?? "").trim(), address: a.address! }));
+}
+
+function toFlags(flags: Set<string> | undefined): MessageFlags {
+  const has = (f: string) => flags?.has(f) ?? false;
+  return { seen: has("\\Seen"), flagged: has("\\Flagged"), answered: has("\\Answered"), forwarded: has("$Forwarded"), draft: has("\\Draft") };
+}
+
+function toIso(value: Date | string | undefined): string {
+  const d = value instanceof Date ? value : value ? new Date(value) : null;
+  return d && !Number.isNaN(d.getTime()) ? d.toISOString() : "";
+}
+
+export interface FetchedSummary {
+  summary: MessageSummary;
+  structure: StructureSummary;
+  inReplyTo: string;
+  references: string[];
+  bcc: Address[];
+  replyTo: Address[];
+}
+
+function toFetched(folder: string, msg: FetchMessageObject): FetchedSummary {
+  const env = msg.envelope ?? {};
+  const structure = summariseStructure(msg.bodyStructure);
+  return {
+    structure,
+    inReplyTo: normaliseMessageId(env.inReplyTo),
+    references: parseMessageIds(readHeader(msg.headers, "references")),
+    bcc: toAddresses(env.bcc),
+    replyTo: toAddresses(env.replyTo),
+    summary: {
+      folder,
+      uid: msg.uid,
+      messageId: normaliseMessageId(env.messageId),
+      threadId: "",
+      subject: (env.subject ?? "").trim(),
+      from: toAddresses(env.from),
+      to: toAddresses(env.to),
+      cc: toAddresses(env.cc),
+      date: toIso(env.date) || toIso(msg.internalDate),
+      size: msg.size ?? 0,
+      flags: toFlags(msg.flags),
+      preview: "",
+      hasAttachments: structure.attachments.length > 0,
+    },
+  };
+}
+
+/** Fills in the one-line previews with as few round trips as possible. The mailbox must be locked. */
+async function addPreviews(client: ImapFlow, items: FetchedSummary[]): Promise<void> {
+  // Most messages keep their text in part "1" or "1.1", so grouping by part number
+  // turns fifty messages into two or three FETCH commands.
+  const groups = new Map<string, FetchedSummary[]>();
+  for (const item of items) {
+    const ref = item.structure.text ?? item.structure.html;
+    if (!ref) continue;
+    const list = groups.get(ref.part) ?? [];
+    list.push(item);
+    groups.set(ref.part, list);
+  }
+  for (const [part, group] of groups) {
+    const byUid = new Map(group.map((g) => [g.summary.uid, g]));
+    const rows = await client.fetchAll([...byUid.keys()], { uid: true, bodyParts: [{ key: part, start: 0, maxLength: PREVIEW_BYTES }] }, { uid: true });
+    for (const row of rows) {
+      const item = byUid.get(row.uid);
+      const raw = row.bodyParts?.get(part) ?? [...(row.bodyParts?.values() ?? [])][0];
+      if (!item || !raw) continue;
+      const isHtml = !item.structure.text;
+      const ref = (item.structure.text ?? item.structure.html)!;
+      // A part fetched through the BINARY extension arrives already decoded.
+      const encoding = row.binaryParts?.has(part) ? "binary" : ref.encoding;
+      item.summary.preview = makePreview(decodeBodyFragment(raw, encoding, ref.charset), isHtml);
+    }
+  }
+}
+
+function applyThreads(items: FetchedSummary[]): void {
+  const threads = assignThreads(
+    items.map((i) => ({
+      key: `${i.summary.folder}:${i.summary.uid}`,
+      messageId: i.summary.messageId,
+      inReplyTo: i.inReplyTo,
+      references: i.references,
+    })),
+  );
+  for (const i of items) i.summary.threadId = threads.get(`${i.summary.folder}:${i.summary.uid}`) ?? "";
+}
+
+function parseDate(value: string | undefined, field: string): Date | undefined {
+  if (!value) return undefined;
+  const d = new Date(`${value}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(d.getTime())) {
+    throw new HttpError(400, "invalid_date", "Dates must look like 2026-12-31.", { [field]: "Enter a date as year-month-day." });
+  }
+  return d;
+}
+
+export function hasSearch(q: SearchQuery | undefined): boolean {
+  return !!q && Object.values(q).some((v) => v !== undefined && v !== "" && v !== false);
+}
+
+/** Translates the search form into IMAP SEARCH keys. */
+export function buildSearch(q: SearchQuery): SearchObject {
+  const s: SearchObject = {};
+  const clean = (v: string | undefined) => (v ?? "").replace(/[\r\n\0]+/g, " ").trim().slice(0, 200);
+  // TEXT matches headers and body, which is what "search everything" means.
+  if (clean(q.text)) s.text = clean(q.text);
+  if (clean(q.from)) s.from = clean(q.from);
+  if (clean(q.to)) s.to = clean(q.to);
+  if (clean(q.subject)) s.subject = clean(q.subject);
+  if (clean(q.body)) s.body = clean(q.body);
+  const since = parseDate(q.since, "since");
+  if (since) s.since = since;
+  const before = parseDate(q.before, "before");
+  // IMAP BEFORE excludes the day itself; people expect "until the 5th" to include the 5th.
+  if (before) s.before = new Date(before.getTime() + 24 * 60 * 60 * 1000);
+  if (q.unread) s.seen = false;
+  if (q.flagged) s.flagged = true;
+  return s;
+}
+
+export async function listMessages(client: ImapFlow, folder: string, page: number, pageSize: number, query?: SearchQuery): Promise<MessageList> {
+  return locked(client, folder, async () => {
+    const exists = client.mailbox ? client.mailbox.exists : 0;
+    let rows: FetchMessageObject[] = [];
+    let total = exists;
+
+    if (hasSearch(query)) {
+      const found = (await client.search(buildSearch(query!), { uid: true })) || [];
+      const uids = [...found].sort((a, b) => b - a);
+      total = uids.length;
+      const slice = uids.slice((page - 1) * pageSize, page * pageSize);
+      if (slice.length > 0) rows = await client.fetchAll(slice, SUMMARY_QUERY, { uid: true });
+    } else {
+      // Sequence numbers run in arrival order, so the newest page is the highest numbers.
+      const end = exists - (page - 1) * pageSize;
+      const start = Math.max(1, end - pageSize + 1);
+      if (end >= 1) rows = await client.fetchAll(`${start}:${end}`, SUMMARY_QUERY);
+    }
+
+    const items = rows.map((row) => toFetched(folder, row)).sort((a, b) => b.summary.uid - a.summary.uid);
+    await addPreviews(client, items);
+    applyThreads(items);
+    return { folder, items: items.map((i) => i.summary), total, page, pageSize };
+  });
+}
+
+/** Metadata for one message. The mailbox must be locked. */
+async function fetchOne(client: ImapFlow, folder: string, uid: number): Promise<FetchedSummary> {
+  const row = await client.fetchOne(String(uid), SUMMARY_QUERY, { uid: true });
+  if (!row) throw new HttpError(404, "message_not_found", "That message is no longer in this folder. It may have been moved or deleted.");
+  return toFetched(folder, row);
+}
+
+async function downloadBuffer(client: ImapFlow, uid: number, part: string, maxBytes: number): Promise<Buffer> {
+  const { content } = await client.download(String(uid), part, { uid: true, maxBytes });
+  if (!content) return Buffer.alloc(0);
+  const chunks: Buffer[] = [];
+  // The stream must be read to the end before the connection can run another command.
+  for await (const chunk of content) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks);
+}
+
+export interface RawMessage extends FetchedSummary {
+  /** Unsanitised. Must go through the sanitiser before it leaves the server. */
+  rawHtml: string | null;
+  text: string;
+}
+
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+
+export async function getMessage(client: ImapFlow, folder: string, uid: number): Promise<RawMessage> {
+  return locked(client, folder, async () => {
+    const fetched = await fetchOne(client, folder, uid);
+    const { text: textRef, html: htmlRef } = fetched.structure;
+    const text = textRef ? (await downloadBuffer(client, uid, textRef.part, MAX_BODY_BYTES)).toString("utf8") : "";
+    const rawHtml = htmlRef ? (await downloadBuffer(client, uid, htmlRef.part, MAX_BODY_BYTES)).toString("utf8") : null;
+    fetched.summary.preview = makePreview(text || rawHtml || "", !text);
+    return { ...fetched, rawHtml, text };
+  });
+}
+
+/** Every message of a conversation, oldest first, from this folder and the usual other side of it. */
+export async function getThread(client: ImapFlow, folder: string, uid: number): Promise<MessageSummary[]> {
+  const origin = await locked(client, folder, () => fetchOne(client, folder, uid));
+  const ids = [...new Set([origin.summary.messageId, origin.inReplyTo, ...origin.references].filter(Boolean))];
+  if (ids.length === 0) return [{ ...origin.summary, threadId: "single" }];
+
+  // A long chain is cut to its root and its most recent links; those are what later replies cite.
+  const wanted = ids.length > 12 ? [ids[0]!, ...ids.slice(-11)] : ids;
+  const search: SearchObject = {
+    or: wanted.flatMap((id): SearchObject[] => [{ header: { "message-id": `<${id}>` } }, { header: { references: `<${id}>` } }, { header: { "in-reply-to": `<${id}>` } }]),
+  };
+
+  const folders = (await client.list()).map(toFolder);
+  const sent = folders.find((f) => f.role === "sent")?.path;
+  const inbox = folders.find((f) => f.role === "inbox")?.path ?? "INBOX";
+  // Replies you wrote live in Sent; when reading Sent, the answers live in the inbox.
+  const others = folder === sent ? [inbox] : sent ? [sent] : [];
+  const all: FetchedSummary[] = [];
+
+  for (const path of [folder, ...others.filter((p) => p !== folder)]) {
+    const found = await locked(client, path, async () => {
+      const uids = (await client.search(search, { uid: true })) || [];
+      if (uids.length === 0) return [];
+      const rows = await client.fetchAll(uids.slice(-100), SUMMARY_QUERY, { uid: true });
+      const items = rows.map((row) => toFetched(path, row));
+      await addPreviews(client, items);
+      return items;
+    }).catch((err) => {
+      // The conversation is still readable without the other folder.
+      if (path === folder) throw err;
+      return [] as FetchedSummary[];
+    });
+    all.push(...found);
+  }
+
+  if (!all.some((i) => i.summary.folder === folder && i.summary.uid === uid)) all.push(origin);
+  // The same message can sit in two folders (a note to yourself): keep the copy in the folder being read.
+  const unique = new Map<string, FetchedSummary>();
+  for (const item of all) {
+    const key = item.summary.messageId || `${item.summary.folder}:${item.summary.uid}`;
+    if (!unique.has(key) || item.summary.folder === folder) unique.set(key, item);
+  }
+  const items = [...unique.values()];
+  applyThreads(items);
+  return items.map((i) => i.summary).sort((a, b) => a.date.localeCompare(b.date) || a.uid - b.uid);
+}
+
+export interface AttachmentContent {
+  info: AttachmentInfo;
+  body: Buffer;
+}
+
+const MAX_ATTACHMENT_DOWNLOAD = 100 * 1024 * 1024;
+
+/** Downloads one part, but only if the message really has a part with that number. */
+export async function getAttachment(client: ImapFlow, folder: string, uid: number, selector: { part?: string; contentId?: string }): Promise<AttachmentContent> {
+  return locked(client, folder, async () => {
+    const fetched = await fetchOne(client, folder, uid);
+    const candidates: AttachmentInfo[] = [...fetched.structure.attachments, ...fetched.structure.inline];
+    const info = selector.contentId
+      ? fetched.structure.inline.find((i) => i.contentId === selector.contentId)
+      : candidates.find((a) => a.part === selector.part);
+    if (!info) throw new HttpError(404, "attachment_not_found", "That attachment is not part of this message.");
+    const body = await downloadBuffer(client, uid, info.part, MAX_ATTACHMENT_DOWNLOAD);
+    return { info: { part: info.part, filename: info.filename, contentType: info.contentType, size: body.length }, body };
+  });
+}
+
+/* --------------------------------- Actions -------------------------------- */
+
+export interface ActionRequest {
+  folder: string;
+  uids: number[];
+  action: MessageAction;
+  target?: string;
+}
+
+export async function performAction(client: ImapFlow, req: ActionRequest): Promise<{ affected: number; destination?: string }> {
+  const { folder, uids, action } = req;
+  const opts = { uid: true };
+  const affected = uids.length;
+
+  const move = async (destination: string) => {
+    if (destination === folder) return { affected: 0, destination };
+    await locked(client, folder, () => client.messageMove(uids, destination, opts));
+    return { affected, destination };
+  };
+
+  switch (action) {
+    case "read":
+      await locked(client, folder, () => client.messageFlagsAdd(uids, ["\\Seen"], opts));
+      return { affected };
+    case "unread":
+      await locked(client, folder, () => client.messageFlagsRemove(uids, ["\\Seen"], opts));
+      return { affected };
+    case "flag":
+      await locked(client, folder, () => client.messageFlagsAdd(uids, ["\\Flagged"], opts));
+      return { affected };
+    case "unflag":
+      await locked(client, folder, () => client.messageFlagsRemove(uids, ["\\Flagged"], opts));
+      return { affected };
+    case "archive":
+      return move(await folderForRole(client, "archive"));
+    case "junk":
+      // Dovecot trains the spam filter when a message enters or leaves Junk.
+      return move(await folderForRole(client, "junk"));
+    case "notjunk":
+      return move("INBOX");
+    case "delete": {
+      const trash = await folderForRole(client, "trash");
+      const folders = (await client.list()).map(toFolder);
+      const here = folders.find((f) => f.path === folder);
+      const insideTrash = folder === trash || (here ? folder.startsWith(`${trash}${here.delimiter}`) : false);
+      if (insideTrash) {
+        // Already in Trash: this is the permanent delete.
+        await locked(client, folder, () => client.messageDelete(uids, opts));
+        return { affected };
+      }
+      return move(trash);
+    }
+    case "move":
+    case "copy": {
+      if (!req.target) throw new HttpError(400, "missing_target", "Choose a folder first.");
+      const target = await findFolder(client, req.target);
+      if (!target.selectable) throw new HttpError(400, "invalid_target", "That folder cannot hold messages. Choose another one.");
+      if (action === "move") return move(target.path);
+      await locked(client, folder, () => client.messageCopy(uids, target.path, opts));
+      return { affected, destination: target.path };
+    }
+  }
+}
+
+/**
+ * Stores a finished message in a folder (a draft, or the copy of something just sent)
+ * and returns its UID there, or null if the server will not say.
+ */
+export async function appendMessage(client: ImapFlow, folder: string, raw: Buffer, flags: string[], messageId: string): Promise<number | null> {
+  const result = await client.append(folder, raw, flags, new Date());
+  if (result && result.uid) return result.uid;
+  // Without the UIDPLUS extension the server does not report the new UID; look the message up instead.
+  return locked(client, folder, async () => {
+    const found = (await client.search({ header: { "message-id": messageId } }, { uid: true })) || [];
+    return found.length > 0 ? Math.max(...found) : null;
+  }).catch(() => null);
+}
+
+/** Reads one header of one message, unfolded. Empty when the header is absent. */
+export async function getHeader(client: ImapFlow, folder: string, uid: number, name: string): Promise<string> {
+  return locked(client, folder, async () => {
+    const row = await client.fetchOne(String(uid), { uid: true, headers: [name] }, { uid: true });
+    return row ? readHeader(row.headers, name) : "";
+  });
+}
+
+export async function deleteMessages(client: ImapFlow, folder: string, uids: number[]): Promise<void> {
+  await locked(client, folder, () => client.messageDelete(uids, { uid: true }));
+}
+
+export async function addFlags(client: ImapFlow, folder: string, uids: number[], flags: string[]): Promise<void> {
+  await locked(client, folder, () => client.messageFlagsAdd(uids, flags, { uid: true }));
+}
