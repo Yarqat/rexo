@@ -1,0 +1,151 @@
+import { A, Callout, DocPage, H2, H3, List, Mono, P, Table } from "@/components/docs";
+import { pageMeta } from "@/lib/seo";
+
+export const metadata = pageMeta({
+  title: "Webmail and mail apps: IMAP and SMTP settings",
+  description:
+    "Use Rexo.email webmail in the browser, and set up Apple Mail, Outlook, Thunderbird, iPhone and Android with the right IMAP and SMTP settings: port 993 SSL, port 465 SSL or 587 STARTTLS, full address as username.",
+  path: "/docs/webmail",
+});
+
+export default function Webmail() {
+  return (
+    <DocPage
+      href="/docs/webmail"
+      title="Webmail and mail apps"
+      lede="Every mailbox can be read in the browser at https://<your hostname>/, and in any phone or desktop mail app that speaks IMAP and SMTP."
+    >
+      <H2 id="sign-in">Signing in to webmail</H2>
+      <P>
+        Open <Mono>https://mail.example.org/</Mono> (your server&apos;s hostname) and sign in with the{" "}
+        <strong>full email address</strong> and the mailbox&apos;s password. You stay signed in for 12 hours after your
+        last activity, also across browser restarts. Sign out from the gear menu at the bottom of the folder list.
+      </P>
+      <List
+        items={[
+          "People cannot reset their own password. Whoever manages the mail sets a new one in the admin panel (Mailboxes, Manage, Set new password).",
+          "After 8 wrong passwords for one address within 15 minutes, sign-in waits for a few minutes before trying again.",
+          "A mailbox whose sign-in has been switched off is refused with the same message as a wrong password.",
+        ]}
+      />
+
+      <H2 id="features">What webmail does today</H2>
+      <Table
+        head={["Area", "What you can do"]}
+        rows={[
+          ["Folders", "Inbox, Drafts, Sent, Archive, Junk and Trash, with unread counts. Create, rename and delete your own folders. Empty Junk and Trash."],
+          ["Reading", "Conversations grouped by reply, 50 messages per page. HTML mail is shown safely with scripts disabled. Remote images are blocked until you choose Load images for that message, so senders cannot tell you opened it. Attachments download with a click."],
+          ["Writing", "Rich text or plain text, To, Cc and Bcc, up to 100 recipients. Drafts save themselves a few seconds after you stop typing. Reply, Reply all and Forward, with attachments carried over."],
+          ["Attachments", "Up to 17 MB in total per message, by the paperclip or drag and drop. The server accepts messages up to 25 MB; the gap leaves room for the way attachments are encoded."],
+          ["Organising", "Archive, delete to Trash, move to a folder, star, mark read or unread, on one message or a selection. In Trash, Delete for good removes a message permanently, without asking."],
+          ["Spam", "Report as junk moves a message to Junk; Not junk moves it back. Both teach the spam filter."],
+          ["Search", "Searches the current folder on the server. More search options: from, to, subject, message text, dates, unread only, starred only."],
+          ["Settings", "Your name as people see it, a plain-text signature, theme (match device, light or dark), comfortable or compact list, and the settings for mail apps."],
+          ["Keyboard", <>Press <Mono key="k">?</Mono> for the shortcuts: J and K to move, C to write, R to reply, E to archive, / to search, G then I for the inbox, and more.</>],
+          ["Phones", "One pane with a folder drawer on a phone, two on a tablet, three on a wide screen."],
+        ]}
+      />
+      <P>New mail is checked every minute, and the browser tab shows the unread count. There are no push notifications.</P>
+
+      <H3 id="not-yet">Not in webmail yet</H3>
+      <P>
+        Changing your own password, choosing a different From address, contact suggestions, storage usage, filters and
+        rules, vacation replies, forwarding, calendar and contacts are not in this release. Vacation replies,
+        forwarding, filters, calendar and contacts are planned for a later release.
+      </P>
+
+      <H2 id="apps">Mail app settings</H2>
+      <P>
+        In webmail, <strong>Settings</strong> has a &quot;Set up a mail app&quot; card with these values filled in for
+        your server, each with a copy button. They are the same for every mailbox:
+      </P>
+      <Table
+        head={["", "Server", "Port", "Security"]}
+        rows={[
+          ["Incoming mail (IMAP)", <Mono key="1">mail.example.org</Mono>, "993", "SSL/TLS"],
+          ["Outgoing mail (SMTP)", <Mono key="2">mail.example.org</Mono>, "465", "SSL/TLS"],
+          ["Outgoing, alternative", <Mono key="3">mail.example.org</Mono>, "587", "STARTTLS"],
+        ]}
+      />
+      <List
+        items={[
+          <><strong>Username</strong>: the full email address, such as <Mono>hana@example.org</Mono>, for both incoming and outgoing.</>,
+          <><strong>Password</strong>: the mailbox&apos;s password, the same one used in webmail. Outgoing mail needs sign-in too (&quot;my outgoing server requires authentication&quot;).</>,
+          <>Use your server&apos;s hostname, not your domain, unless the two are the same.</>,
+          "Choose IMAP, not POP. POP is not offered.",
+          "Unencrypted connections are refused: passwords only travel over encrypted connections.",
+        ]}
+      />
+      <Callout title="If the app complains about the certificate">
+        A trusted certificate is issued automatically once the hostname points to the server. Until then the server
+        uses a temporary one that apps warn about. Run <Mono>sudo rexo status</Mono> to see which is in use.
+      </Callout>
+
+      <H3 id="apple">Apple Mail on a Mac, and iPhone or iPad</H3>
+      <List
+        ordered
+        items={[
+          "Mac: Mail, then Mail menu, Add Account, Other Mail Account. iPhone or iPad: Settings, Apps, Mail, Mail Accounts, Add Account, Other, Add Mail Account.",
+          "Enter your name, the full email address and the password.",
+          "If it asks for more, choose IMAP and enter the hostname as both the incoming and outgoing server, with the full address as the username for both.",
+          "If it still cannot connect, open the account's server settings and set the ports by hand: 993 with SSL for incoming, 465 with SSL (or 587) for outgoing.",
+        ]}
+      />
+      <P>Menu names move between Apple versions; look for adding an &quot;Other&quot; mail account.</P>
+
+      <H3 id="outlook">Outlook</H3>
+      <List
+        ordered
+        items={[
+          "Add an account and enter the email address. Open the advanced options and choose to set the account up manually.",
+          "Choose IMAP as the account type.",
+          "Incoming: the hostname, port 993, encryption SSL/TLS. Outgoing: the hostname, port 465 with SSL/TLS, or 587 with STARTTLS.",
+          "Enter the password. If Outlook asks for a separate outgoing user name, use the full address again.",
+        ]}
+      />
+
+      <H3 id="thunderbird">Thunderbird</H3>
+      <List
+        ordered
+        items={[
+          "Add a new email account and enter your name, the full address and the password.",
+          "If Thunderbird does not find the settings by itself, choose Configure manually.",
+          "Incoming: IMAP, the hostname, port 993, SSL/TLS, normal password. Outgoing: SMTP, the hostname, port 465 with SSL/TLS (or 587 with STARTTLS), normal password.",
+          "Username: the full address, for both.",
+        ]}
+      />
+
+      <H3 id="android">Android</H3>
+      <P>
+        In Gmail or another mail app on Android, add an account of type &quot;Other&quot; and choose Personal (IMAP).
+        Enter the full address and password, then the hostname with port 993 and SSL/TLS for incoming, and port 465 with
+        SSL/TLS (or 587 with STARTTLS) for outgoing. Keep &quot;Require sign-in&quot; on for outgoing mail.
+      </P>
+
+      <H2 id="limits">Sending limits</H2>
+      <List
+        items={[
+          "Each mailbox can send a burst of up to 100 messages, then about 200 an hour. A message over the limit is held back with a temporary error, and the mail app tries again later, so nothing is lost.",
+          "A message can be up to 25 MB, attachments included after encoding.",
+          "You can send from the mailbox's own address, or from an alias that delivers straight to the mailbox. Other From addresses are refused.",
+          "A domain must be verified before its mailboxes can send.",
+        ]}
+      />
+
+      <H2 id="spam">Spam filtering</H2>
+      <P>
+        Incoming mail is scored by the spam filter. Mail that looks like spam is delivered to Junk; mail that scores
+        very badly is refused while the sender is still connected, so their server tells them and nothing disappears
+        silently. Moving a message into Junk, or out of it, from webmail or any mail app teaches the filter. Virus
+        scanning is available when the server was installed with <Mono>--antivirus</Mono>.
+      </P>
+      <P>
+        Mail apps that support ManageSieve can store filter rules on the server through port 4190. Webmail has no rule
+        editor yet.
+      </P>
+      <P>
+        Problems signing in? See <A href="/docs/troubleshooting#mail-sign-in">Troubleshooting</A>.
+      </P>
+    </DocPage>
+  );
+}

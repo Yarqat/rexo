@@ -233,10 +233,10 @@ export default function Home() {
               url: site.url,
               applicationCategory: "CommunicationApplication",
               applicationSubCategory: "Email server",
-              operatingSystem: "Linux (Ubuntu 24.04 LTS, Debian 12, Debian 13)",
+              operatingSystem: "Linux (Debian, Ubuntu, RHEL family, Fedora, Amazon Linux 2023, openSUSE, SLES, Arch, Alpine)",
               license: "https://www.gnu.org/licenses/agpl-3.0.html",
               isAccessibleForFree: true,
-              creativeWorkStatus: "Pre-release",
+              creativeWorkStatus: site.stage,
               offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
               featureList: [
                 "Self-hosted email for unlimited domains",

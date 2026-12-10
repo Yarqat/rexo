@@ -1,139 +1,434 @@
-import { Callout, Code, DocPage, H2, List, Mono, P, Table } from "@/components/docs";
+import { A, Callout, Code, DocPage, H2, H3, Later, List, Mono, P, Table } from "@/components/docs";
 import { pageMeta } from "@/lib/seo";
 
 export const metadata = pageMeta({
-  title: "API and integrations",
+  title: "API reference",
   description:
-    "Connect your own apps to Rexo.email: the REST API for domains, mailboxes and campaigns, sending mail from your application, signed webhooks, and verification-service connectors.",
+    "The Rexo.email REST API: base URL, API tokens and browser sessions, errors, pagination, rate limits, and every endpoint for organisations, domains, mailboxes, aliases, administrators, tokens, the queue and the audit log.",
   path: "/docs/api",
 });
+
+type Field = [name: string, type: string, note: string];
+type Endpoint = {
+  method: "GET" | "POST" | "PATCH" | "DELETE";
+  path: string;
+  who: string;
+  does: string;
+  query?: Field[];
+  body?: Field[];
+  returns: string;
+};
+type Group = {
+  id: string;
+  title: string;
+  intro: string;
+  object?: { name: string; fields: Field[] };
+  endpoints: Endpoint[];
+  example: { label: string; code: string };
+};
+
+const ANY = "Any administrator";
+const OWNER = "Server owner";
+const MANAGERS = "Server owner, organisation administrator";
+const PAGING: Field[] = [
+  ["page", "integer", "Page number, from 1. Default 1"],
+  ["pageSize", "integer", "Items per page, 1 to 100. Default 25"],
+  ["q", "string", "Free-text search"],
+];
+
+const groups: Group[] = [
+  {
+    id: "system",
+    title: "System",
+    intro: "Health and totals. The health check and the OpenAPI document need no credentials.",
+    endpoints: [
+      { method: "GET", path: "/health", who: "Anyone", does: "Whether the API can reach its database and Redis.", returns: "{ status: \"ok\", version }. Answers 503 with status \"degraded\" when either is unreachable." },
+      { method: "GET", path: "/openapi.json", who: "Anyone", does: "The OpenAPI 3.1 description of this API, generated from the running server.", returns: "The OpenAPI document." },
+      { method: "GET", path: "/services", who: OWNER, does: "Whether each mail service answers.", returns: "An array of { name, status (\"up\" or \"down\"), detail, checkedAt } for postgres, redis, postfix, dovecot, rspamd and clamav." },
+      { method: "GET", path: "/stats/overview", who: ANY, does: "Totals over what the caller administers.", returns: "{ organizations, domains, mailboxes, storageUsedMb, usageUpdatedAt, queueSize }. storageUsedMb is null when usage figures are missing or more than 30 minutes old; null never means empty. queueSize is null for anyone but a server owner, or when the queue cannot be reached." },
+    ],
+    example: { label: "Check the API", code: `curl https://mail.example.org/api/v1/health` },
+  },
+  {
+    id: "auth",
+    title: "Sign-in and two-step",
+    intro: "Used by the admin panel. Scripts normally use an API token instead. Two-step setup can only be done from a browser session.",
+    endpoints: [
+      {
+        method: "POST", path: "/auth/login", who: "Anyone", does: "Sign in. Sets the rexo_session and rexo_csrf cookies.",
+        body: [["email", "string", "Required"], ["password", "string", "Required"], ["totp", "string", "The 6-digit code, or a recovery code, when two-step sign-in is on"]],
+        returns: "{ admin, roles }. 401 with mfaRequired: true and code mfa_required when a code is needed; 401 invalid_mfa_code; 401 invalid_credentials; 403 account_disabled; 429 too_many_attempts after 5 failures in 15 minutes.",
+      },
+      { method: "POST", path: "/auth/logout", who: ANY, does: "End the current session.", returns: "{ ok: true }" },
+      { method: "GET", path: "/auth/me", who: ANY, does: "The signed-in administrator.", returns: "{ admin: { id, email, name, disabled, mfaEnabled, createdAt, lastLoginAt }, roles: [{ role, organizationId, domainId }] }" },
+      { method: "POST", path: "/auth/mfa/enroll", who: `${ANY}, browser session only`, does: "Start two-step setup.", returns: "{ otpauthUrl, secret } to show as a QR code or type into an authenticator app." },
+      { method: "POST", path: "/auth/mfa/confirm", who: `${ANY}, browser session only`, does: "Finish two-step setup with a code from the app.", body: [["code", "string", "Required. The 6-digit code"]], returns: "{ mfaEnabled: true, recoveryCodes: [...] }. The recovery codes are shown only in this response; each signs in once." },
+      { method: "DELETE", path: "/auth/mfa", who: `${ANY}, browser session only`, does: "Turn off two-step sign-in for yourself.", returns: "{ ok: true }" },
+    ],
+    example: { label: "Who am I?", code: `curl https://mail.example.org/api/v1/auth/me \\
+  -H "Authorization: Bearer $REXO_TOKEN"` },
+  },
+  {
+    id: "organizations",
+    title: "Organisations",
+    intro: "Companies or clients hosted on the server. Each has its own domains, mailboxes and administrators.",
+    object: { name: "Organisation", fields: [["id", "uuid", ""], ["name", "string", ""], ["slug", "string", "Short name for links"], ["suspended", "boolean", "Stops sign-in, sending and delivery for all its domains"], ["createdAt", "date-time", ""], ["counts", "object", "{ domains, mailboxes }"]] },
+    endpoints: [
+      { method: "GET", path: "/organizations", who: ANY, does: "Organisations the caller administers.", query: PAGING, returns: "A page of organisations." },
+      { method: "POST", path: "/organizations", who: OWNER, does: "Add an organisation.", body: [["name", "string", "Required, up to 120 characters"], ["slug", "string", "Lowercase letters, numbers and hyphens. Made from the name when left out"]], returns: "The organisation. 409 slug_taken." },
+      { method: "GET", path: "/organizations/{id}", who: ANY, does: "One organisation.", returns: "The organisation." },
+      { method: "PATCH", path: "/organizations/{id}", who: MANAGERS, does: "Rename. Only a server owner can change the slug or suspend.", body: [["name", "string", ""], ["slug", "string", "Owner only"], ["suspended", "boolean", "Owner only"]], returns: "The organisation." },
+      { method: "DELETE", path: "/organizations/{id}", who: OWNER, does: "Delete an organisation that has no domains.", returns: "{ ok: true }. 409 organization_not_empty while it has domains." },
+    ],
+    example: { label: "Add an organisation", code: `curl -X POST https://mail.example.org/api/v1/organizations \\
+  -H "Authorization: Bearer $REXO_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"name": "Novak Bakery"}'` },
+  },
+  {
+    id: "domains",
+    title: "Domains",
+    intro: "A new domain starts as pending. It receives and sends mail only after its ownership TXT record has been verified. A DKIM key is created with the domain.",
+    object: {
+      name: "Domain",
+      fields: [
+        ["id", "uuid", ""], ["organizationId", "uuid", ""], ["name", "string", "Lowercase; international names as punycode"], ["displayName", "string", "The name as people read it"],
+        ["status", "string", "pending, verified or suspended"], ["verificationToken", "string", ""], ["verification", "object", "{ name, value } of the TXT record that proves ownership"],
+        ["verifiedAt", "date-time | null", ""], ["defaultQuotaMb", "integer", "Space for new mailboxes; 0 is unlimited"], ["catchAllEnabled", "boolean", "Whether a catch-all alias is allowed"],
+        ["dkimSelector", "string | null", "Selector of the current DKIM key"], ["createdAt", "date-time", ""], ["counts", "object", "{ mailboxes, aliases }"],
+      ],
+    },
+    endpoints: [
+      { method: "GET", path: "/domains", who: ANY, does: "Domains the caller can see.", query: [...PAGING, ["organizationId", "uuid", "Only this organisation"], ["status", "string", "pending, verified or suspended"]], returns: "A page of domains." },
+      { method: "POST", path: "/domains", who: MANAGERS, does: "Add a domain.", body: [["name", "string", "Required, for example example.org"], ["organizationId", "uuid", "Required unless the caller administers exactly one organisation"], ["defaultQuotaMb", "integer", "0 to 1048576. 0 is unlimited"]], returns: "The domain. 409 domain_exists." },
+      { method: "GET", path: "/domains/{id}", who: ANY, does: "One domain.", returns: "The domain." },
+      { method: "PATCH", path: "/domains/{id}", who: MANAGERS, does: "Change settings, suspend or resume.", body: [["defaultQuotaMb", "integer", "0 to 1048576"], ["suspended", "boolean", "Suspend (true) or resume (false). Data is kept"], ["status", "string", "Another way to suspend (\"suspended\") or resume (\"verified\" or \"pending\"). Cannot mark a domain verified"], ["catchAllEnabled", "boolean", "Allow a catch-all alias. Off by default"]], returns: "The domain." },
+      { method: "DELETE", path: "/domains/{id}", who: MANAGERS, does: "Delete a domain. Refused while it has mailboxes or aliases unless force=true. Stored mail stays on the server's disk.", query: [["force", "boolean", "Also delete its mailboxes and aliases"]], returns: "{ ok, mailKeptOnDisk, maildir, mailboxesDeleted, message }. maildir is the folder under /var/vmail that still holds the mail. 409 domain_not_empty." },
+      { method: "POST", path: "/domains/{id}/verify", who: ANY, does: "Check the ownership record now.", returns: "The domain plus { verified, found, message }. Always 200; read verified for the outcome." },
+      { method: "GET", path: "/domains/{id}/dns", who: ANY, does: "Live check of MX, SPF, DKIM, DMARC and reverse DNS.", returns: "{ records: [{ type, recordType, name, expected, found, status (ok, missing or mismatch), help, lookupFailed }], checkedAt }" },
+      { method: "POST", path: "/domains/{id}/dkim/rotate", who: MANAGERS, does: "Create a new DKIM key and selector. The old key is kept for 7 days.", returns: "{ selector, record: { name, value }, previousSelector, previousExpiresAt, message }" },
+    ],
+    example: { label: "Add a domain, then check its DNS", code: `curl -X POST https://mail.example.org/api/v1/domains \\
+  -H "Authorization: Bearer $REXO_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"name": "example.org", "defaultQuotaMb": 2048}'
+
+curl https://mail.example.org/api/v1/domains/<id>/dns \\
+  -H "Authorization: Bearer $REXO_TOKEN"` },
+  },
+  {
+    id: "mailboxes",
+    title: "Mailboxes",
+    intro: "Domain administrators can manage mailboxes on their own domains.",
+    object: {
+      name: "Mailbox",
+      fields: [
+        ["id", "uuid", ""], ["domainId", "uuid", ""], ["address", "string", "Full lowercase address"], ["localPart", "string", "The part before the @"], ["displayName", "string", ""],
+        ["quotaMb", "integer", "Space limit; 0 is unlimited"], ["usedMb", "number | null", "Mail stored, in MB to one decimal place. Null when not known (figures missing or more than 30 minutes old, or the mailbox is newer than the last count). Null never means empty"],
+        ["usageUpdatedAt", "date-time | null", "When usage was last counted"], ["canLogin", "boolean", "The mailbox's own switch. Sign-in is also blocked while its domain or organisation is suspended"],
+        ["canSend", "boolean", "The mailbox's own switch. Sending is also blocked while its domain is unverified or suspended"], ["createdAt", "date-time", ""],
+      ],
+    },
+    endpoints: [
+      { method: "GET", path: "/mailboxes", who: ANY, does: "Mailboxes the caller can see.", query: [...PAGING, ["domainId", "uuid", "Only this domain"], ["organizationId", "uuid", "Only this organisation"]], returns: "A page of mailboxes." },
+      { method: "POST", path: "/mailboxes", who: ANY, does: "Create a mailbox.", body: [["domainId", "uuid", "Required"], ["localPart", "string", "Required. The part before the @"], ["password", "string", "Required. 10 to 72 characters"], ["displayName", "string", "Up to 120 characters"], ["quotaMb", "integer", "0 to 1048576. Defaults to the domain's default"]], returns: "The mailbox. 409 address_taken if the address is already a mailbox or an alias." },
+      { method: "GET", path: "/mailboxes/{id}", who: ANY, does: "One mailbox.", returns: "The mailbox." },
+      { method: "PATCH", path: "/mailboxes/{id}", who: ANY, does: "Change name, space or access.", body: [["displayName", "string", ""], ["quotaMb", "integer", "0 to 1048576"], ["canLogin", "boolean", "False blocks webmail, IMAP and sending. Mail is still delivered"], ["canSend", "boolean", "False blocks sending only"]], returns: "The mailbox." },
+      { method: "POST", path: "/mailboxes/{id}/password", who: ANY, does: "Set a new password.", body: [["password", "string", "Required. 10 to 72 characters"]], returns: "{ ok: true }" },
+      { method: "DELETE", path: "/mailboxes/{id}", who: ANY, does: "Delete the mailbox. It can no longer sign in or receive mail; its stored mail stays on the server's disk.", returns: "{ ok, mailKeptOnDisk, maildir, message }. maildir is the folder under /var/vmail that still holds the mail." },
+    ],
+    example: { label: "Create a mailbox", code: `curl -X POST https://mail.example.org/api/v1/mailboxes \\
+  -H "Authorization: Bearer $REXO_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "domainId": "<domain id>",
+    "localPart": "hana",
+    "displayName": "Hana Novak",
+    "password": "a long unique password",
+    "quotaMb": 5120
+  }'` },
+  },
+  {
+    id: "aliases",
+    title: "Aliases",
+    intro: "Extra addresses that deliver to one or more other addresses. Aliases that would loop are refused.",
+    object: { name: "Alias", fields: [["id", "uuid", ""], ["domainId", "uuid", ""], ["source", "string", "Full address, or \"@domain\" for a catch-all"], ["destinations", "string[]", "Where mail is delivered"], ["catchAll", "boolean", ""], ["createdAt", "date-time", ""]] },
+    endpoints: [
+      { method: "GET", path: "/aliases", who: ANY, does: "Aliases the caller can see.", query: [...PAGING, ["domainId", "uuid", "Only this domain"], ["organizationId", "uuid", "Only this organisation"]], returns: "A page of aliases." },
+      { method: "POST", path: "/aliases", who: ANY, does: "Create an alias.", body: [["domainId", "uuid", "Required"], ["source", "string", "The alias: \"sales\" or \"sales@example.org\". \"*\" or \"@example.org\" is a catch-all, which the domain must allow first"], ["localPart", "string", "Same as source given as the part before the @. Send one or the other"], ["destinations", "string[]", "Required. 1 to 50 full addresses"]], returns: "The alias. 400 catch_all_disabled, 400 alias_loop, 409 address_taken." },
+      { method: "DELETE", path: "/aliases/{id}", who: ANY, does: "Delete an alias.", returns: "{ ok: true }" },
+    ],
+    example: { label: "Create an alias", code: `curl -X POST https://mail.example.org/api/v1/aliases \\
+  -H "Authorization: Bearer $REXO_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"domainId": "<domain id>", "source": "sales", "destinations": ["hana@example.org", "tomas@example.org"]}'` },
+  },
+  {
+    id: "admins",
+    title: "Administrators",
+    intro: "People who can sign in to the admin panel, with their roles. Anyone may change their own name and password; everything else needs a server owner or organisation administrator.",
+    object: { name: "Administrator", fields: [["id", "uuid", ""], ["email", "string", ""], ["name", "string", ""], ["disabled", "boolean", ""], ["mfaEnabled", "boolean", "Whether two-step sign-in is on"], ["createdAt", "date-time", ""], ["lastLoginAt", "date-time | null", ""], ["roles", "array", "[{ role, organizationId, domainId }]"]] },
+    endpoints: [
+      { method: "GET", path: "/admins", who: MANAGERS, does: "Administrators the caller may manage.", query: PAGING, returns: "A page of administrators." },
+      { method: "POST", path: "/admins", who: MANAGERS, does: "Add an administrator.", body: [["email", "string", "Required"], ["name", "string", "Required"], ["password", "string", "Required. 10 to 200 characters"], ["roles", "array", "Required. One or more { role, organizationId, domainId }: role is owner, org_admin or domain_admin; org_admin needs organizationId; domain_admin needs domainId. Only an owner can grant owner"]], returns: "The administrator. 409 email_taken." },
+      { method: "PATCH", path: "/admins/{id}", who: `${ANY} for their own name and password; otherwise ${MANAGERS.toLowerCase()}`, does: "Change an administrator.", body: [["name", "string", ""], ["password", "string", "New password. Changing your own also needs currentPassword"], ["currentPassword", "string", ""], ["disabled", "boolean", "Turn the account off or on. Not for yourself"], ["roles", "array", "Replaces all roles. Not for yourself"], ["resetMfa", "boolean", "Remove two-step sign-in, for someone who lost their device. Not for yourself"]], returns: "The administrator. 409 last_owner if this would leave no active owner." },
+      { method: "DELETE", path: "/admins/{id}", who: MANAGERS, does: "Delete an administrator. Not yourself, and not the last active owner.", returns: "{ ok: true }" },
+    ],
+    example: { label: "Change your own password", code: `curl -X PATCH https://mail.example.org/api/v1/admins/<your id> \\
+  -H "Authorization: Bearer $REXO_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"currentPassword": "the old one", "password": "a new long password"}'` },
+  },
+  {
+    id: "tokens",
+    title: "API tokens",
+    intro: "Each administrator's own tokens. A token cannot create tokens, so creation must be done while signed in to the admin panel.",
+    object: { name: "Token", fields: [["id", "uuid", ""], ["name", "string", ""], ["prefix", "string", "First characters, to tell tokens apart"], ["createdAt", "date-time", ""], ["lastUsedAt", "date-time | null", ""], ["expiresAt", "date-time | null", ""]] },
+    endpoints: [
+      { method: "GET", path: "/api-tokens", who: ANY, does: "Your tokens. Token values are never listed.", query: PAGING, returns: "A page of tokens." },
+      { method: "POST", path: "/api-tokens", who: `${ANY}, browser session only`, does: "Create a token that acts with your roles.", body: [["name", "string", "Required, up to 80 characters"], ["expiresAt", "date-time", "Optional. When it stops working"]], returns: "The token plus token, the value itself, shown only in this response. 409 too_many_tokens above 50." },
+      { method: "DELETE", path: "/api-tokens/{id}", who: ANY, does: "Delete one of your tokens. It stops working at once.", returns: "{ ok: true }" },
+    ],
+    example: { label: "List your tokens", code: `curl https://mail.example.org/api/v1/api-tokens \\
+  -H "Authorization: Bearer $REXO_TOKEN"` },
+  },
+  {
+    id: "queue",
+    title: "Mail queue",
+    intro: "Messages waiting to be delivered. Server owner only, because the queue holds every organisation's mail. Answers 502 queue_unavailable when the mail service cannot be reached.",
+    object: { name: "Queue item", fields: [["id", "string", "Postfix queue id"], ["queueName", "string", "active, deferred, hold or incoming"], ["sender", "string", ""], ["recipients", "array", "[{ address, delayReason }]"], ["size", "integer", "Bytes"], ["arrivedAt", "date-time | null", ""], ["reason", "string | null", "The first delay reason, as a one-line summary"]] },
+    endpoints: [
+      { method: "GET", path: "/queue", who: OWNER, does: "Waiting messages, oldest first.", query: PAGING, returns: "A page of queue items." },
+      { method: "POST", path: "/queue/flush", who: OWNER, does: "Try delivering everything now.", returns: "{ ok: true }" },
+      { method: "POST", path: "/queue/{id}/retry", who: OWNER, does: "Try delivering one message now.", returns: "{ ok: true }" },
+      { method: "DELETE", path: "/queue/{id}", who: OWNER, does: "Remove a message. It will not be delivered and the sender is not told.", returns: "{ ok: true }" },
+    ],
+    example: { label: "See what is waiting", code: `curl https://mail.example.org/api/v1/queue \\
+  -H "Authorization: Bearer $REXO_TOKEN"` },
+  },
+  {
+    id: "audit",
+    title: "Audit log",
+    intro: "Every sign-in and change, newest first. Server owners see everything; organisation administrators see their organisation's events.",
+    object: { name: "Event", fields: [["id", "string", ""], ["at", "date-time", ""], ["actor", "string", "Email of who did it, or system or setup"], ["actorId", "uuid | null", ""], ["action", "string", "For example mailbox.create"], ["target", "string", "What it was done to"], ["targetType", "string | null", ""], ["targetId", "string | null", ""], ["organizationId", "uuid | null", ""], ["ip", "string | null", ""]] },
+    endpoints: [
+      { method: "GET", path: "/audit", who: MANAGERS, does: "Search the audit log.", query: [...PAGING, ["action", "string", "An action such as mailbox.create, or a prefix such as mailbox.*"], ["from", "date-time", "Events at or after"], ["to", "date-time", "Events at or before"]], returns: "A page of events." },
+    ],
+    example: { label: "Mailbox changes this month", code: `curl "https://mail.example.org/api/v1/audit?action=mailbox.*&from=2026-12-01T00:00:00Z" \\
+  -H "Authorization: Bearer $REXO_TOKEN"` },
+  },
+  {
+    id: "setup",
+    title: "First-time setup",
+    intro: "Used once by the setup wizard. The token is the one in the installer's setup link.",
+    endpoints: [
+      { method: "GET", path: "/setup/status", who: "Anyone", does: "Whether setup still has to be done.", returns: "{ needsSetup }" },
+      { method: "POST", path: "/setup/bootstrap", who: "Anyone with the setup token", does: "Create the owner account and first organisation, and sign the owner in.", body: [["token", "string", "Required"], ["name", "string", "Required"], ["email", "string", "Required"], ["password", "string", "Required. 10 to 200 characters"], ["organizationName", "string", "Required"]], returns: "{ admin, roles, organization: { id, name, slug } }. 409 setup_already_done afterwards." },
+    ],
+    example: { label: "Is setup done?", code: `curl https://mail.example.org/api/v1/setup/status` },
+  },
+];
+
+const methodColour: Record<Endpoint["method"], string> = {
+  GET: "bg-mint-tint text-mint",
+  POST: "bg-brand-tint text-brand-text",
+  PATCH: "bg-sun-tint text-warn",
+  DELETE: "bg-blush text-ink",
+};
+
+function Fields({ rows }: { rows: Field[] }) {
+  return <Table head={["Field", "Type", "Notes"]} rows={rows.map(([n, t, d]) => [<Mono key="n">{n}</Mono>, t, d])} />;
+}
+
+function EndpointBlock({ e }: { e: Endpoint }) {
+  return (
+    <section className="grid gap-3 rounded-2xl border border-line p-4 sm:p-5">
+      <p className="flex flex-wrap items-center gap-2">
+        <span className={`label rounded-md px-2 py-0.5 text-[0.7rem] ${methodColour[e.method]}`}>{e.method}</span>
+        <code className="font-mono text-[0.95rem] font-semibold">/api/v1{e.path}</code>
+      </p>
+      <p className="prose-body text-ink/85">{e.does}</p>
+      <p className="text-sm text-muted">
+        <span className="font-semibold text-ink/80">Who:</span> {e.who}
+      </p>
+      {e.query && (
+        <>
+          <p className="text-sm font-semibold text-ink/80">Query parameters</p>
+          <Fields rows={e.query} />
+        </>
+      )}
+      {e.body && (
+        <>
+          <p className="text-sm font-semibold text-ink/80">Request body (JSON)</p>
+          <Fields rows={e.body} />
+        </>
+      )}
+      <p className="text-sm text-muted">
+        <span className="font-semibold text-ink/80">Returns:</span> {e.returns}
+      </p>
+    </section>
+  );
+}
 
 export default function Api() {
   return (
     <DocPage
       href="/docs/api"
-      title="API and integrations"
-      lede="Anything you can do in the admin panel, your own software can do too. Create mailboxes from your sign-up flow, send mail from your app, and get told the moment something changes."
-      planned
+      title="API reference"
+      lede="Everything the admin panel does goes through this API, so your own scripts can do the same: create mailboxes from your sign-up flow, check DNS, or keep an eye on the queue."
     >
-      <H2 id="overview">What you can connect</H2>
-      <Table
-        head={["You want to", "Use"]}
-        rows={[
-          ["Create domains, mailboxes and aliases from your own system", "The REST API"],
-          ["Send receipts, alerts and password resets from your app", "Authenticated sending, over SMTP today in any language"],
-          ["Add subscribers and start campaigns from your site", "The REST API"],
-          ["React when a domain is verified, a quota fills or a backup fails", "Webhooks"],
-          ["Check addresses before sending", "A verification connector such as ZeroBounce"],
-        ]}
-      />
-
-      <H2 id="rest">The REST API</H2>
-      <P>
-        The API lives on your own server under <Mono>/api/v1</Mono> and speaks JSON. It is described by an OpenAPI
-        document served alongside it, so you can generate a client for your language.
-      </P>
-      <Code label="List the domains in an organisation">{`curl https://mail.yourdomain.com/api/v1/domains \\
-  -H "Authorization: Bearer $REXO_TOKEN"`}</Code>
-      <Code label="Create a mailbox">{`curl -X POST https://mail.yourdomain.com/api/v1/mailboxes \\
-  -H "Authorization: Bearer $REXO_TOKEN" \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "address": "hana@yourdomain.com",
-    "displayName": "Hana Novak",
-    "quotaMb": 5120,
-    "invite": true
-  }'`}</Code>
-      <P>Planned resources:</P>
-      <Table
-        head={["Path", "What it manages"]}
-        rows={[
-          [<Mono key="o">/organizations</Mono>, "The companies hosted on the server"],
-          [<Mono key="d">/domains</Mono>, "Domains, verification and DNS checks"],
-          [<Mono key="m">/mailboxes</Mono>, "Mailboxes, quotas and invitations"],
-          [<Mono key="a">/aliases, /groups</Mono>, "Aliases and team addresses"],
-          [<Mono key="q">/queue, /delivery-events</Mono>, "What is waiting, and what happened to each message"],
-          [<Mono key="b">/backups, /restores</Mono>, "Backups and recovery"],
-          [<Mono key="h">/health</Mono>, "Service status"],
-        ]}
-      />
-
-      <H2 id="auth">Tokens and permissions</H2>
+      <H2 id="basics">Basics</H2>
       <List
         items={[
-          "Create a token in the admin panel. Each token belongs to one organisation and carries only the permissions you tick.",
-          "Tokens can be given an expiry date and revoked at any time.",
-          "Every request is recorded in the audit log with the token that made it.",
-          "Requests are rate limited per token. A response over the limit says when to try again.",
+          <>The API runs on your own server. The base URL is <Mono>https://&lt;your hostname&gt;/api/v1</Mono>, for example <Mono>https://mail.example.org/api/v1</Mono>.</>,
+          <>Requests and responses are JSON. Send a body with <Mono>Content-Type: application/json</Mono>; anything else is refused with 415. Bodies are limited to 100 KB, and unknown fields are refused.</>,
+          "Ids are UUIDs, except queue ids. Dates are ISO 8601 in UTC.",
+          <>The full machine-readable description is at <Mono>/api/v1/openapi.json</Mono> (OpenAPI 3.1), so you can generate a client for your language.</>,
+        ]}
+      />
+
+      <H2 id="auth">Authentication</H2>
+      <H3 id="tokens">API tokens</H3>
+      <P>
+        Create a token in the admin panel under Access, API tokens. It is shown once and starts with{" "}
+        <Mono>rexo_</Mono>. Send it as a Bearer token:
+      </P>
+      <Code label="Every request">{`curl https://mail.example.org/api/v1/domains \\
+  -H "Authorization: Bearer $REXO_TOKEN"`}</Code>
+      <List
+        items={[
+          "A token acts with the roles of the administrator who created it, and sees exactly what they see. If that administrator is turned off or loses a role, the token follows.",
+          "A token can have an expiry date, and is deleted in the panel or with DELETE /api-tokens/{id}.",
+          "A few actions need a browser session and refuse tokens with 403 session_required: creating tokens and setting up or removing your own two-step sign-in.",
+          "Every change made with a token is recorded in the audit log under the administrator's name.",
         ]}
       />
       <Callout tone="warn" title="Keep tokens out of your code">
         Store a token in an environment variable or a secrets manager. Never commit it to a repository or put it in a
-        web page or mobile app.
+        web page or mobile app. A token can do anything its administrator can.
       </Callout>
-
-      <H2 id="send">Sending mail from your app</H2>
+      <H3 id="sessions">Browser sessions</H3>
       <P>
-        Any language can send through Rexo using standard SMTP. Create an app password for the sending address and
-        connect on port 587 with encryption. Messages are signed with your domain&apos;s DKIM key like any other.
+        The admin panel signs in with <Mono>POST /auth/login</Mono>, which sets an HttpOnly <Mono>rexo_session</Mono>{" "}
+        cookie and a readable <Mono>rexo_csrf</Mono> cookie. Every request that changes something must also send the
+        header <Mono>X-Rexo-CSRF</Mono> with the value of the <Mono>rexo_csrf</Mono> cookie. A session ends after 8
+        hours without activity, and after 7 days at most. Scripts should use tokens rather than sessions.
+      </P>
+
+      <H2 id="roles">Roles</H2>
+      <P>
+        Each endpoint below says who may call it. The roles are <strong>server owner</strong> (everything),{" "}
+        <strong>organisation administrator</strong> (one organisation) and <strong>domain administrator</strong> (chosen
+        domains). Lists only ever contain what the caller is allowed to see, and asking for something outside it
+        answers 404, as if it did not exist.
+      </P>
+
+      <H2 id="errors">Errors</H2>
+      <P>Every error has the same shape and a matching HTTP status:</P>
+      <Code label="Error response">{`HTTP/1.1 400 Bad Request
+X-Request-Id: 3f2b6c1e-…
+
+{
+  "error": {
+    "code": "validation_failed",
+    "message": "Some of the details are not valid. Check the highlighted fields and try again.",
+    "fields": { "localPart": "This address is already a mailbox." },
+    "requestId": "3f2b6c1e-…"
+  }
+}`}</Code>
+      <List
+        items={[
+          <><Mono>code</Mono> is a stable identifier to check in your code; <Mono>message</Mono> is a sentence you can show a person.</>,
+          <><Mono>fields</Mono>, when present, has a message per request field.</>,
+          <><Mono>requestId</Mono> is also sent as the <Mono>X-Request-Id</Mono> header. Quote it when asking for help.</>,
+          "Common statuses: 400 invalid request, 401 not signed in or bad token (invalid_token, token_expired), 403 not allowed, 404 not found, 409 conflict, 415 not JSON, 429 too many requests, 502 a mail service could not be reached.",
+        ]}
+      />
+
+      <H2 id="pagination">Pagination</H2>
+      <P>
+        List endpoints accept <Mono>page</Mono> (from 1), <Mono>pageSize</Mono> (1 to 100, default 25) and{" "}
+        <Mono>q</Mono> (search), and answer:
+      </P>
+      <Code label="A page">{`{
+  "items": [ … ],
+  "total": 42,
+  "page": 1,
+  "pageSize": 25
+}`}</Code>
+
+      <H2 id="limits">Rate limits</H2>
+      <List
+        items={[
+          "300 requests a minute from one IP address, and 600 a minute for one token.",
+          "Sign-in and setup are limited to 20 requests a minute from one IP address. Five failed sign-ins for one account within 15 minutes lock it for 15 minutes.",
+          <>Responses carry <Mono>RateLimit-Limit</Mono>, <Mono>RateLimit-Remaining</Mono> and <Mono>RateLimit-Reset</Mono> headers. Over the limit, the API answers 429 with a <Mono>Retry-After</Mono> header in seconds.</>,
+        ]}
+      />
+
+      <H2 id="endpoints">Endpoints</H2>
+      <P>
+        Paths below are relative to your server. Jump to:{" "}
+        {groups.map((g, i) => (
+          <span key={g.id}>
+            {i > 0 && ", "}
+            <A href={`#${g.id}`}>{g.title}</A>
+          </span>
+        ))}
+        .
+      </P>
+
+      {groups.map((g) => (
+        <div key={g.id} className="grid gap-4">
+          <H2 id={g.id}>{g.title}</H2>
+          <P>{g.intro}</P>
+          {g.object && (
+            <>
+              <H3>The {g.object.name.toLowerCase()} object</H3>
+              <Fields rows={g.object.fields} />
+            </>
+          )}
+          {g.endpoints.map((e) => (
+            <EndpointBlock key={`${e.method} ${e.path}`} e={e} />
+          ))}
+          <Code label={`Example: ${g.example.label}`}>{g.example.code}</Code>
+        </div>
+      ))}
+
+      <H2 id="sending">Sending mail from your application</H2>
+      <P>
+        The API manages the server; it does not send mail. Your application sends through Rexo over standard SMTP,
+        signed in as a mailbox, like any mail app: the hostname, port 587 with STARTTLS (or 465 with TLS), and the full
+        address and password of the sending mailbox. Messages are signed with the domain&apos;s DKIM key, and the
+        mailbox&apos;s sending limit applies (a burst of 100, then about 200 an hour).
       </P>
       <Code label="Node.js with Nodemailer">{`import nodemailer from "nodemailer";
 
 const transport = nodemailer.createTransport({
-  host: "mail.yourdomain.com",
+  host: "mail.example.org",
   port: 587,
   secure: false, // upgraded with STARTTLS
-  auth: { user: "billing@yourdomain.com", pass: process.env.REXO_APP_PASSWORD },
+  auth: { user: "billing@example.org", pass: process.env.REXO_MAILBOX_PASSWORD },
 });
 
 await transport.sendMail({
-  from: "Billing <billing@yourdomain.com>",
+  from: "Billing <billing@example.org>",
   to: "customer@example.com",
   subject: "Your receipt",
   text: "Thank you for your payment.",
 });`}</Code>
-      <P>
-        Sending limits apply to app passwords just as they do to people, so a bug in your code cannot empty your
-        reputation in an afternoon. An HTTP endpoint for sending is planned alongside the campaigns API.
-      </P>
+      <P>Use a mailbox made for the purpose, so changing its password does not lock a person out.</P>
 
-      <H2 id="webhooks">Webhooks</H2>
-      <P>
-        Give Rexo a URL and choose the events you care about. Each delivery is a JSON POST signed with a secret you
-        hold, so your server can confirm it came from Rexo. Failed deliveries are retried.
-      </P>
-      <Table
-        head={["Event", "Sent when"]}
-        rows={[
-          ["domain.verified", "A domain passes its ownership check"],
-          ["mailbox.created, mailbox.suspended", "An account is added or switched off"],
-          ["quota.exceeded", "A mailbox or domain reaches its limit"],
-          ["message.delivered, message.bounced", "A sent message reaches the other server, or is refused"],
-          ["service.degraded", "A part of the server stops responding"],
-          ["backup.completed, backup.failed", "A backup run finishes"],
-        ]}
-      />
-      <Code label="Example delivery">{`POST /your/webhook
-X-Rexo-Signature: sha256=<signature of the body>
-
-{
-  "event": "message.bounced",
-  "at": "2026-12-11T09:42:09Z",
-  "data": {
-    "from": "news@news.yourdomain.com",
-    "to": "j.doe@example.com",
-    "reason": "Mailbox does not exist",
-    "permanent": true
-  }
-}`}</Code>
-
-      <H2 id="connectors">Connectors</H2>
+      <H2 id="later">Coming in a later release</H2>
+      <P>These are planned and not available today. They will be documented here when they ship.</P>
       <List
         items={[
-          "Address verification: connect your own ZeroBounce account to check single addresses and whole lists.",
-          "DNS providers: let Rexo add and update records for you, with a preview before anything changes.",
-          "Metrics: a Prometheus endpoint for the monitoring you already run.",
-          "Relays: send through a relay service you are authorised to use, per server or per domain.",
+          <>Webhooks: signed notifications to your URL when, for example, a domain is verified, a message bounces or a quota fills.<Later /></>,
+          <>App passwords: separate, revocable passwords for mail apps and applications.<Later /></>,
+          <>Campaigns: subscriber lists and bulk sending through the API.<Later /></>,
+          <>An HTTP endpoint for sending mail.<Later /></>,
+          <>Address verification connectors, DNS provider connectors and sending through a relay.<Later /></>,
+          <>Backups and restores through the API. Today they are made with the <A href="/docs/rexo-command">rexo command</A>.<Later /></>,
         ]}
       />
     </DocPage>

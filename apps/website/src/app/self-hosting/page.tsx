@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { Faq } from "@/components/faq";
 import { JsonLd } from "@/components/json-ld";
 import { MessagePath } from "@/components/message-path";
@@ -5,7 +6,9 @@ import { Reveal, Stagger, StaggerItem } from "@/components/motion";
 import { ClosingCta, SectionHead, VpsCallout } from "@/components/sections";
 import { Terminal } from "@/components/terminal";
 import { Container, PageHero } from "@/components/ui";
+import { CopyButton } from "@/components/copy-button";
 import { faqs } from "@/lib/content";
+import { site } from "@/lib/site";
 import { breadcrumb, pageMeta } from "@/lib/seo";
 
 export const metadata = pageMeta({
@@ -16,9 +19,9 @@ export const metadata = pageMeta({
 });
 
 const profiles = [
-  { name: "Small", cpu: "2 vCPU", ram: "2 GB", disk: "20 GB + mail", use: "A family or a few colleagues. Virus scanning off.", color: "var(--mint)" },
-  { name: "Recommended", cpu: "2 to 4 vCPU", ram: "4 to 8 GB", disk: "40 GB + mail", use: "A small business, with virus scanning if memory allows.", color: "var(--brand)" },
-  { name: "Hosting", cpu: "4 to 8+ vCPU", ram: "8 to 16+ GB", disk: "Sized to your quotas", use: "Several client organisations on one server.", color: "var(--pink)" },
+  { name: "Minimum", cpu: "1 core", ram: "2 GB", disk: "8 GB free", use: "Installs and runs, slowly. Virus scanning off. Fine for trying Rexo out.", color: "var(--mint)" },
+  { name: "Recommended", cpu: "2 cores", ram: "2 GB or more", disk: "20 GB + mail", use: "The installer's recommended starting point. Add disk for every mailbox you host.", color: "var(--brand)" },
+  { name: "Virus scanning", cpu: "2 cores", ram: "4 GB or more", disk: "20 GB + mail", use: "Needed to turn on ClamAV virus scanning, which holds its signatures in memory.", color: "var(--pink)" },
 ];
 
 const ports = [
@@ -26,10 +29,9 @@ const ports = [
   { p: "465", what: "Sending from mail apps, encrypted from the start", state: "On" },
   { p: "587", what: "Sending from mail apps, encryption required", state: "On" },
   { p: "993", what: "Reading mail from apps (IMAP), encrypted", state: "On" },
-  { p: "443", what: "Webmail, admin panel and automatic app setup", state: "On" },
-  { p: "80", what: "Certificate checks and redirect to the secure site", state: "As needed" },
-  { p: "4190", what: "Managing mail rules from other apps", state: "Optional" },
-  { p: "995", what: "POP3 for very old mail apps", state: "Off by default" },
+  { p: "443", what: "Webmail, admin panel and API", state: "On" },
+  { p: "80", what: "Certificate checks and redirect to the secure site", state: "On" },
+  { p: "4190", what: "Mail filter rules from apps that support ManageSieve", state: "On" },
 ];
 
 const dns = [
@@ -71,10 +73,10 @@ export default function SelfHostingPage() {
             />
             <Stagger as="ul" className="mt-8 grid gap-3">
               {[
-                "Runs on Ubuntu 24.04 and Debian 12 or 13, on a clean server",
-                "Will not overwrite cPanel, Plesk or an existing mail server",
-                "Verifies every download against a signed release list",
-                "Safe to run again: it resumes, repairs and updates",
+                "Runs on Debian, Ubuntu, RHEL, Rocky, AlmaLinux, CentOS Stream, Fedora, Amazon Linux 2023, openSUSE, SLES, Arch and Alpine, on x86_64 and arm64",
+                "Refuses to install next to a hosting control panel or another mail server",
+                "Never changes your firewall: it prints the commands for you to run",
+                "Safe to run again: it repairs and updates, and keeps your passwords and mail",
                 "Uninstall removes only what it added and keeps your mail by default",
               ].map((t) => (
                 <StaggerItem as="li" key={t} className="flex gap-3">
@@ -83,9 +85,21 @@ export default function SelfHostingPage() {
                 </StaggerItem>
               ))}
             </Stagger>
-            <p className="prose-body mt-8 rounded-2xl bg-sun-tint p-4 text-sm">
-              The install command will be published here with the first signed release. Until then there is nothing
-              to run, and no command on this page pretends otherwise.
+            <div className="mt-8 overflow-hidden rounded-2xl bg-[#0f1626] text-white">
+              <div className="flex items-center gap-3 border-b border-white/10 px-4 py-1.5">
+                <span className="label py-1 text-[0.65rem] text-white/60">Install on a fresh server</span>
+                <CopyButton text={site.installCommand} className="ml-auto" />
+              </div>
+              <pre className="overflow-x-auto p-4 font-mono text-[0.82rem] leading-relaxed">
+                <code>{site.installCommand}</code>
+              </pre>
+            </div>
+            <p className="prose-body mt-4 text-sm text-muted">
+              An early release: try it on a fresh server first. Prefer to read the script before running it? The{" "}
+              <Link className="font-semibold text-brand-text underline underline-offset-4" href="/docs/installation">
+                installation guide
+              </Link>{" "}
+              shows how, and lists every option.
             </p>
           </div>
           <Reveal y={50}>
@@ -105,7 +119,7 @@ export default function SelfHostingPage() {
                 Pick a server <span className="hl">that fits.</span>
               </span>
             }
-            lede="These are starting targets and will be replaced with measured figures before release. You also need a static public IP address, a hostname and root access."
+            lede="These are the limits the installer checks, not measured capacity figures. Most of the disk goes to mail, so size it to the mailboxes you will host. You also need a static public IP address, a hostname and root access."
           />
           <Stagger className="grid gap-4 md:grid-cols-3">
             {profiles.map((p) => (
@@ -165,7 +179,7 @@ export default function SelfHostingPage() {
           <Reveal delay={0.1}>
             <h2 className="display text-4xl sm:text-5xl">Records to add</h2>
             <p className="prose-body mt-4 text-muted">
-              The setup wizard writes each one out for you with a copy button, then checks that it is live.
+              The setup wizard shows the exact value of each one for your domain, then checks that it is live.
             </p>
             <ul className="mt-8 grid gap-3">
               {dns.map((d) => (

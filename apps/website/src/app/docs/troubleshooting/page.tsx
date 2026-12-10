@@ -1,0 +1,219 @@
+import { A, Callout, Code, DocPage, H2, H3, List, Mono, P } from "@/components/docs";
+import { pageMeta } from "@/lib/seo";
+import { site } from "@/lib/site";
+
+export const metadata = pageMeta({
+  title: "Troubleshooting",
+  description:
+    "Fixes for common Rexo.email problems: port 25 blocked, missing reverse DNS, certificate not issued, mail in spam, unhealthy services, sign-in problems, refused sending, full mailboxes, lost admin access and a full disk.",
+  path: "/docs/troubleshooting",
+});
+
+const resetMfa = `sudo docker exec -it rexo-postgres-1 psql -U postgres -d rexo -c \\
+  "UPDATE admins SET totp_secret_enc = NULL, totp_pending_secret_enc = NULL, totp_enabled_at = NULL, recovery_code_hashes = '{}' WHERE email = 'you@example.org';"`;
+
+const resetPassword = `sudo docker exec rexo-api-1 node -e 'const {PrismaClient}=require("@prisma/client");const argon2=require("@node-rs/argon2");const [email,pw]=process.argv.slice(1);(async()=>{const db=new PrismaClient();const r=await db.admin.updateMany({where:{email},data:{passwordHash:await argon2.hash(pw)}});console.log(r.count+" account(s) updated");await db.$disconnect();})()' you@example.org 'a-temporary-password-123'`;
+
+const apiResetMfa = `curl -X PATCH https://mail.example.org/api/v1/admins/<their id> \\
+  -H "Authorization: Bearer $REXO_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"resetMfa": true}'`;
+
+export default function Troubleshooting() {
+  return (
+    <DocPage
+      href="/docs/troubleshooting"
+      title="Troubleshooting"
+      lede="Start with sudo rexo doctor on the server: it checks the things that most often go wrong and says how to fix each one. The sections below cover the rest."
+    >
+      <Code label="First, on the server" copy={"sudo rexo doctor\nsudo rexo status"}>{`sudo rexo doctor
+sudo rexo status`}</Code>
+
+      <H2 id="port-25">Port 25 is blocked by the provider</H2>
+      <P>
+        Symptoms: <Mono>rexo doctor</Mono> says outbound port 25 looks blocked; mail you send sits in the Mail queue
+        with reasons such as &quot;connection timed out&quot;; receiving works.
+      </P>
+      <P>
+        Many hosting providers block outgoing connections on port 25 to stop spam from new accounts. Rexo does not work
+        around the block. Ask your provider&apos;s support to open outbound TCP port 25 for your server&apos;s IP address;
+        many do for a genuine mail server. Some providers only open it after the account has been active for a while, and
+        some never do, in which case you need another provider. Once it is open, retry the waiting messages from Mail
+        queue (Retry all now). Sending through a relay service is planned for a later release.
+      </P>
+
+      <H2 id="ptr">Reverse DNS (PTR) is missing or wrong</H2>
+      <P>
+        Symptoms: <Mono>rexo doctor</Mono> or the domain&apos;s DNS records screen shows reverse DNS missing or
+        different; large providers refuse your mail or put it in spam.
+      </P>
+      <P>
+        Reverse DNS is not set in your domain&apos;s DNS zone. It belongs to whoever owns the IP address: your server
+        provider. In their control panel, find reverse DNS or PTR for the server&apos;s IP address and set it to the
+        hostname, for example <Mono>mail.example.org</Mono>. The hostname&apos;s A record must point back to the same
+        address. Changes can take a few hours to show.
+      </P>
+
+      <H2 id="certificate">The certificate is not issued</H2>
+      <P>
+        Symptoms: the browser warns that the connection is not private, the setup link does not open, mail apps
+        complain about the certificate, and <Mono>rexo status</Mono> says a temporary self-signed certificate is in use.
+      </P>
+      <List
+        ordered
+        items={[
+          <>Check that the hostname points to the server: its A record must be the server&apos;s public IPv4 address. If there is an AAAA record, it must also be this server&apos;s address, or be removed. <Mono>rexo doctor</Mono> compares them for you.</>,
+          "Check that ports 80 and 443 are open: in the server's own firewall (rexo doctor prints the commands) and in your provider's firewall or security group.",
+          <>Look at the certificate log: <Mono>sudo rexo logs caddy</Mono>.</>,
+        ]}
+      />
+      <P>
+        Once both are right, the certificate is issued automatically, usually within minutes and at most within the
+        hour, and the mail services switch to it by themselves. Avoid repeatedly restarting while DNS is wrong: Let&apos;s
+        Encrypt limits how many failed attempts it accepts.
+      </P>
+
+      <H2 id="spam">Mail goes to spam</H2>
+      <P>Nobody can guarantee the inbox, but these are the usual causes, in the order to check them:</P>
+      <List
+        ordered
+        items={[
+          "In the admin panel, open the domain's DNS records tab. Every record, including reverse DNS, should say Correct.",
+          "The domain must be verified, otherwise its mail is not signed with DKIM.",
+          "Check your server's IP address on the public blocklists. If it is listed, ask your provider for a different address or follow the list's removal steps.",
+          "A new domain or IP address has no reputation yet. Start with mail to people who expect it and grow slowly; see Domain warm-up.",
+          "Look at the full headers of a message that landed in spam at the receiving end: they usually say whether SPF, DKIM and DMARC passed.",
+        ]}
+      />
+      <P>
+        More in <A href="/docs/deliverability">Deliverability basics</A> and <A href="/docs/dns">DNS records</A>.
+      </P>
+
+      <H2 id="unhealthy">A service is unhealthy</H2>
+      <P>
+        Symptoms: the admin panel&apos;s Services screen shows something not running, or <Mono>rexo status</Mono>{" "}
+        lists a service as still starting or stopped with an error.
+      </P>
+      <Code label="Find out why" copy={"sudo rexo status\nsudo rexo logs postfix\nsudo rexo restart postfix\nsudo rexo doctor"}>{`sudo rexo status              # which one
+sudo rexo logs postfix        # its recent log, using the name of the service
+sudo rexo restart postfix     # restart it
+sudo rexo doctor              # check the whole server`}</Code>
+      <List
+        items={[
+          "Right after installing, updating or restarting, services take a minute or two to become healthy. The mail services can stay unhealthy until the API has prepared the database; give them a few minutes.",
+          <>If a service keeps failing, the last lines of <Mono>rexo logs &lt;service&gt;</Mono> almost always name the cause: a full disk, a port taken by another program, or not enough memory.</>,
+          "If the installation itself is damaged, run the install command again. It repairs what is missing and keeps settings and mail.",
+        ]}
+      />
+
+      <H2 id="mail-sign-in">Cannot sign in to webmail or a mail app</H2>
+      <List
+        items={[
+          <>Use the <strong>full email address</strong> as the username, in webmail and in mail apps, for both incoming and outgoing mail.</>,
+          "Use the server's hostname as the server name, with port 993 (SSL/TLS) for IMAP and 465 (SSL/TLS) or 587 (STARTTLS) for SMTP. Unencrypted connections are refused.",
+          "Check that the mailbox's Can sign in switch is on, and that its domain and organisation are not suspended. A blocked mailbox gets the same message as a wrong password.",
+          "The domain must be verified for the mailbox to receive and send.",
+          "After many wrong passwords sign-in is paused for a few minutes. Wait, then try once with the right password.",
+          "If the password is forgotten, an administrator sets a new one: Mailboxes, Manage, Set new password.",
+          <>If the app complains about the certificate, see <A href="#certificate">The certificate is not issued</A>.</>,
+        ]}
+      />
+
+      <H2 id="sending-refused">Sending is refused</H2>
+      <List
+        items={[
+          <><strong>&quot;Sender address rejected: not owned by user&quot;</strong>: the From address is not the signed-in mailbox, or an alias that delivers straight to it. Send from the mailbox&apos;s own address, or create an alias for it in the same organisation.</>,
+          <><strong>&quot;Sending is suspended for this account&quot;</strong>: the mailbox&apos;s Can send mail switch is off. An administrator can turn it back on under Mailboxes, Manage.</>,
+          "The domain is not verified, or the domain or organisation is suspended. Verify or resume it in the admin panel.",
+          "A temporary error after many messages in a short time is the sending limit: about 200 messages an hour per mailbox after an initial burst of 100. The mail app retries by itself.",
+          "Messages over 25 MB are refused. In webmail, attachments are limited to 17 MB in total.",
+        ]}
+      />
+
+      <H2 id="mailbox-full">A mailbox is full</H2>
+      <P>
+        When a mailbox reaches its space limit, new mail for it is refused with &quot;Mailbox is full&quot;, and the
+        sender&apos;s server tells the sender. Either give the mailbox more space (Mailboxes, Manage, Space; 0 means no
+        limit) or delete mail. Deleted messages still count until Trash is emptied, so empty Trash too. The panel&apos;s
+        storage figures refresh every few minutes.
+      </P>
+
+      <H2 id="locked-out">Forgotten admin password or lost two-step device</H2>
+      <P>
+        There is no &quot;forgot password&quot; link for administrators, and the admin panel cannot yet reset another
+        administrator&apos;s password or two-step sign-in from a screen. What works today:
+      </P>
+      <H3 id="another-admin">If another server owner (or your organisation&apos;s administrator) can sign in</H3>
+      <P>
+        They can remove your two-step sign-in, or set a new password for you, through the API with their own API token
+        (Access, API tokens). Your account id is in the Administrators list in the API (<Mono>GET /api/v1/admins</Mono>).
+      </P>
+      <Code label="Remove someone's two-step sign-in" copy={apiResetMfa}>
+        {apiResetMfa}
+      </Code>
+      <P>
+        To set a new password instead, send <Mono>{`{"password": "a new password"}`}</Mono> in the same request. See{" "}
+        <A href="/docs/api#admins">Administrators in the API reference</A>.
+      </P>
+
+      <H3 id="only-owner">If you are the only owner</H3>
+      <P>
+        Then the fix is made directly in the database on the server. These commands need root on the server, change
+        exactly one account, and are recorded nowhere in the audit log, so use them only for your own account. Replace{" "}
+        <Mono>you@example.org</Mono> with your sign-in address.
+      </P>
+      <P>To turn off two-step sign-in for your account:</P>
+      <Code label="Turn off two-step sign-in" copy={resetMfa}>
+        {resetMfa}
+      </Code>
+      <P>
+        To set a temporary password (at least 10 characters), then sign in and change it. The temporary password
+        appears in your shell history, so choose one you will replace straight away:
+      </P>
+      <Code label="Set a temporary password" copy={resetPassword}>
+        {resetPassword}
+      </Code>
+      <P>
+        Both should report that one row or account was updated. If it says 0, the email address does not match an
+        administrator. Afterwards, add a second owner so this is not needed again.
+      </P>
+      <Callout tone="warn" title="Recovery codes">
+        The server creates one-time recovery codes when two-step sign-in is turned on, but the admin panel does not
+        show them in this release and its sign-in form only takes 6-digit codes. Do not count on recovery codes yet.
+      </Callout>
+
+      <H2 id="disk-full">The disk is full</H2>
+      <P>
+        When the disk fills, the database and mail services stop working and mail is refused. Find out what is using
+        the space:
+      </P>
+      <Code label="See where the space went" copy={"sudo rexo status\nsudo du -sh /opt/rexo/backups\nsudo docker system df"}>{`sudo rexo status                 # free space for mail, database and backups
+sudo du -sh /opt/rexo/backups    # size of local backups
+sudo docker system df            # images, build cache and volumes`}</Code>
+      <List
+        items={[
+          <>Old backups are the most common cause. Copy the ones you want to keep off the server, then delete them from <Mono>/opt/rexo/backups</Mono>.</>,
+          <>Each update builds new images and leaves the old ones behind. <Mono>sudo docker image prune</Mono> and <Mono>sudo docker builder prune</Mono> remove unused images and build cache; mail and the database are in volumes and are not touched.</>,
+          "If mail itself has outgrown the disk, give mailboxes smaller limits, ask people to empty Trash, or move to a larger disk.",
+          <>Then run <Mono>sudo rexo restart</Mono> and <Mono>sudo rexo doctor</Mono>.</>,
+        ]}
+      />
+      <P>Container logs are capped in size, so logs alone do not fill the disk.</P>
+
+      <H2 id="help">Getting help</H2>
+      <P>
+        Write to <A href={`mailto:${site.supportEmail}`}>{site.supportEmail}</A>, or open an issue on{" "}
+        <A href={`${site.github}/issues`}>GitHub</A>. It helps to include:
+      </P>
+      <List
+        items={[
+          <>the output of <Mono>sudo rexo doctor</Mono> and <Mono>sudo rexo status</Mono>;</>,
+          <>the last lines of <Mono>sudo rexo logs &lt;service&gt;</Mono> for the service involved;</>,
+          <>for an install problem, the end of <Mono>/var/log/rexo-install.log</Mono> (passwords and keys are already removed from it);</>,
+          <>for an API or admin panel error, the <Mono>requestId</Mono> shown with the error.</>,
+        ]}
+      />
+      <P>Read anything you send first and remove names and addresses you would rather not share.</P>
+    </DocPage>
+  );
+}

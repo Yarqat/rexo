@@ -203,7 +203,7 @@ export const featureCount = az.reduce((n, l) => n + l.items.length, 0);
 export const faqs: { q: string; a: string }[] = [
   {
     q: "Can I install Rexo.email today?",
-    a: "Not yet. Rexo is in its research and design phase. The install command will be published here together with the first signed release, and not before, so you never paste a command that does not work.",
+    a: "Yes. On a fresh Linux server, run: curl -fsSL https://rexo.email/install.sh | sudo bash. It checks the server first, shows its plan and asks before changing anything. Rexo.email is new software and this is an early release, so try it on a fresh server first and keep your current mail where it is until you are happy with it. The installation guide in the documentation lists what you need and every option.",
   },
   {
     q: "Is it really free?",
@@ -211,11 +211,11 @@ export const faqs: { q: string; a: string }[] = [
   },
   {
     q: "What do I need to run it?",
-    a: "A Linux VPS with a static public IP address, a hostname, and root access. The starting target is 2 vCPU and 2 GB of memory for a small installation, and 4 to 8 GB if you want virus scanning. These are engineering targets and will be replaced by measured numbers before release.",
+    a: "A Linux VPS with a static public IPv4 address, a hostname, root access, and outgoing port 25 allowed by your provider. The installer expects at least 2 GB of memory and 8 GB of free disk (20 GB or more recommended, plus room for mail), and 4 GB of memory if you turn on virus scanning. It runs on Debian, Ubuntu, the Red Hat family, Fedora, Amazon Linux 2023, openSUSE, SLES, Arch and Alpine, on x86_64 or arm64.",
   },
   {
     q: "Will my mail land in the inbox?",
-    a: "Nobody can promise that, and you should distrust anyone who does. Delivery depends on your IP address's reputation, your DNS records and the receiving provider's rules. Rexo's job is to get every part you control right, show you what is wrong in plain language, and let you send through an authorised relay when your provider blocks port 25.",
+    a: "Nobody can promise that, and you should distrust anyone who does. Delivery depends on your IP address's reputation, your DNS records and the receiving provider's rules. Rexo's job is to get every part you control right and show you what is wrong in plain language. If your provider blocks port 25, ask them to open it; sending through an authorised relay is planned for a later release.",
   },
   {
     q: "Does it include a calendar and contacts?",
@@ -223,19 +223,19 @@ export const faqs: { q: string; a: string }[] = [
   },
   {
     q: "Can I host email for several companies on one server?",
-    a: "Yes. Organisations are the isolation boundary. Each one has its own domains, users, administrators, quotas and branding, and its administrators cannot see anyone else's.",
+    a: "Yes. Organisations are the isolation boundary. Each one has its own domains, mailboxes, aliases and administrators, and its administrators cannot see anyone else's.",
   },
   {
     q: "Can I send newsletters and marketing email?",
-    a: "Yes, to people who opted in. Campaigns include unsubscribe links, bounce handling and a suppression list, and they send from their own subdomain so a complaint about a newsletter does not damage your everyday mail. A warm-up schedule raises a new domain's daily volume gradually. Rexo is not for cold email to purchased lists: it has no fake-engagement networks or IP rotation, and it limits unusual sending.",
+    a: "Not yet: campaigns are planned for the second release. They are designed for people who opted in. Campaigns will include unsubscribe links, bounce handling and a suppression list, and will send from their own subdomain so a complaint about a newsletter does not damage your everyday mail. A warm-up schedule will raise a new domain's daily volume gradually. Rexo is not for cold email to purchased lists: it has no fake-engagement networks or IP rotation, and it limits unusual sending.",
   },
   {
     q: "Can I connect my own apps?",
-    a: "Yes. A REST API manages domains, mailboxes and campaigns, your application can send mail through the server with an app password, and signed webhooks tell your systems when a message is delivered or bounces, a quota fills or a backup finishes. The documentation has examples.",
+    a: "Yes. A REST API with tokens manages organisations, domains, mailboxes, aliases and administrators, and your application can send mail through the server over SMTP, signed in as a mailbox. The API reference in the documentation has examples. Webhooks, app passwords and a campaigns API are planned for a later release.",
   },
   {
     q: "How does the AI drafting work?",
-    a: "It is optional and off by default. An administrator turns it on for a domain and gives it that domain's tone, signature and saved answers. Users then ask for a draft, edit it and send it themselves. Nothing is sent automatically, and one domain's training is not shared with another. Which AI model it runs on is still being decided and will be documented before release.",
+    a: "It is planned for the second release and is not available yet. It will be optional and off by default. An administrator turns it on for a domain and gives it that domain's tone, signature and saved answers. Users then ask for a draft, edit it and send it themselves. Nothing is sent automatically, and one domain's training is not shared with another. Which AI model it runs on is still being decided and will be documented before release.",
   },
   {
     q: "What does the read status actually tell me?",

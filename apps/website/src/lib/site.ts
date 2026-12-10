@@ -16,10 +16,13 @@ export const site = {
     { name: "Facebook", href: "https://www.facebook.com/shahfahadai/" },
     { name: "Instagram", href: "https://www.instagram.com/shahfahadai/" },
   ],
-  stage: "Pre-release",
+  stage: "Early release",
+  /** The one-line install, exactly as the installer's own help prints it. */
+  installCommand: "curl -fsSL https://rexo.email/install.sh | sudo bash",
+  installUrl: "https://rexo.email/install.sh",
   tagline: "Your mail. Your server. Your control.",
   description:
-    "Rexo.email is a free, open-source email and workspace server you host yourself. One install on a Linux VPS gives you mail, webmail, calendar, contacts and campaigns for unlimited domains, with no per-user fees.",
+    "Rexo.email is a free, open-source email and workspace server you host yourself. One install on a Linux VPS gives you mail, webmail and an admin panel for unlimited domains, with no per-user fees. Calendar, contacts and campaigns follow in later releases.",
   // Fixed so sitemap and structured data stay deterministic between builds.
   updated: "2026-12-11",
 } as const;

@@ -6,22 +6,22 @@ import { useEffect, useRef, useState } from "react";
 
 type Line = { kind: "ok" | "warn" | "ask" | "note" | "link"; text: string; detail?: string };
 
-/** The planned installer flow, including a blocker, because real installs hit them. */
+/** A shortened run of the real installer, including a warning, because real installs hit them. */
 const lines: Line[] = [
-  { kind: "note", text: "Checking this server before changing anything" },
-  { kind: "ok", text: "Ubuntu 24.04 LTS · 4 vCPU · 8 GB memory · 80 GB disk" },
-  { kind: "ok", text: "mail.example.org resolves to 203.0.113.25" },
-  { kind: "ok", text: "No other mail server or control panel found" },
+  { kind: "note", text: "Checking the server before changing anything" },
+  { kind: "ok", text: "Ubuntu 24.04 LTS (debian family, amd64, packages with apt)" },
+  { kind: "ok", text: "Memory: 3915 MB · Disk: 71240 MB free · Processor cores: 2" },
+  { kind: "ok", text: "mail.example.org points to this server (203.0.113.25)" },
+  { kind: "ok", text: "No other mail server or hosting control panel found" },
   {
     kind: "warn",
-    text: "Outbound port 25 is blocked by your provider",
-    detail: "You can still install. Ask the provider to open it, or send through a relay you are authorised to use.",
+    text: "Outbound port 25 looks blocked",
+    detail: "Ask your provider's support to open outbound TCP 25. Rexo does not work around the block.",
   },
-  { kind: "note", text: "Plan: 9 services · ports 25, 465, 587, 993, 443 · data in /var/lib/rexo" },
-  { kind: "ask", text: "Install with this plan? yes" },
-  { kind: "ok", text: "Images verified against the signed release manifest" },
-  { kind: "ok", text: "Services started · test message delivered and cleaned up" },
-  { kind: "link", text: "Finish in your browser: https://mail.example.org/setup", detail: "The link works once and expires in 30 minutes." },
+  { kind: "note", text: "The plan: Docker, Rexo's containers built here, ports 25 80 443 465 587 993 4190" },
+  { kind: "ask", text: "Go ahead? [Y/n] y" },
+  { kind: "ok", text: "All services are healthy" },
+  { kind: "link", text: "Open the one-time setup link: https://mail.example.org/admin/setup?token=…", detail: "It works once. Show it again with: rexo setup-link" },
 ];
 
 const mark: Record<Line["kind"], { s: string; c: string }> = {
@@ -60,7 +60,7 @@ export function Terminal() {
         <span className="size-2.5 rounded-full bg-[#ff6a3d]" />
         <span className="size-2.5 rounded-full bg-white/20" />
         <span className="size-2.5 rounded-full bg-white/20" />
-        <span className="label ml-3 text-[0.68rem] text-white/60">root@vps · preview of the planned installer</span>
+        <span className="label ml-3 text-[0.68rem] text-white/60">root@vps · the installer, shortened</span>
         <button
           type="button"
           onClick={() => {
@@ -73,7 +73,7 @@ export function Terminal() {
         </button>
       </div>
       <div className="min-h-[430px] p-5 font-mono text-[0.8rem] leading-relaxed sm:p-6 sm:text-sm" aria-live="off">
-        <p className="text-white/50"># The install command is published with the first signed release.</p>
+        <p className="text-white/50">$ curl -fsSL https://rexo.email/install.sh | sudo bash</p>
         <ol className="mt-3 grid gap-1.5">
           {lines.slice(0, count).map((l, i) => (
             <motion.li

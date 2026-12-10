@@ -34,13 +34,16 @@ export default function Dns() {
       </P>
       <Code label="DNS zone for example.org">{`mail.example.org.               A      203.0.113.25
 example.org.                    MX     10 mail.example.org.
-example.org.                    TXT    "v=spf1 mx -all"
-rexo2026._domainkey.example.org. TXT   "v=DKIM1; k=rsa; p=<public key>"
-_dmarc.example.org.             TXT    "v=DMARC1; p=none; rua=mailto:dmarc@example.org"`}</Code>
+example.org.                    TXT    "v=spf1 mx ~all"
+rexo202612._domainkey.example.org. TXT "v=DKIM1; k=rsa; p=<public key>"
+_dmarc.example.org.             TXT    "v=DMARC1; p=none"
+_rexo-verify.example.org.       TXT    "rexo-verify=<token>"`}</Code>
       <P>
         Rexo generates the DKIM key for each domain and shows you the exact record to copy. The selector name (here{" "}
-        <Mono>rexo2026</Mono>) changes when a key is rotated, and the old record stays valid for a while so signed
-        mail already in transit still verifies.
+        <Mono>rexo202612</Mono>, from the year and month the key was made) changes when you replace the key. Keep the
+        old record for the 7 days Rexo keeps the old key, so mail signed with it still verifies. The last line is not
+        a mail record: it is the one-time proof that the domain is yours, which Rexo asks for before the domain can
+        receive or send.
       </P>
 
       <H2 id="ptr">Reverse DNS (PTR)</H2>
@@ -74,8 +77,11 @@ _dmarc.example.org.             TXT    "v=DMARC1; p=none; rua=mailto:dmarc@examp
         ]}
       />
       <Callout title="Rexo checks these for you">
-        The DNS health screen compares what your domain publishes with what the server needs, record by record, and
-        explains each mismatch in plain words.
+        Each domain&apos;s DNS records tab in the admin panel compares what your domain publishes with what the
+        server needs, record by record, including reverse DNS, and explains each mismatch in plain words. Rexo
+        suggests <Mono>~all</Mono> in SPF, which asks receivers to treat other senders with suspicion rather than
+        reject them outright; tighten it to <Mono>-all</Mono> once you know every service that sends as your
+        domain.
       </Callout>
     </DocPage>
   );

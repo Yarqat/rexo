@@ -3,6 +3,7 @@ import { ArrowLeft, ArrowRight, Info, TriangleAlert } from "lucide-react";
 import { neighbours } from "@/lib/docs";
 import { breadcrumb } from "@/lib/seo";
 import { site } from "@/lib/site";
+import { CopyButton } from "./copy-button";
 import { JsonLd } from "./json-ld";
 
 /** One documentation page: title block, body, then previous and next links. */
@@ -16,7 +17,7 @@ export function DocPage({
   href: string;
   title: string;
   lede: string;
-  /** Marks pages that describe behaviour the software does not have yet. */
+  /** Marks pages that describe features the current release does not have yet. */
   planned?: boolean;
   children: React.ReactNode;
 }) {
@@ -27,9 +28,9 @@ export function DocPage({
       <h1 className="display mt-3 text-[clamp(2.2rem,5vw,3.6rem)]">{title}</h1>
       <p className="prose-body mt-4 max-w-[62ch] text-lg text-muted sm:text-xl">{lede}</p>
       {planned && (
-        <Callout tone="warn" title="This describes planned behaviour">
-          Rexo.email is pre-release. This page explains how the feature is designed to work. Names and details may
-          change before the first release.
+        <Callout tone="warn" title="Not in the current release">
+          The features on this page are planned for a later release and are not available yet. The page explains how
+          they are designed to work; names and details may change before they ship.
         </Callout>
       )}
       <div className="mt-10 grid max-w-[70ch] gap-5">{children}</div>
@@ -118,14 +119,61 @@ export function Callout({
   );
 }
 
-export function Code({ label, children }: { label?: string; children: string }) {
+/**
+ * A block of code or terminal text. `copy` adds a copy button; pass `true` to
+ * copy the block as shown, or a string to copy something else (for example
+ * the command without its comment lines).
+ */
+export function Code({ label, copy, children }: { label?: string; copy?: boolean | string; children: string }) {
+  const copyText = copy === true ? children : typeof copy === "string" ? copy : null;
   return (
     <figure className="overflow-hidden rounded-2xl bg-[#0f1626] text-white">
-      {label && <figcaption className="label border-b border-white/10 px-4 py-2.5 text-[0.65rem] text-white/60">{label}</figcaption>}
+      {(label || copyText) && (
+        <figcaption className="flex items-center gap-3 border-b border-white/10 px-4 py-1.5">
+          <span className="label py-1 text-[0.65rem] text-white/60">{label}</span>
+          {copyText && <CopyButton text={copyText} className="ml-auto" />}
+        </figcaption>
+      )}
       <pre className="overflow-x-auto p-4 font-mono text-[0.82rem] leading-relaxed">
         <code>{children}</code>
       </pre>
     </figure>
+  );
+}
+
+/** A smaller heading inside a section, used for one endpoint or one command. */
+export function H3({ id, children }: { id?: string; children: React.ReactNode }) {
+  return (
+    <h3 id={id} className="heading mt-4 scroll-mt-28 text-lg sm:text-xl">
+      {children}
+    </h3>
+  );
+}
+
+/** Marks something that is not in this release, so it is never read as available. */
+export function Later({ children = "Later release" }: { children?: React.ReactNode }) {
+  return (
+    <span className="label ml-1 inline-block rounded-full bg-sun-tint px-2 py-0.5 align-middle text-[0.62rem] text-warn">
+      {children}
+    </span>
+  );
+}
+
+/** The links between pages, styled the same everywhere in the docs. */
+export function A({ href, children }: { href: string; children: React.ReactNode }) {
+  const external = /^(https?:|mailto:)/.test(href);
+  const cls = "font-semibold text-brand-text underline underline-offset-4";
+  if (external) {
+    return (
+      <a className={cls} href={href} {...(href.startsWith("http") ? { target: "_blank", rel: "noopener noreferrer" } : {})}>
+        {children}
+      </a>
+    );
+  }
+  return (
+    <Link className={cls} href={href}>
+      {children}
+    </Link>
   );
 }
 

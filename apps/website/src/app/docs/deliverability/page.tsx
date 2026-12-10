@@ -1,4 +1,4 @@
-import { Callout, DocPage, H2, List, P, Table } from "@/components/docs";
+import { Callout, DocPage, H2, List, Mono, P, Table } from "@/components/docs";
 import { pageMeta } from "@/lib/seo";
 
 export const metadata = pageMeta({
@@ -60,9 +60,10 @@ export default function Deliverability() {
 
       <H2 id="blocked">If port 25 is blocked</H2>
       <P>
-        Many server providers block outgoing mail to stop abuse. Ask them to open it; most do for a real project. If
-        they will not, Rexo can send through a relay service you are authorised to use, for the whole server or for
-        one domain. A relay does not help with receiving mail, which still needs port 25 open inward.
+        Many server providers block outgoing mail to stop abuse. Ask them to open it; many do for a genuine mail
+        server. The installer and <Mono>rexo doctor</Mono> both test it. In this release Rexo needs outgoing port 25
+        and does not work around a block. Sending through a relay service you are authorised to use is planned for a
+        later release. A relay would not help with receiving mail, which always needs port 25 open inward.
       </P>
 
       <H2 id="separate">Keep everyday mail and bulk mail apart</H2>

@@ -10,8 +10,8 @@ export function Footer() {
         <div>
           <Logo />
           <p className="prose-body mt-5 max-w-[38ch] text-muted">
-            A free, open-source email and workspace server you host yourself. {site.stage}: the first release is
-            being designed in the open.
+            A free, open-source email and workspace server you host yourself. {site.stage}: it installs with one
+            command today. Try it on a fresh server first.
           </p>
           <p className="mt-5 text-sm text-muted">
             A product by{" "}

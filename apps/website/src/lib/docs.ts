@@ -5,9 +5,20 @@ export const docs: { group: string; pages: DocLink[] }[] = [
   {
     group: "Start here",
     pages: [
-      { href: "/docs", title: "Overview", blurb: "What Rexo.email is and where the project stands." },
-      { href: "/docs/getting-started", title: "Getting started", blurb: "What you need and how installation will work." },
-      { href: "/docs/dns", title: "DNS records", blurb: "The five records every sending domain needs." },
+      { href: "/docs", title: "Overview", blurb: "What Rexo.email is and what this release can do." },
+      { href: "/docs/installation", title: "Installation", blurb: "Server requirements, the install command and every option." },
+      { href: "/docs/setup", title: "First-time setup", blurb: "Owner account, first domain, DNS records and first mailbox." },
+      { href: "/docs/dns", title: "DNS records", blurb: "The records every sending domain needs, and why." },
+    ],
+  },
+  {
+    group: "Running your server",
+    pages: [
+      { href: "/docs/admin-panel", title: "Managing your server", blurb: "Every screen of the admin panel and what it does." },
+      { href: "/docs/webmail", title: "Webmail and mail apps", blurb: "Webmail, and settings for phone and desktop mail apps." },
+      { href: "/docs/rexo-command", title: "The rexo command", blurb: "Status, logs, updates, backups and checks from the terminal." },
+      { href: "/docs/backups", title: "Backups and updates", blurb: "What a backup holds, moving to a new server, going back." },
+      { href: "/docs/troubleshooting", title: "Troubleshooting", blurb: "Concrete problems and how to fix them." },
     ],
   },
   {
@@ -15,12 +26,12 @@ export const docs: { group: string; pages: DocLink[] }[] = [
     pages: [
       { href: "/docs/deliverability", title: "Deliverability basics", blurb: "Why mail reaches the inbox, or does not." },
       { href: "/docs/warm-up", title: "Domain warm-up", blurb: "Building a new domain's reputation, step by step." },
-      { href: "/docs/campaigns", title: "Campaigns", blurb: "Newsletters and bulk email done properly." },
+      { href: "/docs/campaigns", title: "Campaigns", blurb: "Newsletters and bulk email. Planned for a later release." },
     ],
   },
   {
     group: "Building",
-    pages: [{ href: "/docs/api", title: "API and integrations", blurb: "Connect your own apps and tools." }],
+    pages: [{ href: "/docs/api", title: "API reference", blurb: "Every endpoint, with authentication, errors and examples." }],
   },
 ];
 
