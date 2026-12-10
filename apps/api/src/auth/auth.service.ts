@@ -9,6 +9,8 @@ import {
   type MfaConfirmedDto,
   type MfaEnrollDto,
   type MfaRemoveDto,
+  type RecoveryCodesDto,
+  type RecoveryCodesRegenerateDto,
   toAdminProfile,
   toRoleDto,
 } from './auth.dto';
@@ -185,6 +187,46 @@ export class AuthService {
       ctx,
     );
     return { mfaEnabled: true, recoveryCodes: recovery.codes };
+  }
+
+  /**
+   * Replaces the caller's recovery codes with a new set, shown once. Needs
+   * the current password or a current authenticator code: a recovery code
+   * is not accepted, so a leaked set cannot be used to mint a fresh one.
+   */
+  async regenerateRecoveryCodes(actor: Actor, dto: RecoveryCodesRegenerateDto, ctx: AuditContext): Promise<RecoveryCodesDto> {
+    const admin = await this.prisma.admin.findUnique({ where: { id: actor.adminId } });
+    if (!admin) throw notFound('Your account');
+    if (!admin.totpEnabledAt || !admin.totpSecretEnc) {
+      throw conflict('mfa_not_enabled', 'Two-step sign-in is off, so there are no recovery codes. Turn it on first.');
+    }
+    const code = dto.code?.trim();
+    const password = dto.currentPassword ?? '';
+    if (!code && !password) {
+      throw validationFailed(
+        { currentPassword: 'Enter your current password, or a code from your authenticator app.' },
+        'Confirm it is you before making new recovery codes.',
+      );
+    }
+    let confirmed = false;
+    if (password) confirmed = await this.passwords.verifyAdminPassword(admin.passwordHash, password);
+    if (!confirmed && code) confirmed = await this.totp.verify(admin.id, admin.totpSecretEnc, code);
+    if (!confirmed) {
+      throw validationFailed(
+        {
+          ...(password ? { currentPassword: 'This password is not correct.' } : {}),
+          ...(code ? { code: 'This code is not correct or has expired.' } : {}),
+        },
+        'No new recovery codes were made: the password or code is not correct.',
+      );
+    }
+    const recovery = this.totp.newRecoveryCodes();
+    await this.prisma.admin.update({ where: { id: admin.id }, data: { recoveryCodeHashes: recovery.hashes } });
+    await this.audit.record(
+      { action: 'auth.mfa_recovery_codes_regenerated', actor, targetType: 'admin', targetId: admin.id, target: admin.email },
+      ctx,
+    );
+    return { recoveryCodes: recovery.codes };
   }
 
   /**

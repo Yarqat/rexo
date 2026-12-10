@@ -122,6 +122,18 @@ export interface MfaRemoveInput {
   code?: string;
 }
 
+/** Either is enough. Recovery codes are not accepted here. */
+export interface RecoveryCodesInput {
+  currentPassword?: string;
+  /** A current 6-digit code from the authenticator app. */
+  code?: string;
+}
+
+export interface RecoveryCodes {
+  /** Shown once. The previous codes stop working. */
+  recoveryCodes: string[];
+}
+
 export interface MfaConfirmed {
   mfaEnabled: boolean;
   /** Shown once. Each signs in one time if the authenticator is lost. */
@@ -313,6 +325,11 @@ export interface AdminCreateInput {
 
 export interface AdminUpdateInput {
   name?: string;
+  /**
+   * New sign-in address. Owners may change anyone's; others only their own,
+   * with `currentPassword`. Changing someone else's signs them out everywhere.
+   */
+  email?: string;
   /** Changing your own also needs `currentPassword`. */
   password?: string;
   currentPassword?: string;
@@ -367,10 +384,15 @@ export interface QueueItem {
 
 export type ServiceState = "up" | "down";
 
+/** Like ServiceState, plus "disabled" for a service switched off on this server (only the virus scanner). */
+export type ServiceRunState = "up" | "down" | "disabled";
+
 export interface ServiceStatus {
   /** postgres, redis, postfix, dovecot, rspamd or clamav. */
   name: string;
+  /** Kept for older clients: a switched-off service also reads "down" here. Use `state`. */
   status: ServiceState;
+  state: ServiceRunState;
   detail: string;
   checkedAt: string;
 }
@@ -397,6 +419,8 @@ export interface AuditParams extends ListParams {
 }
 
 export interface Overview {
+  /** The organisation the figures were limited to, or null for everything the caller administers. */
+  organizationId: string | null;
   organizations: number;
   domains: number;
   mailboxes: number;
@@ -404,6 +428,6 @@ export interface Overview {
   storageUsedMb: number | null;
   /** When Dovecot last counted usage. Null when there are no figures at all. */
   usageUpdatedAt: string | null;
-  /** Null when the caller is not the owner or the queue cannot be reached. */
+  /** The whole server's queue, never limited to an organisation. Null when the caller is not the owner or the queue cannot be reached. */
   queueSize: number | null;
 }

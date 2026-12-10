@@ -5,6 +5,7 @@ import type { Actor } from '../auth/actor';
 import { PasswordsService } from '../auth/passwords.service';
 import { conflict, notFound, validationFailed } from '../common/errors';
 import { normalizeLocalPart } from '../common/names';
+import { EventsService } from '../events/events.service';
 import { pageOf, paging } from '../common/pagination.dto';
 import { PrismaService } from '../infra/prisma.service';
 import { type UsageSnapshot, UsageService } from './usage.service';
@@ -62,6 +63,7 @@ export class MailboxesService {
     private readonly audit: AuditService,
     private readonly passwords: PasswordsService,
     private readonly usage: UsageService,
+    private readonly events: EventsService,
   ) {}
 
   private async dto(row: Mailbox): Promise<MailboxDto> {
@@ -146,6 +148,12 @@ export class MailboxesService {
         ctx,
         tx,
       );
+      await this.events.emit(
+        'mailbox.created',
+        { mailboxId: created.id, address: created.address, domainId: domain.id },
+        { organizationId: domain.organizationId, domainId: domain.id },
+        tx,
+      );
       return created;
     });
     return this.dto(row);
@@ -178,6 +186,23 @@ export class MailboxesService {
         ctx,
         tx,
       );
+      // Switching sign-in or sending off is a suspension; switching either back on is not announced.
+      const loginOff = existing.canLogin && !updated.canLogin;
+      const sendOff = existing.canSend && !updated.canSend;
+      if (loginOff || sendOff) {
+        await this.events.emit(
+          'mailbox.suspended',
+          {
+            mailboxId: updated.id,
+            address: updated.address,
+            domainId: updated.domainId,
+            canLogin: updated.canLogin,
+            canSend: updated.canSend,
+          },
+          { organizationId: existing.domain.organizationId, domainId: updated.domainId },
+          tx,
+        );
+      }
       return updated;
     });
     return this.dto(row);
@@ -236,6 +261,12 @@ export class MailboxesService {
           details: { maildir, mailKeptOnDisk: true, aliasesUpdated: pointing.length - aliasesRemoved, aliasesRemoved },
         },
         ctx,
+        tx,
+      );
+      await this.events.emit(
+        'mailbox.deleted',
+        { mailboxId: existing.id, address: existing.address, domainId: existing.domainId },
+        { organizationId: existing.domain.organizationId, domainId: existing.domainId },
         tx,
       );
     });

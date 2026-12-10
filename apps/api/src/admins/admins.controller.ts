@@ -57,10 +57,12 @@ export class AdminsController {
   }
 
   /**
-   * Change an administrator. Anyone may change their own name and password
-   * (with `currentPassword`); everything else needs owner or org_admin.
-   * Changing someone else's password, roles, disabled state or two-step
-   * sign-in also ends their sessions and deletes their API tokens.
+   * Change an administrator. Anyone may change their own name, and their own
+   * password or email address with `currentPassword`; only an owner may
+   * change someone else's email address; everything else needs owner or
+   * org_admin. Changing someone else's password, email address, roles,
+   * disabled state or two-step sign-in also ends their sessions and deletes
+   * their API tokens.
    */
   @Authenticated()
   @Patch(':id')

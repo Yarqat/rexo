@@ -7,7 +7,6 @@ import { AliasesService } from './aliases/aliases.service';
 import { ApiTokensController } from './api-tokens/api-tokens.controller';
 import { ApiTokensService } from './api-tokens/api-tokens.service';
 import { AuditController } from './audit/audit.controller';
-import { AuditService } from './audit/audit.service';
 import { AccessGuard } from './auth/access.guard';
 import { AuthController } from './auth/auth.controller';
 import { AuthService } from './auth/auth.service';
@@ -18,14 +17,17 @@ import { SessionsService } from './auth/sessions.service';
 import { TotpService } from './auth/totp.service';
 import { ErrorFilter } from './common/error.filter';
 import { OpenApiController, OpenApiHolder } from './common/openapi';
-import { type AppConfig, CONFIG } from './config/config';
+import type { AppConfig } from './config/config';
 import { DkimService } from './domains/dkim.service';
 import { DnsHealthService } from './domains/dns-health.service';
 import { DnsResolver } from './domains/dns-resolver';
 import { DomainsController } from './domains/domains.controller';
 import { DomainsService } from './domains/domains.service';
-import { PrismaService } from './infra/prisma.service';
-import { RedisService } from './infra/redis.service';
+import { EventsModule } from './events/events.module';
+import { CoreModule } from './infra/core.module';
+import { InternalModule } from './internal/internal.module';
+import { InternalMeController } from './internal/me.controller';
+import { JobsModule } from './jobs/jobs.module';
 import { MailboxesController } from './mailboxes/mailboxes.controller';
 import { MailboxesService } from './mailboxes/mailboxes.service';
 import { UsageService } from './mailboxes/usage.service';
@@ -44,6 +46,10 @@ export class AppModule {
   static forRoot(config: AppConfig): DynamicModule {
     return {
       module: AppModule,
+      // Global: configuration, database, Redis, audit log, jobs, events and
+      // the internal-API guard are injectable in every module. Feature
+      // modules go at the end of this list.
+      imports: [CoreModule.forRoot(config), JobsModule, EventsModule, InternalModule],
       controllers: [
         ServicesController,
         OpenApiController,
@@ -58,12 +64,9 @@ export class AppModule {
         QueueController,
         AuditController,
         StatsController,
+        InternalMeController,
       ],
       providers: [
-        { provide: CONFIG, useValue: config },
-        PrismaService,
-        RedisService,
-        AuditService,
         PasswordsService,
         SessionsService,
         LoginThrottleService,

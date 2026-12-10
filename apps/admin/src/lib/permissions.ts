@@ -52,65 +52,6 @@ export function can(roles: RoleGrant[], capability: Capability): boolean {
   return roles.some((grant) => GRANTS[grant.role].includes(capability));
 }
 
-export interface NavItem {
-  id: string;
-  href: string;
-  label: string;
-  requires?: Capability;
-}
-
-export interface NavSection {
-  id: string;
-  label: string;
-  items: NavItem[];
-}
-
-export const NAV: NavSection[] = [
-  { id: "home", label: "Home", items: [{ id: "overview", href: "/", label: "Overview" }] },
-  {
-    id: "mail",
-    label: "Mail",
-    items: [
-      { id: "domains", href: "/domains", label: "Domains", requires: "mail" },
-      { id: "mailboxes", href: "/mailboxes", label: "Mailboxes", requires: "mail" },
-      { id: "aliases", href: "/aliases", label: "Aliases", requires: "mail" },
-    ],
-  },
-  {
-    id: "server",
-    label: "Server",
-    items: [
-      { id: "organizations", href: "/organizations", label: "Organisations", requires: "organizations" },
-      { id: "queue", href: "/queue", label: "Mail queue", requires: "queue" },
-      { id: "services", href: "/services", label: "Services", requires: "services" },
-    ],
-  },
-  {
-    id: "access",
-    label: "Access",
-    items: [
-      { id: "admins", href: "/admins", label: "Administrators", requires: "admins" },
-      { id: "tokens", href: "/tokens", label: "API tokens", requires: "tokens" },
-      { id: "audit", href: "/audit", label: "Audit log", requires: "audit" },
-    ],
-  },
-  { id: "account", label: "You", items: [{ id: "account", href: "/account", label: "Account security" }] },
-];
-
-/** The menu for these roles, with empty sections removed. */
-export function visibleNav(roles: RoleGrant[]): NavSection[] {
-  return NAV.map((section) => ({
-    ...section,
-    items: section.items.filter((item) => !item.requires || can(roles, item.requires)),
-  })).filter((section) => section.items.length > 0);
-}
-
-/** True when `pathname` (without the base path) belongs to `href`. */
-export function isActivePath(pathname: string, href: string): boolean {
-  if (href === "/") return pathname === "/";
-  return pathname === href || pathname.startsWith(`${href}/`);
-}
-
 /** One line describing what an administrator may reach, for lists. */
 export function describeRoles(roles: RoleGrant[], orgName: (id: string) => string | undefined): string {
   if (roles.length === 0) return "No access yet";

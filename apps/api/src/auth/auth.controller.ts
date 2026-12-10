@@ -3,7 +3,16 @@ import { ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import { OK, OkDto } from '../common/pagination.dto';
 import { Actor } from './actor';
-import { LoginDto, MeDto, MfaConfirmDto, MfaConfirmedDto, MfaEnrollDto, MfaRemoveDto } from './auth.dto';
+import {
+  LoginDto,
+  MeDto,
+  MfaConfirmDto,
+  MfaConfirmedDto,
+  MfaEnrollDto,
+  MfaRemoveDto,
+  RecoveryCodesDto,
+  RecoveryCodesRegenerateDto,
+} from './auth.dto';
 import { AuthService } from './auth.service';
 import {
   Authenticated,
@@ -83,6 +92,24 @@ export class AuthController {
     @ReqCtx() ctx: RequestContext,
   ): Promise<MfaConfirmedDto> {
     return this.auth.mfaConfirm(actor, dto.code, ctx);
+  }
+
+  /**
+   * Replace the signed-in administrator's recovery codes. Needs
+   * `currentPassword` or a current authenticator code in `code`. The new
+   * codes are shown once; the old ones stop working.
+   */
+  @Authenticated()
+  @SessionOnly()
+  @AuthRateLimit()
+  @Post('mfa/recovery-codes')
+  @HttpCode(200)
+  regenerateRecoveryCodes(
+    @CurrentActor() actor: Actor,
+    @Body() dto: RecoveryCodesRegenerateDto,
+    @ReqCtx() ctx: RequestContext,
+  ): Promise<RecoveryCodesDto> {
+    return this.auth.regenerateRecoveryCodes(actor, dto, ctx);
   }
 
   /**

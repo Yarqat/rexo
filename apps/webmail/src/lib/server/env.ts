@@ -129,3 +129,13 @@ export function extraAllowedOrigins(): string[] {
     .map((s) => s.trim())
     .filter(Boolean);
 }
+
+/** Base URL of the API on the private network, for internal calls made for the signed-in mailbox. */
+export function internalApiUrl(): string {
+  return str("REXO_API_INTERNAL_URL", "http://api:4000").replace(/\/+$/, "");
+}
+
+/** Shared secret for the API's internal routes. Empty when not configured. */
+export function internalApiToken(): string {
+  return str("REXO_INTERNAL_TOKEN", "");
+}

@@ -5,6 +5,7 @@ import type { Response } from 'express';
 import { safeEqual, sha256 } from '../common/crypto';
 import { forbidden, unauthorized } from '../common/errors';
 import { PrismaService } from '../infra/prisma.service';
+import { INTERNAL_KEY, InternalGuard } from '../internal/internal.guard';
 import { Actor, type RexoRequest } from './actor';
 import { PUBLIC_KEY, ROLES_KEY, SESSION_ONLY_KEY } from './decorators';
 import { RateLimiter } from './rate-limit';
@@ -28,10 +29,14 @@ export class AccessGuard implements CanActivate {
     private readonly sessions: SessionsService,
     private readonly prisma: PrismaService,
     private readonly limiter: RateLimiter,
+    private readonly internal: InternalGuard,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const targets = [context.getHandler(), context.getClass()];
+    // Webmail's internal routes never accept an admin session or API token
+    // (and so need no CSRF header); they are admitted by InternalGuard only.
+    if (this.reflector.getAllAndOverride<boolean>(INTERNAL_KEY, targets)) return this.internal.canActivate(context);
     if (this.reflector.getAllAndOverride<boolean>(PUBLIC_KEY, targets)) return true;
 
     const http = context.switchToHttp();

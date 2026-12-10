@@ -258,3 +258,20 @@ model Bootstrap {
 
   @@map("bootstrap")
 }
+
+/// Something that happened, written by EventsService.emit (a domain was
+/// verified, a mailbox was created, ...). Webhooks read these rows. No
+/// foreign keys on purpose: an event must outlive what it describes.
+model Event {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// dot.separated, e.g. `domain.verified`.
+  type           String
+  organizationId String?  @map("organization_id") @db.Uuid
+  domainId       String?  @map("domain_id") @db.Uuid
+  data           Json     @default("{}")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([createdAt])
+  @@index([type])
+  @@map("events")
+}

@@ -8,6 +8,7 @@ import { safeEqual } from '../common/crypto';
 import { ApiError, conflict, validationFailed } from '../common/errors';
 import { slugify } from '../common/names';
 import { type AppConfig, CONFIG } from '../config/config';
+import { EventsService } from '../events/events.service';
 import { PrismaService } from '../infra/prisma.service';
 import type { BootstrapDto, BootstrapResultDto } from './setup.dto';
 
@@ -24,6 +25,7 @@ export class SetupService {
     private readonly passwords: PasswordsService,
     private readonly sessions: SessionsService,
     private readonly audit: AuditService,
+    private readonly events: EventsService,
     @Inject(CONFIG) private readonly config: AppConfig,
   ) {}
 
@@ -97,6 +99,13 @@ export class SetupService {
           details: { organization: organization.name },
         },
         ctx,
+        tx,
+      );
+      await this.events.emit(
+        'admin.created',
+        { adminId: admin.id, email, roles: ['owner'] },
+        // An owner is server-wide, not part of one organisation.
+        {},
         tx,
       );
       return { admin, organization };

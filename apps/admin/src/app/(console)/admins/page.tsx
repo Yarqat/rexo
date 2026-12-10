@@ -355,6 +355,59 @@ function AdminTokens({ admin, version }: { admin: Admin; version: number }) {
   );
 }
 
+/**
+ * Changing someone else's sign-in address is for server owners only, and is
+ * treated like a password reset: the account is signed out everywhere and
+ * its API tokens are deleted.
+ */
+function EmailSection({ admin, onChanged }: { admin: Admin; onChanged: (admin: Admin) => void }) {
+  const toast = useToast();
+  const [email, setEmail] = useState(admin.email);
+  const [error, setError] = useState<string | undefined>();
+  const save = useAction(api.admins.update);
+  const unchanged = email.trim().toLowerCase() === admin.email;
+
+  const submit = async () => {
+    const problem = checkEmail(email.trim(), "their new email address");
+    setError(problem ?? undefined);
+    if (problem) return;
+    const result = await save.run(admin.id, { email: email.trim() });
+    if (result.ok) {
+      onChanged(result.value);
+      toast(`${admin.name || result.value.email} now signs in with ${result.value.email}.`);
+    }
+  };
+
+  return (
+    <Section title="Email address">
+      <form
+        noValidate
+        className="flex flex-col gap-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
+        <TextField
+          label="Sign-in email address"
+          type="email"
+          value={email}
+          onChange={setEmail}
+          autoComplete="off"
+          error={error ?? save.error?.fields.email}
+          hint="Changing it signs them out everywhere and deletes their API tokens. They sign in again with the new address and their current password."
+        />
+        <FormError error={save.error} known={["email"]} />
+        <div>
+          <Button type="submit" variant="outline" busy={save.busy} disabled={unchanged}>
+            Change email address
+          </Button>
+        </div>
+      </form>
+    </Section>
+  );
+}
+
 /** Everything that can be done to one administrator. Your own account only offers your name here. */
 function AdminManager({
   admin,
@@ -447,7 +500,7 @@ function AdminManager({
           {isSelf ? (
             <Notice tone="neutral" icon={Info}>
               You cannot change your own role, turn off your own account or delete it. Another administrator has to do that. Your
-              password and two-step sign-in are on the{" "}
+              email address, password and two-step sign-in are on the{" "}
               <Link href="/account" className="font-semibold text-brand-text hover:underline">
                 Account security
               </Link>{" "}
@@ -480,6 +533,17 @@ function AdminManager({
 
       {isSelf ? null : (
         <>
+          {allowOwner ? (
+            <EmailSection
+              key={admin.email}
+              admin={admin}
+              onChanged={(updated) => {
+                onChanged(updated);
+                tokensChanged();
+              }}
+            />
+          ) : null}
+
           <Section title="Sign-in">
             <Switch
               label="Can sign in"

@@ -512,7 +512,7 @@ test_env_generation() {
     [[ "$value" =~ ^[0-9a-f]+$ ]] || fail "$key is not hex"
   done
   # Every secret is different from every other one.
-  assert_eq "$(for key in $ENV_SECRET_KEYS; do env_get "$WORK/env1" "$key"; echo; done | sort -u | wc -l | tr -d ' ')" 10 "secrets are unique"
+  assert_eq "$(for key in $ENV_SECRET_KEYS; do env_get "$WORK/env1" "$key"; echo; done | sort -u | wc -l | tr -d ' ')" 11 "secrets are unique"
 }
 
 test_env_idempotent() {

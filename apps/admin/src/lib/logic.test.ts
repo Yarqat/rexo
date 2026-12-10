@@ -13,7 +13,8 @@ import {
   relativeTime,
 } from "./format";
 import { clampPage, pageCount, rangeLabel } from "./pagination";
-import { can, describeRoles, highestRole, isActivePath, isOwner, safeNext, visibleNav } from "./permissions";
+import { isActivePath, NAV, visibleNav } from "./nav";
+import { can, describeRoles, highestRole, isOwner, safeNext } from "./permissions";
 import { groupSecret, parseOtpAuthUrl, qrMatrix } from "./qr";
 import {
   checkAddressList,
@@ -202,6 +203,15 @@ describe("permissions", () => {
     expect(can(domainAdmin, "domains.manage")).toBe(false);
     expect(can(orgAdmin, "domains.manage")).toBe(true);
     expect(can(orgAdmin, "queue")).toBe(false);
+  });
+  it("has unique ids, panel paths and an icon for every item", () => {
+    const items = NAV.flatMap((section) => section.items);
+    expect(new Set(items.map((item) => item.id)).size).toBe(items.length);
+    expect(new Set(NAV.map((section) => section.id)).size).toBe(NAV.length);
+    for (const item of items) {
+      expect(item.href, item.id).toMatch(/^\/[a-z0-9/-]*$/);
+      expect(item.icon, item.id).toBeTruthy();
+    }
   });
   it("gives nothing beyond the basics to an account with no roles", () => {
     expect(ids([])).toEqual(["overview", "account"]);

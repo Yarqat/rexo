@@ -36,6 +36,17 @@
 		-Server
 	}
 
+	# Webmail calls these on the private network for a signed-in mailbox,
+	# with a shared token. They are never reachable from outside, whatever
+	# the token. This block must stay above the /api/* proxy: `handle`
+	# blocks with named matchers are tried in the order written and only the
+	# first match runs. Caddy's path matcher ignores case and merges repeated
+	# slashes, so variants of the path land here too.
+	@internal path /api/v1/internal /api/v1/internal/*
+	handle @internal {
+		respond 404
+	}
+
 	# The API serves everything under /api/v1.
 	@api path /api /api/*
 	handle @api {

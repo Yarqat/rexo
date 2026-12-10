@@ -6,6 +6,7 @@ import useSWR from "swr";
 import { api, ApiError, fetcher } from "@/lib/client/api";
 import { folderDepth, storageLabel } from "@/lib/client/format";
 import type { Folder, FolderRole, SessionInfo, StorageQuota } from "@/lib/shared/types";
+import { AreaSwitcher } from "./area-switcher";
 import { Avatar, Button, ConfirmDialog, cx, ErrorState, Field, IconButton, InlineError, inputClass, Menu, Modal } from "./ui";
 
 const ROLE_ICONS: Record<Exclude<FolderRole, null>, typeof Inbox> = {
@@ -168,6 +169,8 @@ export function FolderRail(props: Props) {
             <X className="size-4" aria-hidden />
           </IconButton>
         </div>
+
+        <AreaSwitcher current="mail" className="px-3 pb-2.5" />
 
         <div className="px-3 pb-2">
           <Button variant="brand" onClick={props.onCompose} className="w-full" title="Write a message (C)">

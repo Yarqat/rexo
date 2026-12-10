@@ -1,0 +1,89 @@
+/**
+ * The admin panel's menu: sections, and the pages in each. To add a page,
+ * add an item to the right section (at the end, unless the order matters to
+ * the person using it). An item with `requires` appears only to roles that
+ * hold that capability (see permissions.ts); the API still checks every
+ * request itself.
+ */
+
+import {
+  AtSign,
+  Building2,
+  Globe,
+  HeartPulse,
+  Inbox,
+  KeyRound,
+  LayoutDashboard,
+  ScrollText,
+  Send,
+  ShieldCheck,
+  Users,
+  type LucideIcon,
+} from "lucide-react";
+import type { RoleGrant } from "./api/types";
+import { can, type Capability } from "./permissions";
+
+export interface NavItem {
+  /** Unique across the whole menu. */
+  id: string;
+  /** Path inside the panel, without the /admin base path. */
+  href: string;
+  label: string;
+  icon: LucideIcon;
+  /** Shown only to roles with this capability. Leave out for every signed-in administrator. */
+  requires?: Capability;
+}
+
+export interface NavSection {
+  id: string;
+  label: string;
+  items: NavItem[];
+}
+
+export const NAV: NavSection[] = [
+  { id: "home", label: "Home", items: [{ id: "overview", href: "/", label: "Overview", icon: LayoutDashboard }] },
+  {
+    id: "mail",
+    label: "Mail",
+    items: [
+      { id: "domains", href: "/domains", label: "Domains", icon: Globe, requires: "mail" },
+      { id: "mailboxes", href: "/mailboxes", label: "Mailboxes", icon: Inbox, requires: "mail" },
+      { id: "aliases", href: "/aliases", label: "Aliases", icon: AtSign, requires: "mail" },
+    ],
+  },
+  {
+    id: "server",
+    label: "Server",
+    items: [
+      { id: "organizations", href: "/organizations", label: "Organisations", icon: Building2, requires: "organizations" },
+      { id: "queue", href: "/queue", label: "Mail queue", icon: Send, requires: "queue" },
+      { id: "services", href: "/services", label: "Services", icon: HeartPulse, requires: "services" },
+    ],
+  },
+  {
+    id: "access",
+    label: "Access",
+    items: [
+      { id: "admins", href: "/admins", label: "Administrators", icon: Users, requires: "admins" },
+      { id: "tokens", href: "/tokens", label: "API tokens", icon: KeyRound, requires: "tokens" },
+      { id: "audit", href: "/audit", label: "Audit log", icon: ScrollText, requires: "audit" },
+    ],
+  },
+  { id: "account", label: "You", items: [{ id: "account", href: "/account", label: "Account security", icon: ShieldCheck }] },
+];
+
+/** The menu for these roles, with empty sections removed. */
+export function visibleNav(roles: RoleGrant[], nav: NavSection[] = NAV): NavSection[] {
+  return nav
+    .map((section) => ({
+      ...section,
+      items: section.items.filter((item) => !item.requires || can(roles, item.requires)),
+    }))
+    .filter((section) => section.items.length > 0);
+}
+
+/** True when `pathname` (without the base path) belongs to `href`. */
+export function isActivePath(pathname: string, href: string): boolean {
+  if (href === "/") return pathname === "/";
+  return pathname === href || pathname.startsWith(`${href}/`);
+}

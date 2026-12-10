@@ -31,6 +31,7 @@ export function requestMiddleware(req: RexoRequest, res: Response, next: NextFun
       ip: req.ip,
       adminId: req.actor?.adminId,
       via: req.actor?.via,
+      mailboxId: req.mailbox?.mailboxId,
     });
   });
   next();

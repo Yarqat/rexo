@@ -1,6 +1,6 @@
 "use client";
 
-import { CircleCheck, KeyRound, LogOut, ShieldCheck, ShieldOff, Smartphone, TriangleAlert } from "lucide-react";
+import { CircleCheck, KeyRound, LogOut, Mail, RefreshCw, ShieldCheck, ShieldOff, Smartphone, TriangleAlert } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useAuth, useMe } from "@/components/auth";
 import { FormDialog } from "@/components/dialog";
@@ -26,7 +26,7 @@ import { formatDateTime } from "@/lib/format";
 import { useAction } from "@/lib/hooks";
 import { describeRoles } from "@/lib/permissions";
 import { groupSecret, qrMatrix } from "@/lib/qr";
-import { checkPassword, checkSecondFactor, checkTotp, collect, required } from "@/lib/validate";
+import { checkEmail, checkPassword, checkSecondFactor, checkTotp, collect, required } from "@/lib/validate";
 
 /** Drawn here in the browser: the address holds the secret and must not leave it. */
 function QrCode({ value }: { value: string }) {
@@ -196,6 +196,66 @@ function NameForm({ adminId, current, onSaved }: { adminId: string; current: str
   );
 }
 
+type EmailFieldName = "email" | "currentPassword";
+
+/** The sign-in address. Changing it needs the current password, like changing the password does. */
+function EmailForm({ adminId, current, onSaved }: { adminId: string; current: string; onSaved: () => Promise<unknown> }) {
+  const toast = useToast();
+  const [email, setEmail] = useState(current);
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [errors, setErrors] = useState<Partial<Record<EmailFieldName, string>>>({});
+  const save = useAction(api.admins.update);
+  const unchanged = email.trim().toLowerCase() === current;
+
+  const submit = async () => {
+    const checked = collect<EmailFieldName>({
+      email: checkEmail(email.trim(), "your new email address"),
+      currentPassword: currentPassword ? null : "Enter your current password.",
+    });
+    setErrors(checked.errors);
+    if (!checked.ok) return;
+    const result = await save.run(adminId, { email: email.trim(), currentPassword });
+    if (result.ok) {
+      setCurrentPassword("");
+      toast(`You now sign in with ${result.value.email}.`);
+      await onSaved();
+    }
+  };
+
+  return (
+    <form
+      noValidate
+      className="flex max-w-md flex-col gap-4 p-5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      <TextField
+        label="Email address"
+        type="email"
+        value={email}
+        onChange={setEmail}
+        autoComplete="email"
+        error={errors.email ?? save.error?.fields.email}
+      />
+      <PasswordField
+        label="Current password"
+        value={currentPassword}
+        onChange={setCurrentPassword}
+        autoComplete="current-password"
+        error={errors.currentPassword ?? save.error?.fields.currentPassword}
+      />
+      <FormError error={save.error} known={["email", "currentPassword"]} />
+      <div>
+        <Button type="submit" variant="outline" icon={Mail} busy={save.busy} disabled={unchanged}>
+          Change email address
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 type PasswordFieldName = "currentPassword" | "password" | "confirm";
 
 function PasswordForm({ adminId }: { adminId: string }) {
@@ -342,6 +402,79 @@ function RemoveMfaDialog({ email, onClose, onRemoved }: { email: string; onClose
   );
 }
 
+/**
+ * New recovery codes replace the old set. Like turning two-step sign-in off,
+ * it needs the password or a code from the app; a recovery code is not
+ * accepted, so someone holding an old set cannot make a fresh one.
+ */
+function RegenerateCodesDialog({ onClose, onDone }: { onClose: () => void; onDone: (codes: string[]) => void }) {
+  const [method, setMethod] = useState<RemoveMfaField>("currentPassword");
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [errors, setErrors] = useState<Partial<Record<RemoveMfaField, string>>>({});
+  const regenerate = useAction(api.auth.regenerateRecoveryCodes);
+
+  const submit = async () => {
+    const problem = method === "currentPassword" ? (currentPassword ? null : "Enter your current password.") : checkTotp(code);
+    setErrors(problem ? { [method]: problem } : {});
+    if (problem) return;
+    const result = await regenerate.run(method === "currentPassword" ? { currentPassword } : { code: code.replace(/\s/g, "") });
+    if (result.ok) onDone(result.value.recoveryCodes);
+  };
+
+  const switchTo = (next: RemoveMfaField) => {
+    setMethod(next);
+    setErrors({});
+    regenerate.reset();
+  };
+
+  return (
+    <FormDialog
+      open
+      onClose={onClose}
+      onSubmit={() => void submit()}
+      title="Make new recovery codes?"
+      submitLabel="Make new codes"
+      busy={regenerate.busy}
+      size="sm"
+      description="Your current recovery codes stop working straight away. The new ones are shown once."
+    >
+      {method === "currentPassword" ? (
+        <PasswordField
+          label="Your current password"
+          value={currentPassword}
+          onChange={setCurrentPassword}
+          autoComplete="current-password"
+          error={errors.currentPassword ?? regenerate.error?.fields.currentPassword}
+        />
+      ) : (
+        <TextField
+          label="Code from your authenticator app"
+          value={code}
+          onChange={setCode}
+          inputMode="numeric"
+          autoComplete="one-time-code"
+          maxLength={7}
+          mono
+          error={errors.code ?? regenerate.error?.fields.code ?? regenerate.error?.fields.currentPassword}
+          hint="The 6-digit code the app shows now."
+        />
+      )}
+      <div>
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => switchTo(method === "currentPassword" ? "code" : "currentPassword")}
+          disabled={regenerate.busy}
+        >
+          {method === "currentPassword" ? "Use a code from the app instead" : "Use your password instead"}
+        </Button>
+      </div>
+      <FormError error={regenerate.error} known={["currentPassword", "code"]} />
+    </FormDialog>
+  );
+}
+
 export default function AccountPage() {
   const me = useMe();
   const { refresh, signOut } = useAuth();
@@ -350,6 +483,7 @@ export default function AccountPage() {
   const [enrollment, setEnrollment] = useState<MfaEnrollment | null>(null);
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [confirmRegenerate, setConfirmRegenerate] = useState(false);
 
   const enroll = useAction(api.auth.mfaEnroll);
   const leave = useAction(signOut);
@@ -376,6 +510,11 @@ export default function AccountPage() {
         <Card>
           <CardHeader title="Your name" description="Shown in the top bar and in the list of administrators." />
           <NameForm key={me.admin.name} adminId={me.admin.id} current={me.admin.name} onSaved={() => void refresh()} />
+        </Card>
+
+        <Card>
+          <CardHeader title="Email address" description="The address you sign in with. You stay signed in here after changing it." />
+          <EmailForm key={me.admin.email} adminId={me.admin.id} current={me.admin.email} onSaved={refresh} />
         </Card>
 
         <Card>
@@ -408,12 +547,17 @@ export default function AccountPage() {
             <div className="flex flex-wrap items-center justify-between gap-4 p-5">
               <p className="prose-body flex min-w-0 flex-1 basis-64 items-start gap-2.5 text-sm text-muted">
                 <CircleCheck className="mt-0.5 size-4 shrink-0 text-pass" aria-hidden />
-                Your account asks for a code at every sign-in. To move to a new phone, or to get new recovery codes, turn this off and set
-                it up again.
+                Your account asks for a code at every sign-in. To move to a new phone, turn this off and set it up again. If you have used
+                or lost your recovery codes, make new ones.
               </p>
-              <Button variant="danger-outline" icon={ShieldOff} onClick={() => setConfirmRemove(true)}>
-                Turn off
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" icon={RefreshCw} onClick={() => setConfirmRegenerate(true)}>
+                  New recovery codes
+                </Button>
+                <Button variant="danger-outline" icon={ShieldOff} onClick={() => setConfirmRemove(true)}>
+                  Turn off
+                </Button>
+              </div>
             </div>
           ) : enrollment ? (
             <Enrolment
@@ -453,6 +597,17 @@ export default function AccountPage() {
           </div>
         </Card>
       </div>
+
+      {confirmRegenerate ? (
+        <RegenerateCodesDialog
+          onClose={() => setConfirmRegenerate(false)}
+          onDone={(codes) => {
+            setConfirmRegenerate(false);
+            setRecoveryCodes(codes);
+            toast("New recovery codes are ready. The old ones no longer work.");
+          }}
+        />
+      ) : null}
 
       {confirmRemove ? (
         <RemoveMfaDialog

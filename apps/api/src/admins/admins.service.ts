@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { Admin, AdminRole, AdminRoleKind, Prisma } from '@prisma/client';
+import { type Admin, type AdminRole, type AdminRoleKind, Prisma } from '@prisma/client';
 import { ApiTokensService } from '../api-tokens/api-tokens.service';
 import type { ApiTokenListDto } from '../api-tokens/api-tokens.dto';
 import { AuditService, type AuditContext } from '../audit/audit.service';
@@ -8,6 +8,7 @@ import { toAdminProfile, toRoleDto } from '../auth/auth.dto';
 import { PasswordsService } from '../auth/passwords.service';
 import { SessionsService } from '../auth/sessions.service';
 import { conflict, forbidden, notFound, validationFailed } from '../common/errors';
+import { EventsService } from '../events/events.service';
 import { type ListQueryDto, pageOf, paging } from '../common/pagination.dto';
 import { PrismaService } from '../infra/prisma.service';
 import type { AdminDto, AdminListDto, CreateAdminDto, RoleInputDto, UpdateAdminDto } from './admins.dto';
@@ -32,6 +33,7 @@ export class AdminsService {
     private readonly passwords: PasswordsService,
     private readonly sessions: SessionsService,
     private readonly tokens: ApiTokensService,
+    private readonly events: EventsService,
   ) {}
 
   /**
@@ -164,6 +166,12 @@ export class AdminsService {
         ctx,
         tx,
       );
+      await this.events.emit(
+        'admin.created',
+        { adminId: created.id, email: created.email, roles: roles.map((r) => r.role) },
+        { organizationId: this.organizationOf(roles) },
+        tx,
+      );
       return created;
     });
     return toDto(row);
@@ -187,6 +195,30 @@ export class AdminsService {
       if (!name) throw validationFailed({ name: 'Enter a name.' });
       data.name = name;
       changed.push('name');
+    }
+
+    let previousEmail: string | null = null;
+    if (dto.email !== undefined) {
+      const email = dto.email.trim().toLowerCase();
+      if (email !== existing.email) {
+        if (!isSelf && !actor.isOwner) {
+          throw forbidden("Only a server owner can change another administrator's email address.");
+        }
+        if (isSelf) {
+          // The address is how the account signs in and is recovered; the
+          // same rule as for a new password applies.
+          const ok = await this.passwords.verifyAdminPassword(existing.passwordHash, dto.currentPassword ?? '');
+          if (!ok) throw validationFailed({ currentPassword: 'Enter your current password to change your email address.' });
+        }
+        if ((await this.prisma.admin.count({ where: { email, id: { not: existing.id } } })) > 0) {
+          throw conflict('email_taken', 'An administrator with this email address already exists.', {
+            email: 'This email address is already in use.',
+          });
+        }
+        data.email = email;
+        previousEmail = existing.email;
+        changed.push('email');
+      }
     }
 
     if (dto.password !== undefined) {
@@ -234,7 +266,10 @@ export class AdminsService {
     // tokens go too: they may have been made by whoever the change is meant
     // to shut out. The caller's own current session and tokens survive their
     // own password change.
-    const revokesAccess = changed.some((c) => ['password', 'disabled', 'roles', 'mfa'].includes(c));
+    // Someone else changing the sign-in address is treated like a password
+    // reset: whoever held the account under the old address is shut out.
+    const revokesAccess =
+      changed.some((c) => ['password', 'disabled', 'roles', 'mfa'].includes(c)) || (changed.includes('email') && !isSelf);
     const revokesTokens = revokesAccess && !isSelf;
 
     const row = await this.prisma.$transaction(async (tx) => {
@@ -243,7 +278,15 @@ export class AdminsService {
         await tx.adminRole.createMany({ data: roles.map((r) => ({ ...r, adminId: existing.id })) });
       }
       const revokedTokens = revokesTokens ? (await tx.apiToken.deleteMany({ where: { adminId: existing.id } })).count : 0;
-      const updated = await tx.admin.update({ where: { id: existing.id }, data, include: { roles: true } });
+      const updated = await tx.admin.update({ where: { id: existing.id }, data, include: { roles: true } }).catch((err: unknown) => {
+        // Another request took the address between the check above and now.
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+          throw conflict('email_taken', 'An administrator with this email address already exists.', {
+            email: 'This email address is already in use.',
+          });
+        }
+        throw err;
+      });
       await this.audit.record(
         {
           action: changed.includes('roles') ? 'admin.roles_change' : 'admin.update',
@@ -255,6 +298,7 @@ export class AdminsService {
           details: {
             changed,
             ...(roles ? { roles: roles.map((r) => r.role) } : {}),
+            ...(previousEmail ? { previousEmail } : {}),
             ...(revokesAccess ? { signedOut: true } : {}),
             ...(revokesTokens ? { apiAccessRevoked: revokedTokens } : {}),
           },

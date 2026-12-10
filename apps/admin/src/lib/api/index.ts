@@ -50,6 +50,8 @@ import type {
   Overview,
   Paged,
   QueueItem,
+  RecoveryCodes,
+  RecoveryCodesInput,
   ServiceStatus,
   SetupStatus,
 } from "./types";
@@ -82,6 +84,9 @@ export function createApi(http: Http) {
       mfaConfirm: (code: string) => http.post<MfaConfirmed>("/auth/mfa/confirm", { body: { code } }),
       /** Needs the current password, or a current code from the authenticator app (a recovery code also works). */
       mfaRemove: (input: MfaRemoveInput) => http.delete<Ok>("/auth/mfa", { body: input }),
+      /** Replaces the recovery codes and returns the new ones, once. Needs the current password or an authenticator code. */
+      regenerateRecoveryCodes: (input: RecoveryCodesInput) =>
+        http.post<RecoveryCodes>("/auth/mfa/recovery-codes", { body: input }),
     },
 
     organizations: {
@@ -136,8 +141,9 @@ export function createApi(http: Http) {
       list: (params?: ListParams) => http.get<Paged<Admin>>("/admins", { query: params }),
       create: (input: AdminCreateInput) => http.post<Admin>("/admins", { body: input }),
       /**
-       * Anyone may change their own name and password (the password needs
-       * `currentPassword`). Roles, disabling and resetting two-step sign-in
+       * Anyone may change their own name, and their own password or email
+       * address with `currentPassword`. Only an owner may change someone
+       * else's email address. Roles, disabling and resetting two-step sign-in
        * are for other people's accounts only.
        */
       update: (adminId: string, input: AdminUpdateInput) => http.patch<Admin>(`/admins/${id(adminId)}`, { body: input }),
@@ -171,8 +177,12 @@ export function createApi(http: Http) {
     /** Owner sees everything; an organisation's administrator sees their organisation's events. */
     audit: (params?: AuditParams) => http.get<Paged<AuditEvent>>("/audit", { query: params }),
 
-    /** Totals over everything the caller administers. Takes no filters. */
-    overview: () => http.get<Overview>("/stats/overview"),
+    /**
+     * Totals over everything the caller administers, or over one organisation
+     * they can see (404 otherwise). The queue size is server-wide and owner-only.
+     */
+    overview: (params: { organizationId?: string } = {}) =>
+      http.get<Overview>("/stats/overview", { query: params.organizationId ? { organizationId: params.organizationId } : undefined }),
   };
 }
 

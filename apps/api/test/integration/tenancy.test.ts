@@ -109,7 +109,7 @@ describe('tenant isolation', () => {
 
     it('in statistics', async () => {
       const mine = await a.admin.get('/stats/overview');
-      expect(mine.body).toEqual({ organizations: 1, domains: 2, mailboxes: 1, storageUsedMb: null, usageUpdatedAt: null, queueSize: null });
+      expect(mine.body).toEqual({ organizationId: null, organizations: 1, domains: 2, mailboxes: 1, storageUsedMb: null, usageUpdatedAt: null, queueSize: null });
       const all = await owner.get('/stats/overview');
       expect(all.body).toMatchObject({ organizations: 3, domains: 4, mailboxes: 2 });
 
@@ -384,6 +384,7 @@ describe('tenant isolation', () => {
       expect((await domainAdmin.get(`/domains/${a.otherDomain.id}`)).status).toBe(404);
       expect((await domainAdmin.get(`/domains/${b.domain.id}`)).status).toBe(404);
       expect((await domainAdmin.get('/stats/overview')).body).toEqual({
+        organizationId: null,
         organizations: 0,
         domains: 1,
         mailboxes: 1,

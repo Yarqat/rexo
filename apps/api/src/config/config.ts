@@ -19,6 +19,11 @@ export interface AppConfig {
   bootstrapToken: string;
   queueAgentUrl: string;
   queueAgentToken: string;
+  /**
+   * Shared secret webmail sends to /api/v1/internal/*. Empty when it is not
+   * set; every internal route is then refused.
+   */
+  internalToken: string;
   rspamdUrl: string;
   rspamdPassword: string;
   antivirus: boolean;
@@ -155,6 +160,12 @@ export function loadConfig(env: Env = process.env): AppConfig {
   }
 
   const queueAgentToken = required('REXO_QUEUE_AGENT_TOKEN');
+  // Optional so an older .env still starts the API; webmail's extra features
+  // then answer that they are unavailable until `rexo update` adds it.
+  const internalToken = optional('REXO_INTERNAL_TOKEN', '');
+  if (internalToken && internalToken.length < 32) {
+    problems.push('REXO_INTERNAL_TOKEN must be at least 32 characters.');
+  }
   const queueAgentUrl = url(
     'REXO_QUEUE_AGENT_URL',
     optional('REXO_QUEUE_AGENT_URL', 'http://postfix:8025'),
@@ -189,6 +200,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     bootstrapToken,
     queueAgentUrl,
     queueAgentToken,
+    internalToken,
     rspamdUrl,
     rspamdPassword: optional('RSPAMD_CONTROLLER_PASSWORD', ''),
     antivirus: flag('REXO_ANTIVIRUS', false),

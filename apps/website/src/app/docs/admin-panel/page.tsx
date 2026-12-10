@@ -51,10 +51,12 @@ export default function AdminPanel() {
 
       <H2 id="overview">Overview</H2>
       <P>
-        Totals for what you administer: domains, mailboxes, storage used across all mailboxes, and, for server owners,
-        the number of messages in the mail queue and of organisations. Cards point you to domains that still need
-        their ownership check, and server owners see the state of each service with a red banner when an essential
-        one is down.
+        Totals for what you administer: domains, mailboxes, storage used across those mailboxes, and, for server
+        owners, the number of organisations and of messages in the mail queue. Choose an organisation in the top bar
+        and the domains, mailboxes and storage figures cover only that organisation. The mail queue is shared by the
+        whole server, so it always shows every organisation&apos;s waiting mail, is labelled &ldquo;whole server&rdquo;,
+        and only server owners see it. Cards point you to domains that still need their ownership check, and server
+        owners see the state of each service with a red banner when one that should be running is down.
       </P>
 
       <H2 id="organisations">Organisations</H2>
@@ -153,9 +155,10 @@ export default function AdminPanel() {
       </P>
       <P>
         Open an administrator to see their API tokens (name, first characters, when each was created and last used,
-        and when it expires) and revoke any of them. Setting a new password for someone, changing their role, turning
-        their account off or resetting their two-step sign-in signs them out everywhere and deletes all of their API
-        tokens.
+        and when it expires) and revoke any of them. Server owners can also change the email address someone signs in
+        with, for example when a colleague&apos;s address changes. Setting a new password for someone, changing their
+        email address or role, turning their account off or resetting their two-step sign-in signs them out
+        everywhere and deletes all of their API tokens.
       </P>
 
       <H2 id="tokens">API tokens</H2>
@@ -177,9 +180,11 @@ export default function AdminPanel() {
       <H2 id="services">Services</H2>
       <P>
         Server owners see whether each part of the server answers: Database, Short-term memory, Mail delivery, Mail
-        storage, Spam filter and Virus scanner (only when virus scanning is turned on). The page checks every 30
-        seconds. If something is down, run <Mono>sudo rexo status</Mono> and <Mono>sudo rexo logs &lt;service&gt;</Mono>{" "}
-        on the server; see <A href="/docs/rexo-command">The rexo command</A>.
+        storage, Spam filter and Virus scanner. Each shows Running, Down, or, for the virus scanner only, Off when
+        virus scanning was not turned on for this server. Off is a choice, not a fault; Down means it should be
+        running and is not. The page checks every 30 seconds. If something is down, run{" "}
+        <Mono>sudo rexo status</Mono> and <Mono>sudo rexo logs &lt;service&gt;</Mono> on the server; see{" "}
+        <A href="/docs/rexo-command">The rexo command</A>.
       </P>
 
       <H2 id="audit">Audit log</H2>
@@ -192,10 +197,16 @@ export default function AdminPanel() {
 
       <H2 id="account">Account security</H2>
       <P>
-        Your name, email address and role, two-step sign-in (set it up with an authenticator app, or turn it off,
-        which asks for your password or a current code from the app), and
-        Sign out. Changing your own password is not offered on this screen yet; it is possible through the API (see{" "}
-        <A href="/docs/api#admins">Administrators in the API reference</A>).
+        Your name, email address and role. You can change your name, your password and the email address you sign in
+        with; changing the password or the address asks for your current password. Changing your password signs out
+        your other browsers; changing your address keeps you signed in.
+      </P>
+      <P>
+        Two-step sign-in: set it up with an authenticator app, or turn it off, which asks for your password or a
+        current code from the app. While it is on, <strong>New recovery codes</strong> replaces your recovery codes
+        with a fresh set, for when you have used some or lost the list. It asks for your password or a current code
+        from the app (not a recovery code). The new codes are shown once and the old ones stop working straight away.
+        Sign out ends your session in this browser.
       </P>
 
       <H2 id="not-yet">Not in this release</H2>

@@ -61,7 +61,17 @@ export class UpdateAdminDto {
   @MaxLength(120)
   name?: string;
 
-  /** New password. Changing your own also needs `currentPassword`. */
+  /**
+   * New sign-in email address. A server owner may change anyone's; others
+   * only their own, with `currentPassword`. Changing someone else's ends
+   * their sessions and deletes their API tokens.
+   */
+  @IsOptional()
+  @IsEmail()
+  @MaxLength(254)
+  email?: string;
+
+  /** New password. Changing your own (password or email) also needs `currentPassword`. */
   @IsOptional()
   @IsString()
   @MinLength(1)

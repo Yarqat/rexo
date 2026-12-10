@@ -12,15 +12,15 @@ export const SERVICE_INFO: Record<string, { label: string; software: string; rol
   postfix: { label: "Mail delivery", software: "Postfix", role: "Sends mail out and accepts mail coming in." },
   dovecot: { label: "Mail storage", software: "Dovecot", role: "Stores mail and serves it to webmail and mail apps." },
   rspamd: { label: "Spam filter", software: "Rspamd", role: "Filters spam and signs outgoing mail." },
-  clamav: { label: "Virus scanner", software: "ClamAV", role: "Scans attachments. Optional, and off unless it was enabled at install." },
+  clamav: { label: "Virus scanner", software: "ClamAV", role: "Scans attachments. Optional: it is off unless it was turned on when the server was installed." },
 };
 
 /**
- * ClamAV belongs to an optional install profile and mail flows without it,
- * so it being off is worth showing but is not an outage.
+ * A service that should be running and is not. The virus scanner switched
+ * off on purpose reports `state: "disabled"` and is not a problem.
  */
-export function isEssential(name: string): boolean {
-  return name !== "clamav";
+export function isDown(service: ServiceStatus): boolean {
+  return service.state === "down";
 }
 
 export function serviceLabel(name: string): string {
@@ -28,20 +28,20 @@ export function serviceLabel(name: string): string {
 }
 
 export function ServiceBadge({ service }: { service: ServiceStatus }) {
-  if (service.status === "up") {
+  if (service.state === "up") {
     return (
       <Badge tone="pass" icon={CircleCheck}>
         Running
       </Badge>
     );
   }
-  return isEssential(service.name) ? (
-    <Badge tone="danger" icon={CircleX}>
-      Not running
+  return service.state === "disabled" ? (
+    <Badge tone="neutral" icon={CircleMinus}>
+      Off
     </Badge>
   ) : (
-    <Badge tone="neutral" icon={CircleMinus}>
-      Not running (optional)
+    <Badge tone="danger" icon={CircleX}>
+      Down
     </Badge>
   );
 }
@@ -59,7 +59,7 @@ export function ServiceRows({ services, detailed = false }: { services: ServiceS
                 {info ? <span className="ml-2 font-mono text-xs font-normal text-muted">{info.software}</span> : null}
               </p>
               {detailed && info ? <p className="prose-body mt-0.5 text-sm text-muted">{info.role}</p> : null}
-              {service.detail && (detailed || service.status === "down") ? (
+              {service.detail && (detailed || service.state !== "up") ? (
                 <p className="mt-1 break-words text-sm text-ink/80">{service.detail}</p>
               ) : null}
               {detailed ? <p className="mt-1 text-xs text-muted">Checked {relativeTime(service.checkedAt)}</p> : null}

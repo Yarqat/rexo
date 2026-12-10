@@ -161,6 +161,7 @@ describe("admin panel client against the real API", () => {
   let alias: Alias;
   let orgAdmin: Admin;
   let domainAdmin: Admin;
+  let mfaSecret = "";
 
   beforeAll(async () => {
     stack = await startStack();
@@ -753,6 +754,35 @@ describe("admin panel client against the real API", () => {
       expect((await failure(owner.api.admins.remove(me.id))).code).toBe("cannot_change_self");
     });
 
+    it("changes email addresses: your own with your password, anyone's as the owner, which signs them out", async () => {
+      const me = (await owner.api.auth.me()).admin;
+      const noPassword = await failure(owner.api.admins.update(me.id, { email: "olive@example.org" }));
+      expect(noPassword.status).toBe(400);
+      expect(noPassword.fields.currentPassword).toMatch(/\S/);
+      const own = await owner.api.admins.update(me.id, { email: "Olive@Example.org", currentPassword: OWNER.password });
+      expectShape(own, [...ADMIN_PROFILE, "roles"]);
+      expect(own.email).toBe("olive@example.org");
+      // This browser stays signed in under the new address.
+      expect((await owner.api.auth.me()).admin.email).toBe("olive@example.org");
+      await owner.api.admins.update(me.id, { email: OWNER.email, currentPassword: OWNER.password });
+
+      const taken = await failure(owner.api.admins.update(orgAdmin.id, { email: OWNER.email }));
+      expect(taken.status).toBe(409);
+      expect(taken.code).toBe("email_taken");
+      expect(taken.fields.email).toMatch(/\S/);
+
+      const priya = browser(stack);
+      await priya.api.auth.login({ email: ORG_ADMIN.email, password: ORG_ADMIN.password });
+      // Only an owner may change someone else's address.
+      expect((await failure(priya.api.admins.update(domainAdmin.id, { email: "dee.new@example.net" }))).status).toBe(403);
+
+      const moved = await owner.api.admins.update(orgAdmin.id, { email: "priya.new@example.net" });
+      expect(moved.email).toBe("priya.new@example.net");
+      expect((await failure(priya.api.auth.me())).status).toBe(401);
+      await browser(stack).api.auth.login({ email: "priya.new@example.net", password: ORG_ADMIN.password });
+      orgAdmin = await owner.api.admins.update(orgAdmin.id, { email: ORG_ADMIN.email });
+    });
+
     it("scopes an organisation administrator to their organisation", async () => {
       const priya = browser(stack);
       const me = await priya.api.auth.login({ email: ORG_ADMIN.email, password: ORG_ADMIN.password });
@@ -779,7 +809,10 @@ describe("admin panel client against the real API", () => {
 
       const stats = await priya.api.overview();
       // Storage is added up over their own mailboxes only; the queue size is the owner's alone.
-      expect(stats).toMatchObject({ organizations: 1, domains: 1, mailboxes: 3, storageUsedMb: 1.5, queueSize: null });
+      expect(stats).toMatchObject({ organizationId: null, organizations: 1, domains: 1, mailboxes: 3, storageUsedMb: 1.5, queueSize: null });
+      // Narrowed to their own organisation it is the same; another organisation is not theirs to see.
+      expect(await priya.api.overview({ organizationId: firstOrg.id })).toMatchObject({ organizationId: firstOrg.id, mailboxes: 3, storageUsedMb: 1.5, queueSize: null });
+      expect((await failure(priya.api.overview({ organizationId: secondOrg.id }))).status).toBe(404);
     });
 
     it("lets an organisation administrator take over a name another organisation left unverified, but not one it verified", async () => {
@@ -845,6 +878,7 @@ describe("admin panel client against the real API", () => {
       expect(wrong.status).toBe(400);
       expect(wrong.fields.code).toMatch(/\S/);
 
+      mfaSecret = enrollment.secret;
       const confirmed = await owner.api.auth.mfaConfirm(totp(enrollment.secret));
       expectShape(confirmed, ["mfaEnabled", "recoveryCodes"]);
       expect(confirmed.mfaEnabled).toBe(true);
@@ -872,6 +906,31 @@ describe("admin panel client against the real API", () => {
       expect(me.admin.mfaEnabled).toBe(true);
       const reused = await failure(browser(stack).api.auth.login({ email: OWNER.email, password: OWNER.password, totp: recovery }));
       expect(reused.code).toBe("invalid_mfa_code");
+    });
+
+    it("makes new recovery codes with the password or a current code, and the old ones stop working", async () => {
+      const nothing = await failure(owner.api.auth.regenerateRecoveryCodes({}));
+      expect(nothing.status).toBe(400);
+      expect(nothing.fields.currentPassword).toMatch(/\S/);
+      const wrong = await failure(owner.api.auth.regenerateRecoveryCodes({ currentPassword: "not-my-password" }));
+      expect(wrong.fields.currentPassword).toMatch(/\S/);
+
+      const fresh = await owner.api.auth.regenerateRecoveryCodes({ currentPassword: OWNER.password });
+      expectShape(fresh, ["recoveryCodes"]);
+      expect(fresh.recoveryCodes).toHaveLength(10);
+      for (const code of fresh.recoveryCodes) expect(code).toMatch(/^[A-Z2-9]{5}-[A-Z2-9]{5}$/);
+
+      // A recovery code cannot be used to make more of them.
+      const byRecovery = await failure(owner.api.auth.regenerateRecoveryCodes({ code: fresh.recoveryCodes[0] }));
+      expect(byRecovery.fields.code).toMatch(/\S/);
+      // The next step's code is already accepted and differs from the one used to confirm.
+      const byCode = await owner.api.auth.regenerateRecoveryCodes({ code: totp(mfaSecret, Date.now() + 30_000) });
+      expect(byCode.recoveryCodes).toHaveLength(10);
+      expect(byCode.recoveryCodes.some((code) => fresh.recoveryCodes.includes(code))).toBe(false);
+
+      const stale = await failure(browser(stack).api.auth.login({ email: OWNER.email, password: OWNER.password, totp: fresh.recoveryCodes[1] }));
+      expect(stale.code).toBe("invalid_mfa_code");
+      await browser(stack).api.auth.login({ email: OWNER.email, password: OWNER.password, totp: byCode.recoveryCodes[0] });
     });
 
     it("turns off again, but only with the current password or a current code", async () => {
@@ -1035,14 +1094,18 @@ describe("admin panel client against the real API", () => {
       const services = await owner.api.services();
       expect(services.map((s) => s.name)).toEqual(["postgres", "redis", "postfix", "dovecot", "rspamd", "clamav"]);
       for (const service of services) {
-        expectShape(service, ["name", "status", "detail", "checkedAt"]);
+        expectShape(service, ["name", "status", "state", "detail", "checkedAt"]);
         expect(["up", "down"]).toContain(service.status);
+        expect(["up", "down", "disabled"]).toContain(service.state);
         expect(service.detail).toMatch(/\S/);
         expect(service.checkedAt).toMatch(ISO);
       }
       const state = Object.fromEntries(services.map((s) => [s.name, s.status]));
       // The database and Redis are real here; the mail services are not running.
       expect(state).toMatchObject({ postgres: "up", redis: "up", postfix: "down", dovecot: "down", rspamd: "down", clamav: "down" });
+      // The virus scanner is switched off on this server, which is not the same as down.
+      const running = Object.fromEntries(services.map((s) => [s.name, s.state]));
+      expect(running).toMatchObject({ postgres: "up", postfix: "down", clamav: "disabled" });
     });
 
     it("lists the audit log with the filters the panel offers", async () => {
@@ -1082,8 +1145,14 @@ describe("admin panel client against the real API", () => {
 
     it("gives the dashboard its totals", async () => {
       const overview = await owner.api.overview();
-      expectShape(overview, ["organizations", "domains", "mailboxes", "storageUsedMb", "usageUpdatedAt", "queueSize"]);
-      expect(overview).toMatchObject({ organizations: 2, domains: 1, mailboxes: 3, storageUsedMb: 1.5, queueSize: 1 });
+      expectShape(overview, ["organizationId", "organizations", "domains", "mailboxes", "storageUsedMb", "usageUpdatedAt", "queueSize"]);
+      expect(overview).toMatchObject({ organizationId: null, organizations: 2, domains: 1, mailboxes: 3, storageUsedMb: 1.5, queueSize: 1 });
+      // One organisation: its own domains, mailboxes and storage; the queue stays the whole server's.
+      const first = await owner.api.overview({ organizationId: firstOrg.id });
+      expect(first).toMatchObject({ organizationId: firstOrg.id, organizations: 1, domains: 1, mailboxes: 3, storageUsedMb: 1.5, queueSize: 1 });
+      const second = await owner.api.overview({ organizationId: secondOrg.id });
+      expect(second).toMatchObject({ organizationId: secondOrg.id, organizations: 1, domains: 0, mailboxes: 0, queueSize: 1 });
+      expect((await failure(owner.api.overview({ organizationId: "not-a-uuid" }))).status).toBe(400);
     });
   });
 

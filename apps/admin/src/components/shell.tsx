@@ -2,33 +2,14 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import {
-  AtSign,
-  Building2,
-  Globe,
-  HeartPulse,
-  Inbox,
-  KeyRound,
-  LayoutDashboard,
-  LogOut,
-  Menu,
-  Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
-  ScrollText,
-  Send,
-  ShieldCheck,
-  Sun,
-  Users,
-  X,
-  type LucideIcon,
-} from "lucide-react";
+import { Building2, LogOut, Menu, Moon, PanelLeftClose, PanelLeftOpen, Sun, X } from "lucide-react";
 import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import type { ApiError } from "@/lib/api/client";
 import type { Organization } from "@/lib/api/types";
 import { useAction, useQuery, useStored } from "@/lib/hooks";
-import { ROLE_LABEL, highestRole, isActivePath, isOwner, visibleNav, type NavSection } from "@/lib/permissions";
+import { isActivePath, visibleNav, type NavSection } from "@/lib/nav";
+import { ROLE_LABEL, highestRole, isOwner } from "@/lib/permissions";
 import { useAuth, useMe } from "./auth";
 import { useToast } from "./toast";
 import { IconButton, Logo, cx } from "./ui";
@@ -146,20 +127,6 @@ function ThemeToggle() {
 
 /* Navigation */
 
-const NAV_ICONS: Record<string, LucideIcon> = {
-  overview: LayoutDashboard,
-  domains: Globe,
-  mailboxes: Inbox,
-  aliases: AtSign,
-  organizations: Building2,
-  queue: Send,
-  services: HeartPulse,
-  admins: Users,
-  tokens: KeyRound,
-  audit: ScrollText,
-  account: ShieldCheck,
-};
-
 function NavList({ sections, collapsed, onNavigate }: { sections: NavSection[]; collapsed: boolean; onNavigate?: () => void }) {
   const pathname = usePathname();
   return (
@@ -174,7 +141,7 @@ function NavList({ sections, collapsed, onNavigate }: { sections: NavSection[]; 
           <ul className="flex flex-col gap-0.5">
             {section.items.map((item) => {
               const active = isActivePath(pathname, item.href);
-              const Icon = NAV_ICONS[item.id] ?? LayoutDashboard;
+              const Icon = item.icon;
               return (
                 <li key={item.id}>
                   <Link

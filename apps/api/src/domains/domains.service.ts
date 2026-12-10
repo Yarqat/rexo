@@ -6,6 +6,7 @@ import type { Actor } from '../auth/actor';
 import { randomHex } from '../common/crypto';
 import { conflict, forbidden, notFound, validationFailed } from '../common/errors';
 import { log } from '../common/logger';
+import { EventsService } from '../events/events.service';
 import { normalizeDomainName } from '../common/names';
 import { pageOf, paging } from '../common/pagination.dto';
 import { PrismaService } from '../infra/prisma.service';
@@ -76,6 +77,7 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
     private readonly audit: AuditService,
     private readonly dkim: DkimService,
     private readonly dnsHealth: DnsHealthService,
+    private readonly events: EventsService,
   ) {}
 
   onModuleInit(): void {
@@ -129,6 +131,12 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
             },
           },
           {},
+          tx,
+        );
+        await this.events.emit(
+          'domain.deleted',
+          { domainId: row.id, name: row.name, reason: 'expired' },
+          { organizationId: row.organizationId, domainId: row.id },
           tx,
         );
         return true;
@@ -261,6 +269,12 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
           { requestId: ctx.requestId },
           tx,
         );
+        await this.events.emit(
+          'domain.deleted',
+          { domainId: replaces.id, name: name.value, reason: 'replaced' },
+          { organizationId: replaces.organizationId, domainId: replaces.id },
+          tx,
+        );
       }
       const created = await tx.domain.create({
         data: {
@@ -282,6 +296,12 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
           ...(replaces ? { details: { replacedPendingDomainId: replaces.id } } : {}),
         },
         ctx,
+        tx,
+      );
+      await this.events.emit(
+        'domain.created',
+        { domainId: created.id, name: created.name },
+        { organizationId: organization.id, domainId: created.id },
         tx,
       );
       return tx.domain.findUniqueOrThrow({ where: { id: created.id }, include: WITH_DETAIL });
@@ -362,6 +382,12 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
         ctx,
         tx,
       );
+      await this.events.emit(
+        'domain.deleted',
+        { domainId: existing.id, name: existing.name, reason: 'deleted', mailboxesDeleted: existing._count.mailboxes },
+        { organizationId: existing.organizationId, domainId: existing.id },
+        tx,
+      );
     });
     await this.dkim.syncFilesQuietly();
     return {
@@ -401,6 +427,12 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
       await this.audit.record(
         { action: 'domain.verify', actor, targetType: 'domain', targetId: updated.id, target: updated.name, organizationId: updated.organizationId },
         ctx,
+        tx,
+      );
+      await this.events.emit(
+        'domain.verified',
+        { domainId: updated.id, name: updated.name },
+        { organizationId: updated.organizationId, domainId: updated.id },
         tx,
       );
       return updated;

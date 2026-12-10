@@ -91,6 +91,7 @@ export class ServicesService {
     const entry = (name: string, problem: string | null, upDetail: string): ServiceStatusDto => ({
       name,
       status: problem === null ? 'up' : 'down',
+      state: problem === null ? 'up' : 'down',
       detail: problem === null ? upDetail : `Not reachable: ${problem}.`,
       checkedAt,
     });
@@ -112,7 +113,8 @@ export class ServicesService {
       entry('rspamd', rspamd, 'Spam filter is answering.'),
       this.config.antivirus
         ? entry('clamav', clamav, 'Virus scanner is accepting connections.')
-        : { name: 'clamav', status: 'down', detail: 'Virus scanning is turned off on this server.', checkedAt },
+        : // `status` stays "down" for older clients; `state` says why.
+          { name: 'clamav', status: 'down', state: 'disabled', detail: 'Virus scanning is turned off on this server.', checkedAt },
     ];
   }
 }

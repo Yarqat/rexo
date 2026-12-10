@@ -33,13 +33,16 @@ RUN set -eux; \
     rm -rf /etc/dovecot/conf.d /etc/dovecot/dovecot.conf
 
 COPY dovecot.conf /etc/dovecot/dovecot.conf
+# Settings added by individual features; dovecot.conf includes each file by name.
+COPY conf.d/ /etc/dovecot/conf.d/
 COPY sieve/ /etc/dovecot/sieve/
 COPY sieve-pipe/ /usr/local/lib/rexo/sieve-pipe/
 COPY entrypoint.sh /usr/local/bin/rexo-dovecot-entrypoint
 COPY tls-sync.sh /usr/local/bin/rexo-tls-sync
 
 RUN set -eux; \
-    chmod 644 /etc/dovecot/dovecot.conf /etc/dovecot/sieve/*.sieve; \
+    chmod 644 /etc/dovecot/dovecot.conf /etc/dovecot/sieve/*.sieve /etc/dovecot/conf.d/*.conf; \
+    chmod 755 /etc/dovecot/conf.d; \
     chmod 755 /etc/dovecot/sieve /usr/local/lib/rexo/sieve-pipe /usr/local/lib/rexo/sieve-pipe/rspamd-learn; \
     chmod 755 /usr/local/bin/rexo-dovecot-entrypoint /usr/local/bin/rexo-tls-sync; \
     mkdir -p /etc/rexo/tls /var/vmail; \

@@ -2,7 +2,7 @@
 
 import { CircleAlert, CircleCheck, HeartPulse, RotateCw } from "lucide-react";
 import { useMe } from "@/components/auth";
-import { ServiceRows, isEssential, serviceLabel } from "@/components/services";
+import { ServiceRows, isDown, serviceLabel } from "@/components/services";
 import { DeniedState, EmptyState, QueryView } from "@/components/states";
 import { Button, Card, Notice, PageHeader } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -46,7 +46,7 @@ export default function ServicesPage() {
           }
         >
           {(list) => {
-            const down = list.filter((service) => service.status === "down" && isEssential(service.name));
+            const down = list.filter(isDown);
             return (
               <div className="flex flex-col gap-5">
                 {list.length === 0 ? null : down.length === 0 ? (

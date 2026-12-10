@@ -112,6 +112,11 @@ export function buildOpenApi(app: INestApplication, version: string): Json {
       responses: { '200': { description: 'OpenAPI 3.1 document.', content: { 'application/json': { schema: { type: 'object' } } } } },
     },
   };
+  // Webmail's internal API is not public. Its controllers are excluded from
+  // scanning already; this keeps it out even if one is declared by hand.
+  for (const route of Object.keys(paths)) {
+    if (route === '/api/v1/internal' || route.startsWith('/api/v1/internal/')) delete paths[route];
+  }
   // Every operation can fail in the standard way.
   for (const item of Object.values(paths)) {
     for (const operation of Object.values(item as Json)) {

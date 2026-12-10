@@ -18,12 +18,11 @@ import {
 } from "lucide-react";
 import { useMe } from "@/components/auth";
 import { DomainStatusBadge } from "@/components/domain-parts";
-import { ServiceRows, isEssential } from "@/components/services";
+import { ServiceRows, isDown } from "@/components/services";
 import { useScope } from "@/components/shell";
 import { ErrorState, LoadingState, QueryView } from "@/components/states";
 import { Card, CardHeader, IconButton, IconTile, LinkButton, Notice, PageHeader, cx, type Tone } from "@/components/ui";
 import { api } from "@/lib/api";
-import type { Overview } from "@/lib/api/types";
 import { formatCount, formatUsedMb, measuredLabel } from "@/lib/format";
 import { useInterval, useQuery } from "@/lib/hooks";
 import { can } from "@/lib/permissions";
@@ -73,22 +72,10 @@ export default function OverviewPage() {
   const seesServices = can(me.roles, "services");
   const managesDomains = can(me.roles, "domains.manage");
 
-  // The API's totals cover everything this account administers and take no
-  // filter. With one organisation chosen, that organisation's own counts are
-  // shown instead; storage and the queue are only known server-wide.
-  const stats = useQuery(`overview:${organizationId}`, async (): Promise<Overview & { scoped: boolean }> => {
-    if (!organizationId) return { ...(await api.overview()), scoped: false };
-    const org = await api.organizations.get(organizationId);
-    return {
-      organizations: 1,
-      domains: org.counts.domains,
-      mailboxes: org.counts.mailboxes,
-      storageUsedMb: null,
-      usageUpdatedAt: null,
-      queueSize: null,
-      scoped: true,
-    };
-  });
+  // Counted by the API over what this account administers, narrowed to the
+  // organisation chosen in the top bar. The queue is the whole server's and
+  // only the owner gets it, whatever is chosen.
+  const stats = useQuery(`overview:${organizationId}`, () => api.overview({ organizationId: organizationId || undefined }));
   // Asked for by status, so the list and its total are exact however many domains there are.
   const domains = useQuery(`overview-pending:${organizationId}`, () =>
     api.domains.list({ status: "pending", pageSize: 5, organizationId: organizationId || undefined }),
@@ -98,7 +85,7 @@ export default function OverviewPage() {
 
   const scopeName = organizationId ? orgName(organizationId) : undefined;
   const unverified = domains.data?.items ?? [];
-  const down = services.data?.filter((service) => service.status === "down" && isEssential(service.name)) ?? [];
+  const down = services.data?.filter(isDown) ?? [];
   const firstName = me.admin.name.trim().split(/\s+/)[0];
 
   return (
@@ -159,64 +146,55 @@ export default function OverviewPage() {
               <div
                 className={cx(
                   "grid grid-cols-2 gap-3 sm:gap-4",
-                  overview.scoped ? "" : owner ? "md:grid-cols-3 xl:grid-cols-5" : "sm:grid-cols-3",
+                  !owner ? "sm:grid-cols-3" : overview.organizationId ? "md:grid-cols-4" : "md:grid-cols-3 xl:grid-cols-5",
                 )}
               >
                 <StatTile label="Domains" value={formatCount(overview.domains)} icon={Globe} tone="mint" href="/domains" />
                 <StatTile label="Mailboxes" value={formatCount(overview.mailboxes)} icon={Inbox} tone="violet" href="/mailboxes" />
-                {overview.scoped ? null : (
-                  <>
-                    <StatTile
-                      label="Storage used"
-                      value={formatUsedMb(overview.storageUsedMb)}
-                      note={
-                        overview.storageUsedMb === null
-                          ? overview.usageUpdatedAt
-                            ? `The last figures are too old to show (${measuredLabel(overview.usageUpdatedAt)})`
-                            : "The server has not measured mailboxes yet"
-                          : measuredLabel(overview.usageUpdatedAt)
-                            ? `Across all mailboxes, ${measuredLabel(overview.usageUpdatedAt)}`
-                            : "Across all mailboxes"
-                      }
-                      icon={HardDrive}
-                      tone="sky"
-                      small={overview.storageUsedMb === null}
-                    />
-                    {/* The queue holds every organisation's mail, so the API gives its size to the owner only. */}
-                    {owner ? (
-                      <StatTile
-                        label="Mail queue"
-                        value={overview.queueSize === null ? "Not available" : formatCount(overview.queueSize)}
-                        note={
-                          overview.queueSize === null
-                            ? "The mail queue could not be reached"
-                            : overview.queueSize === 0
-                              ? "Nothing waiting"
-                              : "Waiting to be delivered"
-                        }
-                        icon={Send}
-                        tone="sun"
-                        href="/queue"
-                        small={overview.queueSize === null}
-                      />
-                    ) : null}
-                    {owner ? (
-                      <StatTile
-                        label="Organisations"
-                        value={formatCount(overview.organizations)}
-                        icon={Building2}
-                        tone="brand"
-                        href="/organizations"
-                      />
-                    ) : null}
-                  </>
-                )}
+                <StatTile
+                  label="Storage used"
+                  value={formatUsedMb(overview.storageUsedMb)}
+                  note={
+                    overview.storageUsedMb === null
+                      ? overview.usageUpdatedAt
+                        ? `The last figures are too old to show (${measuredLabel(overview.usageUpdatedAt)})`
+                        : "The server has not measured mailboxes yet"
+                      : `${scopeName ? `Across ${scopeName}'s mailboxes` : "Across all mailboxes"}${
+                          measuredLabel(overview.usageUpdatedAt) ? `, ${measuredLabel(overview.usageUpdatedAt)}` : ""
+                        }`
+                  }
+                  icon={HardDrive}
+                  tone="sky"
+                  small={overview.storageUsedMb === null}
+                />
+                {/* The queue holds every organisation's mail, so the API gives its size to the owner only, never filtered. */}
+                {owner ? (
+                  <StatTile
+                    label="Mail queue (whole server)"
+                    value={overview.queueSize === null ? "Not available" : formatCount(overview.queueSize)}
+                    note={
+                      overview.queueSize === null
+                        ? "The mail queue could not be reached"
+                        : overview.queueSize === 0
+                          ? "Nothing waiting, on any organisation"
+                          : "Waiting to be delivered, for all organisations"
+                    }
+                    icon={Send}
+                    tone="sun"
+                    href="/queue"
+                    small={overview.queueSize === null}
+                  />
+                ) : null}
+                {owner && !overview.organizationId ? (
+                  <StatTile
+                    label="Organisations"
+                    value={formatCount(overview.organizations)}
+                    icon={Building2}
+                    tone="brand"
+                    href="/organizations"
+                  />
+                ) : null}
               </div>
-              {overview.scoped ? (
-                <p className="prose-body text-sm text-muted">
-                  Storage and mail queue figures are kept for the whole server. Choose “All organisations” in the top bar to see them.
-                </p>
-              ) : null}
             </>
           )}
         </QueryView>

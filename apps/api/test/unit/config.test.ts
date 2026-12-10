@@ -102,6 +102,12 @@ describe('configuration', () => {
     expect(loadConfig(rest).bootstrapToken).toBe('');
   });
 
+  it('reads the internal API token, starts without one, and refuses a short one', () => {
+    expect(loadConfig({ ...valid, REXO_INTERNAL_TOKEN: 'f'.repeat(64) }).internalToken).toBe('f'.repeat(64));
+    expect(loadConfig(valid).internalToken).toBe('');
+    expect(problems({ ...valid, REXO_INTERNAL_TOKEN: 'short' })).toEqual(['REXO_INTERNAL_TOKEN must be at least 32 characters.']);
+  });
+
   it('treats blank optional values as not set', () => {
     const config = loadConfig({ ...valid, REXO_ANTIVIRUS: '', REXO_VERSION: '  ', ACME_EMAIL: '' });
     expect(config.antivirus).toBe(false);

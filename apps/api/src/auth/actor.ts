@@ -1,5 +1,6 @@
 import type { AdminRoleKind, Prisma } from '@prisma/client';
 import type { Request } from 'express';
+import type { MailboxActor } from '../internal/mailbox-actor';
 
 export interface RoleGrant {
   role: AdminRoleKind;
@@ -99,6 +100,8 @@ export interface RexoRequest extends Request {
   actor?: Actor;
   /** Set by the auth guard when the caller presented a Bearer token. */
   tokenRateKey?: string;
+  /** Set by InternalGuard on webmail's internal routes. */
+  mailbox?: MailboxActor;
 }
 
 export function clientIp(req: Request): string {

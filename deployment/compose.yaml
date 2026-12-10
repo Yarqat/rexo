@@ -98,6 +98,10 @@ services:
       RSPAMD_CONTROLLER_PASSWORD: ${RSPAMD_CONTROLLER_PASSWORD:?Set RSPAMD_CONTROLLER_PASSWORD in /opt/rexo/.env}
       REXO_ANTIVIRUS: ${REXO_ANTIVIRUS:-0}
       REXO_RSPAMD_URL: http://rspamd-ctl:11334
+      # Shared with webmail only: webmail calls /api/v1/internal/* on the
+      # private network on behalf of a signed-in mailbox. Caddy refuses those
+      # paths from outside.
+      REXO_INTERNAL_TOKEN: ${REXO_INTERNAL_TOKEN:?Set REXO_INTERNAL_TOKEN in /opt/rexo/.env}
     volumes:
       - dkim:/var/lib/rexo/dkim
       # Mailbox storage usage, written by Dovecot.
@@ -184,6 +188,9 @@ services:
       # 25 MB per message (message_size_limit), so 17 MB leaves room for the
       # encoding and the message text.
       WEBMAIL_MAX_ATTACHMENT_MB: "17"
+      # Calls to the API for the signed-in mailbox (see the api service).
+      REXO_INTERNAL_TOKEN: ${REXO_INTERNAL_TOKEN:?Set REXO_INTERNAL_TOKEN in /opt/rexo/.env}
+      REXO_API_INTERNAL_URL: http://api:4000
     networks: [rexo]
     # Not on dovecot or postfix: webmail connects to them when someone signs
     # in, and a mail service that is slow to start must not keep the web

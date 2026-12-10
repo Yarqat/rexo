@@ -80,6 +80,7 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
         '/api/v1/auth/mfa/enroll',
         '/api/v1/auth/mfa/confirm',
         '/api/v1/auth/mfa',
+        '/api/v1/auth/mfa/recovery-codes',
         '/api/v1/organizations',
         '/api/v1/organizations/{id}',
         '/api/v1/domains',
@@ -111,6 +112,8 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
       expect(Object.keys(res.body.paths['/api/v1/domains/{id}'])).toEqual(expect.arrayContaining(['get', 'patch', 'delete']));
       expect(res.body.paths['/api/v1/health'].get.security).toEqual([]);
       expect(JSON.stringify(res.body)).not.toContain('"nullable"');
+      // Webmail's internal API is private.
+      expect(paths.filter((p) => p.startsWith('/api/v1/internal'))).toEqual([]);
     });
   });
 
@@ -1187,7 +1190,7 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
       expect(res.status).toBe(200);
       expect(res.body.map((s: { name: string }) => s.name)).toEqual(['postgres', 'redis', 'postfix', 'dovecot', 'rspamd', 'clamav']);
       for (const service of res.body) {
-        expect(service).toEqual({ name: expect.any(String), status: expect.stringMatching(/^(up|down)$/), detail: expect.any(String), checkedAt: expect.any(String) });
+        expect(service).toEqual({ name: expect.any(String), status: expect.stringMatching(/^(up|down)$/), state: expect.stringMatching(/^(up|down|disabled)$/), detail: expect.any(String), checkedAt: expect.any(String) });
       }
       const status = Object.fromEntries(res.body.map((s: { name: string; status: string }) => [s.name, s.status]));
       expect(status).toEqual({ postgres: 'up', redis: 'up', postfix: 'down', dovecot: 'down', rspamd: 'down', clamav: 'down' });
@@ -1204,7 +1207,7 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
     it('returns overview statistics', async () => {
       const res = await owner.get('/stats/overview');
       expect(res.status).toBe(200);
-      expect(res.body).toEqual({ organizations: 1, domains: 1, mailboxes: 0, storageUsedMb: 0, usageUpdatedAt: expect.any(String), queueSize: 1 });
+      expect(res.body).toEqual({ organizationId: null, organizations: 1, domains: 1, mailboxes: 0, storageUsedMb: 0, usageUpdatedAt: expect.any(String), queueSize: 1 });
     });
   });
 
