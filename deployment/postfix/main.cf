@@ -60,9 +60,11 @@ recipient_delimiter = +
 
 # --- Delivery to Dovecot ----------------------------------------------------
 
-virtual_transport = lmtp:inet:dovecot:24
-# "dovecot" is a container name: resolve it the way the system does rather
-# than asking DNS for MX records.
+# dovecot-core is Dovecot's name on the private rexo_mailcore network, the
+# only address its LMTP, sign-in and quota listeners accept connections on.
+virtual_transport = lmtp:inet:dovecot-core:24
+# It is a container name: resolve it the way the system does rather than
+# asking DNS for MX records.
 lmtp_host_lookup = native
 
 # --- Size and queue ---------------------------------------------------------
@@ -109,7 +111,7 @@ smtp_tls_loglevel = 1
 # Off here, so port 25 never offers AUTH. Turned on per service in master.cf.
 smtpd_sasl_auth_enable = no
 smtpd_sasl_type = dovecot
-smtpd_sasl_path = inet:dovecot:12345
+smtpd_sasl_path = inet:dovecot-core:12345
 smtpd_sasl_security_options = noanonymous
 
 # --- Who may send what: port 25 ---------------------------------------------
@@ -127,12 +129,19 @@ smtpd_sender_restrictions =
     reject_unknown_sender_domain
 smtpd_recipient_restrictions =
     reject_non_fqdn_recipient
+    check_policy_service inet:dovecot-core:12340
 smtpd_data_restrictions =
     reject_unauth_pipelining
 
 # Unknown addresses are refused during the SMTP conversation, so this server
 # never accepts a message only to bounce it to a forged sender later.
 smtpd_reject_unlisted_recipient = yes
+
+# If Dovecot's quota check cannot be reached, carry on as if it had said
+# "fine" rather than refusing all incoming mail. A full mailbox is then
+# caught at delivery instead, as before.
+smtpd_policy_service_default_action = DUNNO
+smtpd_policy_service_timeout = 10s
 
 # --- Who may send what: ports 587 and 465 (referenced from master.cf) -------
 

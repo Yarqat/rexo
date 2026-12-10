@@ -195,7 +195,12 @@ services:
     volumes:
       - postfix_spool:/var/spool/postfix
       - caddy_data:/caddy:ro
-    networks: [rexo]
+    networks:
+      rexo: {}
+      # Private link to Dovecot for delivery (LMTP), sign-in checks and the
+      # quota check. Nothing else is attached to it.
+      mailcore:
+        aliases: [postfix-core]
     # The database must be ready. Dovecot and Rspamd only need to have been
     # started: Postfix answers "try again later" while either is unreachable,
     # so nothing is lost, and one unhealthy mail service does not stop the
@@ -234,7 +239,12 @@ services:
     volumes:
       - maildata:/var/vmail
       - caddy_data:/caddy:ro
-    networks: [rexo]
+    networks:
+      rexo: {}
+      # LMTP (24), sign-in (12345) and quota-status (12340) listen only on
+      # this network's address, so only Postfix can reach them.
+      mailcore:
+        aliases: [dovecot-core]
     depends_on:
       postgres:
         condition: service_healthy
@@ -269,6 +279,7 @@ services:
       - dkim:/var/lib/rexo/dkim:ro
       - ./rspamd/local.d:/etc/rspamd/local.d:ro
       - ./rspamd/override.d:/etc/rspamd/override.d:ro
+      - ./rspamd/rspamd.local.lua:/etc/rspamd/rspamd.local.lua:ro
     networks: [rexo]
     depends_on:
       redis:
@@ -341,6 +352,12 @@ networks:
   rexo:
     name: rexo_internal
     driver: bridge
+  mailcore:
+    name: rexo_mailcore
+    driver: bridge
+    # No route to the outside world; Postfix and Dovecot reach the internet
+    # and the other services through rexo_internal.
+    internal: true
 
 volumes:
   pgdata:
