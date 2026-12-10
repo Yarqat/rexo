@@ -153,6 +153,14 @@ services:
       REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in /opt/rexo/.env}
       REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379
       REXO_SECRET_KEY: ${REXO_SECRET_KEY:?Set REXO_SECRET_KEY in /opt/rexo/.env}
+      IMAP_HOST: dovecot
+      IMAP_PORT: "143"
+      SMTP_HOST: postfix
+      SMTP_PORT: "587"
+      # Attachments in total. Encoding adds about a third, and Postfix accepts
+      # 25 MB per message (message_size_limit), so 17 MB leaves room for the
+      # encoding and the message text.
+      WEBMAIL_MAX_ATTACHMENT_MB: "17"
     networks: [rexo]
     # Not on dovecot or postfix: webmail connects to them when someone signs
     # in, and a mail service that is slow to start must not keep the web
@@ -268,12 +276,11 @@ services:
       RSPAMD_REXO_REDIS_PASSWORD: ${REDIS_PASSWORD:?Set REDIS_PASSWORD in /opt/rexo/.env}
       RSPAMD_REXO_CONTROLLER_PASSWORD: ${RSPAMD_CONTROLLER_PASSWORD:?Set RSPAMD_CONTROLLER_PASSWORD in /opt/rexo/.env}
       RSPAMD_REXO_ANTIVIRUS: ${REXO_ANTIVIRUS:-0}
-    # DKIM keys are written by the API with mode 640. The image runs as uid
-    # 11333, so it needs the group the API writes them with: 1000 when the API
-    # runs as the stock `node` user, 0 when it runs as root.
+    # DKIM keys are written by the API (user and group 10001, see
+    # apps/api/Dockerfile) with mode 640 in a setgid directory. Rspamd runs as
+    # uid 11333, so it joins group 10001 to read them.
     group_add:
-      - "0"
-      - "1000"
+      - "10001"
     volumes:
       - rspamd:/var/lib/rspamd
       - dkim:/var/lib/rexo/dkim:ro
