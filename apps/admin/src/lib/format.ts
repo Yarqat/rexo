@@ -25,9 +25,24 @@ export function formatQuota(quotaMb: number): string {
   return quotaMb > 0 ? formatMb(quotaMb) : "No limit";
 }
 
-/** Share of the quota in use, 0 to 100, or null when there is no limit. */
-export function quotaPercent(usedMb: number, quotaMb: number): number | null {
-  if (!(quotaMb > 0)) return null;
+/** What to show while the server has not yet measured how much space is in use. */
+export const NOT_MEASURED = "Not measured yet";
+
+/** Used space; null means the server has not measured it yet, which is not the same as empty. */
+export function formatUsedMb(usedMb: number | null): string {
+  return usedMb === null ? NOT_MEASURED : formatMb(usedMb);
+}
+
+/** "measured 4 minutes ago", or an empty string when there are no figures at all. */
+export function measuredLabel(usageUpdatedAt: string | null, now: Date = new Date()): string {
+  if (!usageUpdatedAt) return "";
+  const when = relativeTime(usageUpdatedAt, now);
+  return when === "Unknown" ? "" : `measured ${when}`;
+}
+
+/** Share of the quota in use, 0 to 100, or null when there is no limit or usage is not known. */
+export function quotaPercent(usedMb: number | null, quotaMb: number): number | null {
+  if (usedMb === null || !(quotaMb > 0)) return null;
   return Math.min(100, Math.max(0, Math.round((usedMb / quotaMb) * 100)));
 }
 

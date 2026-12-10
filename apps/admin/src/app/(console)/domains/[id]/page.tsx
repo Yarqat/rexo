@@ -6,15 +6,27 @@ import { useRef, useState } from "react";
 import { AliasesPanel } from "@/components/aliases";
 import { useMe } from "@/components/auth";
 import { ConfirmDialog } from "@/components/dialog";
-import { DnsPanel, DomainStatusBadge, VerifyPanel } from "@/components/domain-parts";
+import { DnsPanel, DomainStatusBadge, VerifyPanel, isCorrect } from "@/components/domain-parts";
 import { MailboxesPanel } from "@/components/mailboxes";
 import { useScope } from "@/components/shell";
 import { DetailView } from "@/components/states";
 import { useToast } from "@/components/toast";
-import { Button, Card, CardHeader, DefinitionList, FormError, Notice, PageHeader, TextField, cx } from "@/components/ui";
-import { api } from "@/lib/api";
-import type { Domain } from "@/lib/api/types";
-import { formatCount, formatDate, formatQuota } from "@/lib/format";
+import {
+  Button,
+  Card,
+  CardHeader,
+  CopyValue,
+  DefinitionList,
+  FormError,
+  Notice,
+  PageHeader,
+  Switch,
+  TextField,
+  cx,
+} from "@/components/ui";
+import { api, toApiError } from "@/lib/api";
+import type { DeletedDomain, DkimRotation, Domain } from "@/lib/api/types";
+import { formatCount, formatDate, formatQuota, plural } from "@/lib/format";
 import { useAction, useQuery } from "@/lib/hooks";
 import { can } from "@/lib/permissions";
 import { checkQuotaMb } from "@/lib/validate";
@@ -85,7 +97,7 @@ function DnsSummary({ domainId, onOpen }: { domainId: string; onOpen: () => void
     );
   }
   const total = dns.data.records.length;
-  const wrong = dns.data.records.filter((record) => record.status !== "ok");
+  const wrong = dns.data.records.filter((record) => !isCorrect(record));
   return wrong.length === 0 ? (
     <Notice tone="pass" icon={CircleCheck} title={`All ${total} DNS records are correct`} />
   ) : (
@@ -149,6 +161,54 @@ function QuotaForm({ domain, onSaved }: { domain: Domain; onSaved: () => void })
   );
 }
 
+function CatchAllSwitch({ domain, onSaved }: { domain: Domain; onSaved: () => void }) {
+  const toast = useToast();
+  const [confirmOn, setConfirmOn] = useState(false);
+  const save = useAction(api.domains.update);
+
+  const turnOff = async () => {
+    const result = await save.run(domain.id, { catchAllEnabled: false });
+    if (result.ok) {
+      toast("Catch-all is no longer allowed for this domain.");
+      onSaved();
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-4 p-5">
+      <Switch
+        label="Allow a catch-all alias"
+        description="A catch-all accepts mail for every address on this domain that does not exist. It is off unless you turn it on. Turning it on only allows one to be created, on the Aliases tab."
+        checked={domain.catchAllEnabled}
+        busy={save.busy}
+        // Turning it on is the risky direction, so that one asks first.
+        onChange={(value) => (value ? setConfirmOn(true) : void turnOff())}
+      />
+      <Notice tone="warn" icon={CircleAlert} title="Think twice before using a catch-all">
+        Spammers send to made-up addresses all the time, and a catch-all accepts every one of them. It also delivers mail that was simply
+        mistyped, which may be private and meant for someone else, to whoever reads the catch-all.
+      </Notice>
+      <FormError error={save.error} />
+      <ConfirmDialog
+        open={confirmOn}
+        onClose={() => setConfirmOn(false)}
+        title="Allow a catch-all on this domain?"
+        confirmLabel="Allow catch-all"
+        danger={false}
+        onConfirm={async () => {
+          await api.domains.update(domain.id, { catchAllEnabled: true });
+          toast("A catch-all alias may now be created for this domain, on the Aliases tab.");
+          onSaved();
+        }}
+      >
+        A catch-all alias on <strong>{domain.displayName}</strong> will receive mail sent to any address that does not exist there:
+        spam aimed at guessed addresses, and mistyped mail that may be private. Nothing changes until you also create the catch-all
+        alias.
+      </ConfirmDialog>
+    </div>
+  );
+}
+
 function DomainDetail({ domain, reload }: { domain: Domain; reload: () => void }) {
   const router = useRouter();
   const toast = useToast();
@@ -168,16 +228,21 @@ function DomainDetail({ domain, reload }: { domain: Domain; reload: () => void }
   };
 
   const [confirm, setConfirm] = useState<"rotate" | "suspend" | "resume" | "delete" | null>(null);
-  const [rotated, setRotated] = useState(false);
-  const pending = domain.status === "pending";
+  const [rotation, setRotation] = useState<DkimRotation | null>(null);
+  // `verifiedAt`, not `status`: a suspended domain reports "suspended" whether or not it was ever verified.
+  const unverified = domain.verifiedAt === null;
   const suspended = domain.status === "suspended";
+  const { mailboxes, aliases } = domain.counts;
+  const hasContents = mailboxes > 0 || aliases > 0;
+  const idn = domain.displayName !== domain.name;
 
   return (
     <>
       <PageHeader
         icon={Globe}
         tone="mint"
-        title={domain.name}
+        title={domain.displayName}
+        description={idn ? `Stored and shown in DNS as ${domain.name}.` : undefined}
         badge={<DomainStatusBadge status={domain.status} />}
         back={{ href: "/domains", label: "Domains" }}
       />
@@ -188,35 +253,34 @@ function DomainDetail({ domain, reload }: { domain: Domain; reload: () => void }
           <>
             {suspended ? (
               <Notice tone="danger" icon={CircleAlert} title="This domain is suspended">
-                It does not receive mail and its mailboxes cannot sign in. Nothing has been deleted.
+                It does not receive or send mail and its mailboxes cannot sign in. Nothing has been deleted.
                 {canManage ? " You can resume it under Settings." : " Ask an administrator of this organisation to resume it."}
               </Notice>
             ) : null}
-            {pending ? (
+            {unverified ? (
               <Card>
-                <CardHeader
-                  title="Prove you own this domain"
-                  description="Until this is done the domain cannot receive mail."
-                />
+                <CardHeader title="Prove you own this domain" description="Until this is done the domain cannot receive or send mail." />
                 <div className="max-w-xl p-5">
                   <VerifyPanel
                     domain={domain}
                     onVerified={() => {
-                      toast(`${domain.name} is verified.`);
+                      toast(`${domain.displayName} is verified.`);
                       reload();
                     }}
                   />
                 </div>
               </Card>
-            ) : null}
-            {domain.status === "verified" ? <DnsSummary domainId={domain.id} onOpen={() => setTab("dns")} /> : null}
+            ) : (
+              <DnsSummary domainId={domain.id} onOpen={() => setTab("dns")} />
+            )}
             <Card className="p-5">
               <DefinitionList
                 items={[
                   { term: "Organisation", value: orgName(domain.organizationId) ?? "Unknown" },
                   { term: "Added", value: formatDate(domain.createdAt) },
-                  { term: "Mailboxes", value: <span className="nums">{formatCount(domain.counts.mailboxes)}</span> },
-                  { term: "Aliases", value: <span className="nums">{formatCount(domain.counts.aliases)}</span> },
+                  { term: "Verified", value: domain.verifiedAt ? formatDate(domain.verifiedAt) : "Not yet" },
+                  { term: "Mailboxes", value: <span className="nums">{formatCount(mailboxes)}</span> },
+                  { term: "Aliases", value: <span className="nums">{formatCount(aliases)}</span> },
                   { term: "Space for each new mailbox", value: formatQuota(domain.defaultQuotaMb) },
                 ]}
               />
@@ -226,17 +290,22 @@ function DomainDetail({ domain, reload }: { domain: Domain; reload: () => void }
 
         {tab === "dns" ? (
           <>
-            {pending ? (
+            {unverified ? (
               <Notice tone="warn" icon={CircleAlert} title="Ownership is not proven yet">
-                You can add these records now, but the domain will not receive mail until it is verified on the Overview tab.
+                You can add these records now, but the domain will not receive or send mail until it is verified on the Overview tab.
               </Notice>
             ) : null}
-            {rotated ? (
-              <Notice tone="brand" icon={KeyRound} title="A new DKIM key is in use">
-                Add the DKIM record shown below to your DNS. Leave the old DKIM record in place for 7 days, then remove it.
+            {rotation ? (
+              <Notice tone="brand" icon={KeyRound} title="Publish the new DKIM record">
+                {rotation.message}
+                <div className="mt-3 grid gap-3">
+                  <CopyValue label="TXT record name" value={rotation.record.name} copyLabel="Copy the new DKIM record name" />
+                  <CopyValue label="Value" value={rotation.record.value} copyLabel="Copy the new DKIM record value" />
+                </div>
               </Notice>
             ) : null}
-            <DnsPanel key={rotated ? "rotated" : "initial"} domainId={domain.id} />
+            {/* A new key means a new expected record, so start the check again. */}
+            <DnsPanel key={rotation?.selector ?? "current"} domainId={domain.id} />
           </>
         ) : null}
 
@@ -251,46 +320,54 @@ function DomainDetail({ domain, reload }: { domain: Domain; reload: () => void }
             </Card>
 
             <Card>
+              <CardHeader title="Catch-all" />
+              <CatchAllSwitch domain={domain} onSaved={reload} />
+            </Card>
+
+            <Card>
               <CardHeader
                 title="DKIM signing key"
-                description="Outgoing mail is signed with this key so receivers can confirm it is really from you."
+                description={
+                  domain.dkimSelector
+                    ? `Outgoing mail is signed with this key so receivers can confirm it is really from you. Current selector: ${domain.dkimSelector}.`
+                    : "Outgoing mail is signed with a key so receivers can confirm it is really from you. This domain has no key yet."
+                }
               />
               <div className="flex flex-wrap items-center justify-between gap-4 p-5">
                 <p className="prose-body min-w-0 flex-1 basis-64 text-sm text-muted">
                   Replace the key if you think it has leaked, or as a yearly routine. You will need to add one new DNS record afterwards. The
                   old key keeps working for 7 days.
                 </p>
-                <Button variant="outline" icon={KeyRound} onClick={() => setConfirm("rotate")} disabled={pending}>
-                  Replace DKIM key
+                <Button variant="outline" icon={KeyRound} onClick={() => setConfirm("rotate")}>
+                  {domain.dkimSelector ? "Replace DKIM key" : "Create DKIM key"}
                 </Button>
               </div>
-              {pending ? <p className="px-5 pb-5 text-sm text-muted">Verify the domain first.</p> : null}
             </Card>
 
             <Card>
               <CardHeader title="Suspend or delete" />
               <div className="flex flex-col divide-y divide-line">
-                {!pending ? (
-                  <div className="flex flex-wrap items-center justify-between gap-4 p-5">
-                    <p className="prose-body min-w-0 flex-1 basis-64 text-sm text-muted">
-                      {suspended
-                        ? "This domain is suspended. Resume it to receive mail and allow sign-in again."
-                        : "Suspending stops this domain receiving mail and blocks sign-in for its mailboxes. Nothing is deleted."}
-                    </p>
-                    {suspended ? (
-                      <Button variant="outline" icon={Play} onClick={() => setConfirm("resume")}>
-                        Resume domain
-                      </Button>
-                    ) : (
-                      <Button variant="danger-outline" icon={Pause} onClick={() => setConfirm("suspend")}>
-                        Suspend domain
-                      </Button>
-                    )}
-                  </div>
-                ) : null}
                 <div className="flex flex-wrap items-center justify-between gap-4 p-5">
                   <p className="prose-body min-w-0 flex-1 basis-64 text-sm text-muted">
-                    Deleting removes the domain with all its mailboxes, aliases and mail. This cannot be undone.
+                    {suspended
+                      ? "This domain is suspended. Resume it to receive and send mail and allow sign-in again."
+                      : "Suspending stops sign-in, sending and delivery for this domain. Nothing is deleted."}
+                  </p>
+                  {suspended ? (
+                    <Button variant="outline" icon={Play} onClick={() => setConfirm("resume")}>
+                      Resume domain
+                    </Button>
+                  ) : (
+                    <Button variant="danger-outline" icon={Pause} onClick={() => setConfirm("suspend")}>
+                      Suspend domain
+                    </Button>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-4 p-5">
+                  <p className="prose-body min-w-0 flex-1 basis-64 text-sm text-muted">
+                    {hasContents
+                      ? `Deleting this domain also deletes its ${plural(mailboxes, "mailbox", "mailboxes")} and ${plural(aliases, "alias", "aliases")}. This cannot be undone.`
+                      : "This domain has no mailboxes or aliases. Deleting it cannot be undone."}
                   </p>
                   <Button variant="danger-outline" icon={Trash2} onClick={() => setConfirm("delete")}>
                     Delete domain
@@ -305,18 +382,18 @@ function DomainDetail({ domain, reload }: { domain: Domain; reload: () => void }
       <ConfirmDialog
         open={confirm === "rotate"}
         onClose={() => setConfirm(null)}
-        title="Replace the DKIM key?"
-        confirmLabel="Replace key"
+        title={domain.dkimSelector ? "Replace the DKIM key?" : "Create a DKIM key?"}
+        confirmLabel={domain.dkimSelector ? "Replace key" : "Create key"}
         danger={false}
         onConfirm={async () => {
-          await api.domains.rotateDkim(domain.id);
-          setRotated(true);
+          setRotation(await api.domains.rotateDkim(domain.id));
           toast("New DKIM key created. Add its record to your DNS.");
+          reload();
           setTab("dns");
         }}
       >
-        A new signing key will be made for <strong>{domain.name}</strong>. You must then add a new DKIM record to the domain&apos;s DNS. Until
-        you do, some receivers may treat your mail as unsigned. The old key keeps working for 7 days.
+        A new signing key will be made for <strong>{domain.displayName}</strong>. You must then add a new DKIM record to the domain&apos;s DNS.
+        Mail keeps being signed with the old key until the new record is seen in a DNS check, and the old key is kept for 7 days.
       </ConfirmDialog>
       <ConfirmDialog
         open={confirm === "suspend"}
@@ -325,12 +402,12 @@ function DomainDetail({ domain, reload }: { domain: Domain; reload: () => void }
         confirmLabel="Suspend domain"
         onConfirm={async () => {
           await api.domains.update(domain.id, { suspended: true });
-          toast(`${domain.name} is suspended.`);
+          toast(`${domain.displayName} is suspended.`);
           reload();
         }}
       >
-        <strong>{domain.name}</strong> will stop receiving mail, and people with mailboxes on it will not be able to sign in, until you resume
-        it. Mail sent to it in the meantime is turned away. Existing mail is kept.
+        <strong>{domain.displayName}</strong> will stop receiving and sending mail, and people with mailboxes on it will not be able to sign
+        in, until you resume it. Mail sent to it in the meantime is turned away. Existing mail is kept.
       </ConfirmDialog>
       <ConfirmDialog
         open={confirm === "resume"}
@@ -340,27 +417,56 @@ function DomainDetail({ domain, reload }: { domain: Domain; reload: () => void }
         danger={false}
         onConfirm={async () => {
           await api.domains.update(domain.id, { suspended: false });
-          toast(`${domain.name} is active again.`);
+          toast(`${domain.displayName} is active again.`);
           reload();
         }}
       >
-        <strong>{domain.name}</strong> will receive mail again and its mailboxes will be able to sign in.
+        <strong>{domain.displayName}</strong> will receive and send mail again and its mailboxes will be able to sign in.
       </ConfirmDialog>
       <ConfirmDialog
         open={confirm === "delete"}
         onClose={() => setConfirm(null)}
         title="Delete this domain?"
-        confirmLabel="Delete domain"
-        typeToConfirm={domain.name}
+        confirmLabel={hasContents ? "Delete domain and everything in it" : "Delete domain"}
+        typeToConfirm={domain.displayName}
         onConfirm={async () => {
-          await api.domains.remove(domain.id);
-          toast(`${domain.name} was deleted.`);
+          let deleted: DeletedDomain;
+          try {
+            // `force` is only sent for what this dialog has named. If mailboxes or
+            // aliases were added since, the API refuses and the counts are refreshed.
+            deleted = await api.domains.remove(domain.id, { force: hasContents });
+          } catch (caught) {
+            if (toApiError(caught).code === "domain_not_empty") reload();
+            throw caught;
+          }
+          // The API's own sentence: it names the folder that still holds the mail.
+          toast(deleted.message);
           reloadOrganizations();
           router.replace("/domains");
         }}
       >
-        <strong>{domain.name}</strong> will be permanently deleted, together with its {formatCount(domain.counts.mailboxes)} mailboxes,{" "}
-        {formatCount(domain.counts.aliases)} aliases and all their mail.
+        <strong>{domain.displayName}</strong> will be permanently deleted
+        {hasContents ? (
+          <>
+            , together with:
+            <ul className="mt-2 list-disc pl-5">
+              <li>
+                <strong>{plural(mailboxes, "mailbox", "mailboxes")}</strong>, which will stop receiving mail and can no longer be signed in
+                to
+              </li>
+              <li>
+                <strong>{plural(aliases, "alias", "aliases")}</strong>
+              </li>
+              <li>its DKIM signing keys, and the access of any administrator limited to this domain</li>
+            </ul>
+            <p className="mt-2">
+              Their mail is <strong>not</strong> erased: it stays on the server&apos;s disk under{" "}
+              <code className="font-mono text-xs">/var/vmail/{domain.name}/</code> until someone removes that folder.
+            </p>
+          </>
+        ) : (
+          <>. It has no mailboxes or aliases. Its DKIM signing keys go with it, and so does the access of any administrator limited to this domain.</>
+        )}
       </ConfirmDialog>
     </>
   );

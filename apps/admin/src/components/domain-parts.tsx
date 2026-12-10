@@ -1,9 +1,9 @@
 "use client";
 
-import { Ban, CircleAlert, CircleCheck, CircleX, Clock, Info, RotateCw } from "lucide-react";
+import { Ban, CircleAlert, CircleCheck, CircleHelp, CircleX, Clock, Info, RotateCw } from "lucide-react";
 import { useState } from "react";
 import { api } from "@/lib/api";
-import type { DnsRecord, DnsStatus, Domain, DomainStatus, Organization } from "@/lib/api/types";
+import type { DnsRecord, Domain, DomainStatus, DomainVerifyResult, Organization } from "@/lib/api/types";
 import { relativeTime } from "@/lib/format";
 import { useAction, useInterval, useQuery } from "@/lib/hooks";
 import { checkDomainName, checkQuotaMb, collect, normaliseDomainName } from "@/lib/validate";
@@ -53,13 +53,18 @@ export function DomainCreateForm({
 
   const submit = async () => {
     const checked = collect({
-      organizationId: organizationId ? null : "Choose the organisation this domain belongs to.",
+      // With one organisation the API picks it; with several the person must choose.
+      organizationId: organizationId || organizations.length <= 1 ? null : "Choose the organisation this domain belongs to.",
       name: checkDomainName(name),
       defaultQuotaMb: checkQuotaMb(quota),
     });
     setErrors(checked.errors);
     if (!checked.ok) return;
-    const result = await create.run({ organizationId, name: normaliseDomainName(name), defaultQuotaMb: Number(quota) });
+    const result = await create.run({
+      ...(organizationId ? { organizationId } : {}),
+      name: normaliseDomainName(name),
+      defaultQuotaMb: Number(quota),
+    });
     if (result.ok) onCreated(result.value);
   };
 
@@ -118,44 +123,29 @@ export function DomainCreateForm({
 
 /* Proving ownership */
 
-export function verificationRecord(domain: Pick<Domain, "name" | "verificationToken">) {
-  // Fixed by the contract: TXT at _rexo-verify.<domain> with value rexo-verify=<token>.
-  return { type: "TXT", name: `_rexo-verify.${domain.name}`, value: `rexo-verify=${domain.verificationToken}` };
-}
-
 export function VerifyPanel({ domain, onVerified }: { domain: Domain; onVerified: (domain: Domain) => void }) {
-  const record = verificationRecord(domain);
-  const [notFound, setNotFound] = useState(false);
-  const check = useAction(async () => {
-    setNotFound(false);
-    try {
-      await api.domains.verify(domain.id);
-    } catch (caught) {
-      // Some APIs answer "not found yet" with an error status. Fall through and
-      // look at the domain itself; rethrow only if that also fails.
-      const fresh = await api.domains.get(domain.id).catch(() => null);
-      if (!fresh || fresh.status !== "verified") throw caught;
-      return fresh;
-    }
-    return api.domains.get(domain.id);
-  });
+  // The API hands over the exact record to publish; nothing is worked out here.
+  const record = domain.verification;
+  const [outcome, setOutcome] = useState<DomainVerifyResult | null>(null);
+  const check = useAction(api.domains.verify);
 
   const run = async () => {
-    const result = await check.run();
+    setOutcome(null);
+    const result = await check.run(domain.id);
     if (!result.ok) return;
-    if (result.value.status === "verified") onVerified(result.value);
-    else setNotFound(true);
+    if (result.value.verified) onVerified(result.value);
+    else setOutcome(result.value);
   };
 
   return (
     <div className="flex flex-col gap-5">
       <p className="prose-body text-[0.95rem] text-ink/85">
-        Sign in to the company where you manage <strong className="font-semibold text-ink">{domain.name}</strong> (your domain registrar or DNS
-        provider) and add one new record with the values below. It proves the domain is yours. It does not change how your mail or website
-        work.
+        Sign in to the company where you manage <strong className="font-semibold text-ink">{domain.displayName}</strong> (your domain
+        registrar or DNS provider) and add one new record with the values below. It proves the domain is yours. It does not change how your
+        mail or website work.
       </p>
       <div className="grid gap-4">
-        <CopyValue label="Type" value={record.type} copyLabel="Copy record type" />
+        <CopyValue label="Type" value="TXT" copyLabel="Copy record type" />
         <CopyValue label="Name (or host)" value={record.name} copyLabel="Copy record name" />
         <CopyValue label="Value" value={record.value} copyLabel="Copy record value" />
       </div>
@@ -163,10 +153,21 @@ export function VerifyPanel({ domain, onVerified }: { domain: Domain; onVerified
         Some providers add the domain for you. If the name ends up as <code className="font-mono text-xs">_rexo-verify.{domain.name}.{domain.name}</code>,
         enter only <code className="font-mono text-xs">_rexo-verify</code> as the name.
       </Notice>
-      {notFound ? (
-        <Notice tone="warn" icon={CircleAlert} title="The record was not found yet">
-          New DNS records usually appear within a few minutes, but can take up to an hour. Check that the name and value match exactly, wait a
-          little, then check again.
+      {outcome ? (
+        <Notice tone="warn" icon={CircleAlert} title="Not verified yet">
+          {outcome.message}
+          {outcome.found.length > 0 ? (
+            <div className="mt-2">
+              <p className="font-semibold">Found at that name:</p>
+              <ul className="mt-1 flex flex-col gap-1">
+                {outcome.found.map((value, index) => (
+                  <li key={index} className="break-all font-mono text-xs">
+                    {value}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </Notice>
       ) : null}
       <FormError error={check.error} />
@@ -181,26 +182,34 @@ export function VerifyPanel({ domain, onVerified }: { domain: Domain; onVerified
 
 /* DNS health */
 
-const RECORD_INFO: Record<string, { title: string; purpose: string; dnsType: string }> = {
-  MX: { title: "MX", purpose: "Tells other mail servers where to deliver mail for this domain.", dnsType: "MX" },
-  SPF: { title: "SPF", purpose: "Lists the servers allowed to send mail for this domain.", dnsType: "TXT" },
-  DKIM: { title: "DKIM", purpose: "A signature that lets receivers confirm a message really came from you.", dnsType: "TXT" },
-  DMARC: { title: "DMARC", purpose: "Tells receivers what to do with mail that fails the SPF and DKIM checks.", dnsType: "TXT" },
-  PTR: { title: "Reverse DNS (PTR)", purpose: "Links your server's IP address back to its name. Many receivers reject mail without it.", dnsType: "PTR" },
+const RECORD_INFO: Record<DnsRecord["type"], { title: string; purpose: string }> = {
+  MX: { title: "MX", purpose: "Tells other mail servers where to deliver mail for this domain." },
+  SPF: { title: "SPF", purpose: "Lists the servers allowed to send mail for this domain." },
+  DKIM: { title: "DKIM", purpose: "A signature that lets receivers confirm a message really came from you." },
+  DMARC: { title: "DMARC", purpose: "Tells receivers what to do with mail that fails the SPF and DKIM checks." },
+  PTR: { title: "Reverse DNS (PTR)", purpose: "Links your server's IP address back to its name. Many receivers reject mail without it." },
 };
 
-function DnsStatusBadge({ status }: { status: DnsStatus }) {
-  if (status === "ok") {
+function DnsStatusBadge({ record }: { record: DnsRecord }) {
+  if (record.lookupFailed) {
+    // "Missing" would be a guess: DNS never answered.
+    return (
+      <Badge tone="neutral" icon={CircleHelp}>
+        Could not check
+      </Badge>
+    );
+  }
+  if (record.status === "ok") {
     return (
       <Badge tone="pass" icon={CircleCheck}>
         Correct
       </Badge>
     );
   }
-  if (status === "mismatch") {
+  if (record.status === "mismatch") {
     return (
       <Badge tone="warn" icon={CircleAlert}>
-        Different value found
+        Needs changing
       </Badge>
     );
   }
@@ -212,8 +221,8 @@ function DnsStatusBadge({ status }: { status: DnsStatus }) {
 }
 
 function DnsRecordCard({ record }: { record: DnsRecord }) {
-  const info = RECORD_INFO[record.type] ?? { title: record.type, purpose: "", dnsType: record.type };
-  const isPtr = record.type === "PTR";
+  const info = RECORD_INFO[record.type] ?? { title: record.type, purpose: "" };
+  const ok = record.status === "ok" && !record.lookupFailed;
   return (
     <Card as="li" className="p-5">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
@@ -221,18 +230,20 @@ function DnsRecordCard({ record }: { record: DnsRecord }) {
           <h3 className="heading text-base">{info.title}</h3>
           {info.purpose ? <p className="prose-body mt-1 text-sm text-muted">{info.purpose}</p> : null}
         </div>
-        <DnsStatusBadge status={record.status} />
+        <DnsStatusBadge record={record} />
       </div>
 
       <div className="mt-4 grid gap-4 lg:grid-cols-2">
-        <CopyValue label={`${info.dnsType} record name`} value={record.name} copyLabel={`Copy the ${info.title} record name`} />
-        <CopyValue label="Expected value" value={record.expected} copyLabel={`Copy the expected ${info.title} value`} />
+        <CopyValue label={`${record.recordType} record name`} value={record.name} copyLabel={`Copy the ${info.title} record name`} />
+        {record.expected ? (
+          <CopyValue label="Expected value" value={record.expected} copyLabel={`Copy the expected ${info.title} value`} />
+        ) : null}
       </div>
 
       <div className="mt-4">
         <p className="label text-[0.6875rem] text-muted">Found in DNS</p>
         {record.found.length === 0 ? (
-          <p className="mt-1 text-sm text-muted">Nothing found.</p>
+          <p className="mt-1 text-sm text-muted">{record.lookupFailed ? "DNS did not answer." : "Nothing found."}</p>
         ) : (
           <ul className="mt-1 flex flex-col gap-1">
             {record.found.map((value, index) => (
@@ -244,14 +255,27 @@ function DnsRecordCard({ record }: { record: DnsRecord }) {
         )}
       </div>
 
-      {record.status !== "ok" ? (
-        <Notice tone={record.status === "mismatch" ? "warn" : "danger"} icon={Info} title="How to fix this" className="mt-4">
-          {record.help || "Add or correct this record where you manage the domain's DNS, then check again."}
-          {isPtr ? " Reverse DNS is set in your server provider's control panel, not in the domain's DNS records." : ""}
-        </Notice>
+      {record.help ? (
+        ok ? (
+          <p className="prose-body mt-4 text-sm text-muted">{record.help}</p>
+        ) : (
+          <Notice
+            tone={record.lookupFailed ? "neutral" : record.status === "mismatch" ? "warn" : "danger"}
+            icon={Info}
+            title={record.lookupFailed ? "This could not be checked" : "How to fix this"}
+            className="mt-4"
+          >
+            {record.help}
+          </Notice>
+        )
       ) : null}
     </Card>
   );
+}
+
+/** A record only counts as correct when DNS answered and the answer matched. */
+export function isCorrect(record: DnsRecord): boolean {
+  return record.status === "ok" && !record.lookupFailed;
 }
 
 const RECHECK_SECONDS = 30;
@@ -262,10 +286,10 @@ export function DnsPanel({ domainId, onAllCorrect }: { domainId: string; onAllCo
   const [autoChecks, setAutoChecks] = useState(0);
   const dns = useQuery(`dns:${domainId}`, async () => {
     const report = await api.domains.dns(domainId);
-    onAllCorrect?.(report.records.length > 0 && report.records.every((record) => record.status === "ok"));
+    onAllCorrect?.(report.records.length > 0 && report.records.every(isCorrect));
     return report;
   });
-  const outstanding = dns.data ? dns.data.records.filter((record) => record.status !== "ok").length : 0;
+  const outstanding = dns.data ? dns.data.records.filter((record) => !isCorrect(record)).length : 0;
   const auto = outstanding > 0 && autoChecks < MAX_AUTO_CHECKS && !dns.error;
 
   useInterval(
@@ -319,7 +343,7 @@ export function DnsPanel({ domainId, onAllCorrect }: { domainId: string; onAllCo
             ) : null}
             <ul className="flex flex-col gap-4">
               {report.records.map((record) => (
-                <DnsRecordCard key={`${record.type}:${record.name}`} record={record} />
+                <DnsRecordCard key={record.type} record={record} />
               ))}
             </ul>
           </div>

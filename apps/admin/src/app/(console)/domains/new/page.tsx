@@ -38,7 +38,8 @@ function Wizard() {
   }
 
   const current = domain.data;
-  const step = !domainId ? 0 : !current ? 1 : current.status !== "verified" ? 1 : finished ? 3 : 2;
+  // `verifiedAt` rather than `status`, which reads "suspended" for a suspended domain either way.
+  const step = !domainId ? 0 : !current ? 1 : current.verifiedAt === null ? 1 : finished ? 3 : 2;
 
   return (
     <Card className="p-5 sm:p-7">
@@ -73,7 +74,7 @@ function Wizard() {
       ) : !current ? (
         <LoadingState compact />
       ) : current.status === "suspended" ? (
-        <Notice tone="danger" icon={CircleAlert} title={`${current.name} is suspended`}>
+        <Notice tone="danger" icon={CircleAlert} title={`${current.displayName} is suspended`}>
           Resume it from the domain&apos;s settings before continuing.
           <div className="mt-3">
             <LinkButton href={`/domains/${current.id}#settings`} variant="outline" size="sm">
@@ -83,12 +84,12 @@ function Wizard() {
         </Notice>
       ) : step === 1 ? (
         <div className="max-w-xl">
-          <h2 className="heading mb-4 text-xl">Prove you own {current.name}</h2>
+          <h2 className="heading mb-4 text-xl">Prove you own {current.displayName}</h2>
           <VerifyPanel domain={current} onVerified={() => domain.reload()} />
         </div>
       ) : step === 2 ? (
         <>
-          <Notice tone="pass" icon={CircleCheck} title={`${current.name} is verified`} className="mb-6">
+          <Notice tone="pass" icon={CircleCheck} title={`${current.displayName} is verified`} className="mb-6">
             Now add the records that make mail work for it.
           </Notice>
           <DnsPanel domainId={current.id} onAllCorrect={setDnsCorrect} />
@@ -106,7 +107,7 @@ function Wizard() {
       ) : (
         <div className="flex max-w-xl flex-col gap-5">
           <div>
-            <h2 className="heading text-xl">{current.name} has been added</h2>
+            <h2 className="heading text-xl">{current.displayName} has been added</h2>
             <p className="prose-body mt-2 text-[0.95rem] text-muted">
               {dnsCorrect
                 ? "Ownership is proven and every DNS record is correct. The domain is ready for mail."

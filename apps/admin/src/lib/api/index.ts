@@ -1,40 +1,37 @@
 /**
- * Every call the admin panel makes to the Rexo API, in one place.
- * Paths and field names follow docs/architecture/CONTRACTS.md section 7.
+ * Every call the admin panel makes to the Rexo API, in one place. Paths,
+ * bodies and answers match the API's controllers and DTOs (apps/api/src);
+ * test/contract runs these same functions against the real API.
  * Screens import `api` from here and never call fetch themselves.
+ *
+ * The API refuses unknown body fields and query parameters, so each function
+ * sends exactly what its DTO names and nothing else.
  */
 
 import { createHttp, type Http } from "./client";
-import {
-  normaliseAdmin,
-  normaliseApiToken,
-  normaliseAuditEvent,
-  normaliseCreatedToken,
-  normaliseDns,
-  normaliseDomain,
-  normaliseEnrollment,
-  normaliseMe,
-  normalisePaged,
-  normaliseQueue,
-  normaliseServices,
-} from "./normalise";
 import type {
   Admin,
   AdminCreateInput,
   AdminUpdateInput,
   Alias,
   AliasCreateInput,
+  AliasListParams,
   ApiToken,
   ApiTokenCreateInput,
   AuditEvent,
   AuditParams,
   BootstrapInput,
+  BootstrapResult,
   CreatedApiToken,
+  DeletedDomain,
+  DeletedMailbox,
+  DkimRotation,
   DnsReport,
   Domain,
   DomainCreateInput,
   DomainListParams,
   DomainUpdateInput,
+  DomainVerifyResult,
   Health,
   ListParams,
   LoginInput,
@@ -43,8 +40,12 @@ import type {
   MailboxListParams,
   MailboxUpdateInput,
   Me,
+  MfaConfirmed,
   MfaEnrollment,
+  Ok,
   Organization,
+  OrganizationCreateInput,
+  OrganizationUpdateInput,
   Overview,
   Paged,
   QueueItem,
@@ -56,7 +57,6 @@ export * from "./types";
 export { ApiError, toApiError } from "./client";
 
 const id = (value: string) => encodeURIComponent(value);
-const same = <T>(item: unknown) => item as T;
 
 export function createApi(http: Http) {
   return {
@@ -66,99 +66,105 @@ export function createApi(http: Http) {
 
     setup: {
       status: () => http.get<SetupStatus>("/setup/status", { quietUnauthorized: true }),
+      /** Creates the owner and first organisation, and signs the owner in. Works once. */
       bootstrap: (input: BootstrapInput) =>
-        http.post<unknown>("/setup/bootstrap", { body: input, quietUnauthorized: true }),
+        http.post<BootstrapResult>("/setup/bootstrap", { body: input, quietUnauthorized: true }),
     },
 
     auth: {
-      /** Rejects with `error.mfaRequired` when a two-step code is needed. */
-      login: (input: LoginInput) => http.post<unknown>("/auth/login", { body: input, quietUnauthorized: true }),
-      logout: () => http.post<unknown>("/auth/logout", { quietUnauthorized: true }),
-      me: async (): Promise<Me> => normaliseMe(await http.get<unknown>("/auth/me", { quietUnauthorized: true })),
-      mfaEnroll: async (): Promise<MfaEnrollment> => normaliseEnrollment(await http.post<unknown>("/auth/mfa/enroll")),
-      mfaConfirm: (code: string) => http.post<unknown>("/auth/mfa/confirm", { body: { code } }),
-      mfaRemove: () => http.delete<unknown>("/auth/mfa"),
+      /** Rejects with `error.mfaRequired` when a two-step code is needed or was wrong. */
+      login: (input: LoginInput) => http.post<Me>("/auth/login", { body: input, quietUnauthorized: true }),
+      logout: () => http.post<Ok>("/auth/logout", { quietUnauthorized: true }),
+      me: () => http.get<Me>("/auth/me", { quietUnauthorized: true }),
+      mfaEnroll: () => http.post<MfaEnrollment>("/auth/mfa/enroll"),
+      /** Turns two-step sign-in on and returns the recovery codes, once. */
+      mfaConfirm: (code: string) => http.post<MfaConfirmed>("/auth/mfa/confirm", { body: { code } }),
+      mfaRemove: () => http.delete<Ok>("/auth/mfa"),
     },
 
     organizations: {
-      list: async (params?: ListParams): Promise<Paged<Organization>> =>
-        normalisePaged(await http.get<unknown>("/organizations", { query: params }), same<Organization>),
+      list: (params?: ListParams) => http.get<Paged<Organization>>("/organizations", { query: params }),
       get: (orgId: string) => http.get<Organization>(`/organizations/${id(orgId)}`),
-      create: (input: { name: string }) => http.post<Organization>("/organizations", { body: input }),
-      update: (orgId: string, input: { name?: string; suspended?: boolean }) =>
+      create: (input: OrganizationCreateInput) => http.post<Organization>("/organizations", { body: input }),
+      update: (orgId: string, input: OrganizationUpdateInput) =>
         http.patch<Organization>(`/organizations/${id(orgId)}`, { body: input }),
-      remove: (orgId: string) => http.delete<unknown>(`/organizations/${id(orgId)}`),
+      /** Refused with 409 `organization_not_empty` while it still has domains. */
+      remove: (orgId: string) => http.delete<Ok>(`/organizations/${id(orgId)}`),
     },
 
     domains: {
-      list: async (params?: DomainListParams): Promise<Paged<Domain>> =>
-        normalisePaged(await http.get<unknown>("/domains", { query: params }), normaliseDomain),
-      get: async (domainId: string): Promise<Domain> =>
-        normaliseDomain(await http.get<unknown>(`/domains/${id(domainId)}`)),
-      create: async (input: DomainCreateInput): Promise<Domain> =>
-        normaliseDomain(await http.post<unknown>("/domains", { body: input })),
-      update: async (domainId: string, input: DomainUpdateInput): Promise<Domain> =>
-        normaliseDomain(await http.patch<unknown>(`/domains/${id(domainId)}`, { body: input })),
-      remove: (domainId: string) => http.delete<unknown>(`/domains/${id(domainId)}`),
-      /** Asks the API to look for the ownership TXT record now. */
-      verify: (domainId: string) => http.post<unknown>(`/domains/${id(domainId)}/verify`),
-      dns: async (domainId: string): Promise<DnsReport> =>
-        normaliseDns(await http.get<unknown>(`/domains/${id(domainId)}/dns`)),
-      rotateDkim: (domainId: string) => http.post<unknown>(`/domains/${id(domainId)}/dkim/rotate`),
+      list: (params?: DomainListParams) => http.get<Paged<Domain>>("/domains", { query: params }),
+      get: (domainId: string) => http.get<Domain>(`/domains/${id(domainId)}`),
+      create: (input: DomainCreateInput) => http.post<Domain>("/domains", { body: input }),
+      update: (domainId: string, input: DomainUpdateInput) =>
+        http.patch<Domain>(`/domains/${id(domainId)}`, { body: input }),
+      /**
+       * Refused with 409 `domain_not_empty` while the domain has mailboxes or
+       * aliases, unless `force` is set, which deletes them with it. Mail on
+       * disk is never deleted; the answer says where it still is.
+       */
+      remove: (domainId: string, options: { force?: boolean } = {}) =>
+        http.delete<DeletedDomain>(`/domains/${id(domainId)}`, { query: options.force ? { force: true } : undefined }),
+      /** Looks for the ownership TXT record now. Always resolves; read `verified`. */
+      verify: (domainId: string) => http.post<DomainVerifyResult>(`/domains/${id(domainId)}/verify`),
+      /** A live DNS check, done again on every call. */
+      dns: (domainId: string) => http.get<DnsReport>(`/domains/${id(domainId)}/dns`),
+      rotateDkim: (domainId: string) => http.post<DkimRotation>(`/domains/${id(domainId)}/dkim/rotate`),
     },
 
     mailboxes: {
-      list: async (params?: MailboxListParams): Promise<Paged<Mailbox>> =>
-        normalisePaged(await http.get<unknown>("/mailboxes", { query: params }), same<Mailbox>),
+      list: (params?: MailboxListParams) => http.get<Paged<Mailbox>>("/mailboxes", { query: params }),
       get: (mailboxId: string) => http.get<Mailbox>(`/mailboxes/${id(mailboxId)}`),
       create: (input: MailboxCreateInput) => http.post<Mailbox>("/mailboxes", { body: input }),
       update: (mailboxId: string, input: MailboxUpdateInput) =>
         http.patch<Mailbox>(`/mailboxes/${id(mailboxId)}`, { body: input }),
       setPassword: (mailboxId: string, password: string) =>
-        http.post<unknown>(`/mailboxes/${id(mailboxId)}/password`, { body: { password } }),
-      remove: (mailboxId: string) => http.delete<unknown>(`/mailboxes/${id(mailboxId)}`),
+        http.post<Ok>(`/mailboxes/${id(mailboxId)}/password`, { body: { password } }),
+      /** The mailbox goes; its mail stays on the server's disk, and the answer says where. */
+      remove: (mailboxId: string) => http.delete<DeletedMailbox>(`/mailboxes/${id(mailboxId)}`),
     },
 
     aliases: {
-      list: async (params?: MailboxListParams): Promise<Paged<Alias>> =>
-        normalisePaged(await http.get<unknown>("/aliases", { query: params }), same<Alias>),
+      list: (params?: AliasListParams) => http.get<Paged<Alias>>("/aliases", { query: params }),
       create: (input: AliasCreateInput) => http.post<Alias>("/aliases", { body: input }),
-      remove: (aliasId: string) => http.delete<unknown>(`/aliases/${id(aliasId)}`),
+      remove: (aliasId: string) => http.delete<Ok>(`/aliases/${id(aliasId)}`),
     },
 
     admins: {
-      list: async (params?: ListParams): Promise<Paged<Admin>> =>
-        normalisePaged(await http.get<unknown>("/admins", { query: params }), normaliseAdmin),
-      create: async (input: AdminCreateInput): Promise<Admin> =>
-        normaliseAdmin(await http.post<unknown>("/admins", { body: input })),
-      update: async (adminId: string, input: AdminUpdateInput): Promise<Admin> =>
-        normaliseAdmin(await http.patch<unknown>(`/admins/${id(adminId)}`, { body: input })),
-      remove: (adminId: string) => http.delete<unknown>(`/admins/${id(adminId)}`),
+      list: (params?: ListParams) => http.get<Paged<Admin>>("/admins", { query: params }),
+      create: (input: AdminCreateInput) => http.post<Admin>("/admins", { body: input }),
+      /**
+       * Anyone may change their own name and password (the password needs
+       * `currentPassword`). Roles, disabling and resetting two-step sign-in
+       * are for other people's accounts only.
+       */
+      update: (adminId: string, input: AdminUpdateInput) => http.patch<Admin>(`/admins/${id(adminId)}`, { body: input }),
+      remove: (adminId: string) => http.delete<Ok>(`/admins/${id(adminId)}`),
     },
 
+    /** The caller's own tokens. */
     tokens: {
-      list: async (params?: ListParams): Promise<Paged<ApiToken>> =>
-        normalisePaged(await http.get<unknown>("/api-tokens", { query: params }), normaliseApiToken),
-      create: async (input: ApiTokenCreateInput): Promise<CreatedApiToken> =>
-        normaliseCreatedToken(await http.post<unknown>("/api-tokens", { body: input })),
-      remove: (tokenId: string) => http.delete<unknown>(`/api-tokens/${id(tokenId)}`),
+      list: (params?: ListParams) => http.get<Paged<ApiToken>>("/api-tokens", { query: params }),
+      create: (input: ApiTokenCreateInput) => http.post<CreatedApiToken>("/api-tokens", { body: input }),
+      remove: (tokenId: string) => http.delete<Ok>(`/api-tokens/${id(tokenId)}`),
     },
 
+    /** Owner only. Answers 502 `queue_unavailable` when Postfix cannot be reached. */
     queue: {
-      list: async (params: ListParams = {}): Promise<Paged<QueueItem>> =>
-        normaliseQueue(await http.get<unknown>("/queue", { query: params }), params),
-      flush: () => http.post<unknown>("/queue/flush"),
-      retry: (queueId: string) => http.post<unknown>(`/queue/${id(queueId)}/retry`),
-      remove: (queueId: string) => http.delete<unknown>(`/queue/${id(queueId)}`),
+      list: (params?: ListParams) => http.get<Paged<QueueItem>>("/queue", { query: params }),
+      flush: () => http.post<Ok>("/queue/flush"),
+      retry: (queueId: string) => http.post<Ok>(`/queue/${id(queueId)}/retry`),
+      remove: (queueId: string) => http.delete<Ok>(`/queue/${id(queueId)}`),
     },
 
-    services: async (): Promise<ServiceStatus[]> => normaliseServices(await http.get<unknown>("/services")),
+    /** Owner only. */
+    services: () => http.get<ServiceStatus[]>("/services"),
 
-    audit: async (params?: AuditParams): Promise<Paged<AuditEvent>> =>
-      normalisePaged(await http.get<unknown>("/audit", { query: params }), normaliseAuditEvent),
+    /** Owner sees everything; an organisation's administrator sees their organisation's events. */
+    audit: (params?: AuditParams) => http.get<Paged<AuditEvent>>("/audit", { query: params }),
 
-    /** `organizationId` is an assumed filter; the API scopes to the caller regardless. */
-    overview: (params?: { organizationId?: string }) => http.get<Overview>("/stats/overview", { query: params }),
+    /** Totals over everything the caller administers. Takes no filters. */
+    overview: () => http.get<Overview>("/stats/overview"),
   };
 }
 

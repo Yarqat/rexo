@@ -1,19 +1,32 @@
 "use client";
 
 import Link from "next/link";
-import { CircleCheck, Inbox, LogIn, Plus, SendHorizontal, Settings2, Trash2 } from "lucide-react";
+import { CircleCheck, Inbox, Info, LogIn, Plus, SendHorizontal, Settings2, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { api } from "@/lib/api";
-import type { Domain, Mailbox } from "@/lib/api/types";
-import { formatMb, quotaLevel, quotaPercent } from "@/lib/format";
+import type { DeletedMailbox, Domain, Mailbox } from "@/lib/api/types";
+import { NOT_MEASURED, formatMb, measuredLabel, quotaLevel, quotaPercent } from "@/lib/format";
 import { useAction, useListControls, useQuery } from "@/lib/hooks";
-import { checkLocalPart, checkPassword, checkQuotaMb, collect, required } from "@/lib/validate";
+import { checkLocalPart, checkPassword, checkQuotaMb, collect } from "@/lib/validate";
 import { ConfirmDialog, Dialog } from "./dialog";
 import { useScope } from "./shell";
 import { EmptyState } from "./states";
 import { FilterSelect, ListCard, type Column } from "./table";
 import { useToast } from "./toast";
-import { Badge, Button, CopyValue, FormError, LinkButton, Meter, Notice, PasswordField, SelectField, Switch, TextField } from "./ui";
+import {
+  Badge,
+  Button,
+  CopyButton,
+  CopyValue,
+  FormError,
+  LinkButton,
+  Meter,
+  Notice,
+  PasswordField,
+  SelectField,
+  Switch,
+  TextField,
+} from "./ui";
 
 /** Domains to offer in a "which domain?" dropdown. The API returns at most 100 here. */
 export function useDomainOptions(organizationId: string) {
@@ -69,8 +82,9 @@ export function MailboxCreateForm({
     const checked = collect<CreateField>({
       domainId: domain ? null : "Choose the domain for this mailbox.",
       localPart: checkLocalPart(localPart),
-      displayName: required(displayName, "the name of the person or team"),
-      password: checkPassword(password),
+      // The API accepts a mailbox without a name; only its length is limited.
+      displayName: displayName.trim().length > 120 ? "Use 120 characters or fewer." : null,
+      password: checkPassword(password, "mailbox"),
       quotaMb: checkQuotaMb(quota),
     });
     setErrors(checked.errors);
@@ -120,7 +134,7 @@ export function MailboxCreateForm({
           value={domainId}
           onChange={chooseDomain}
           placeholder="Choose a domain"
-          options={domains.map((d) => ({ value: d.id, label: d.name }))}
+          options={domains.map((d) => ({ value: d.id, label: d.displayName }))}
           error={fieldError("domainId")}
         />
       ) : null}
@@ -141,8 +155,9 @@ export function MailboxCreateForm({
         onChange={setDisplayName}
         placeholder="Hana Sato"
         autoComplete="off"
+        optional
         error={fieldError("displayName")}
-        hint="Shown to people who receive mail from this mailbox."
+        hint="The person or team who uses this mailbox."
       />
       <PasswordField
         label="Password"
@@ -150,7 +165,7 @@ export function MailboxCreateForm({
         onChange={setPassword}
         canGenerate
         error={fieldError("password")}
-        hint="At least 12 characters. “Suggest” makes a strong one for you."
+        hint="At least 10 characters. “Suggest” makes a strong one for you."
       />
       <TextField
         label="Space"
@@ -196,7 +211,7 @@ function MailboxManager({
 }: {
   mailbox: Mailbox;
   onChanged: (mailbox: Mailbox) => void;
-  onDeleted: () => void;
+  onDeleted: (result: DeletedMailbox) => void;
 }) {
   const toast = useToast();
   const [displayName, setDisplayName] = useState(mailbox.displayName);
@@ -213,7 +228,10 @@ function MailboxManager({
   const reset = useAction(api.mailboxes.setPassword);
 
   const saveDetails = async () => {
-    const checked = collect({ displayName: required(displayName, "a name"), quotaMb: checkQuotaMb(quota) });
+    const checked = collect({
+      displayName: displayName.trim().length > 120 ? "Use 120 characters or fewer." : null,
+      quotaMb: checkQuotaMb(quota),
+    });
     setDetailErrors(checked.errors);
     if (!checked.ok) return;
     const result = await save.run(mailbox.id, { displayName: displayName.trim(), quotaMb: Number(quota) });
@@ -240,7 +258,7 @@ function MailboxManager({
   };
 
   const resetPassword = async () => {
-    const problem = checkPassword(password);
+    const problem = checkPassword(password, "mailbox");
     setPasswordError(problem ?? undefined);
     setPasswordSet(false);
     if (problem) return;
@@ -250,19 +268,35 @@ function MailboxManager({
 
   const percent = quotaPercent(mailbox.usedMb, mailbox.quotaMb);
   const level = quotaLevel(percent);
+  const measured = measuredLabel(mailbox.usageUpdatedAt);
 
   return (
     <div className="flex flex-col gap-5">
       <Section title="Storage">
         <div>
           <div className="mb-2 flex items-baseline justify-between gap-3 text-sm">
-            <span className="nums font-semibold">{formatMb(mailbox.usedMb)} used</span>
+            <span className="nums font-semibold">
+              {mailbox.usedMb === null ? NOT_MEASURED : `${formatMb(mailbox.usedMb)} used`}
+            </span>
             <span className="nums text-muted">
-              {percent === null ? "No limit" : `${percent}% of ${formatMb(mailbox.quotaMb)}`}
+              {mailbox.quotaMb > 0
+                ? percent === null
+                  ? `Limit ${formatMb(mailbox.quotaMb)}`
+                  : `${percent}% of ${formatMb(mailbox.quotaMb)}`
+                : "No limit"}
             </span>
           </div>
           {percent !== null ? (
             <Meter percent={percent} tone={level === "full" ? "danger" : level === "high" ? "warn" : "brand"} label="Space used" />
+          ) : null}
+          {mailbox.usedMb === null ? (
+            <p className="mt-2 text-sm text-muted">
+              {mailbox.usageUpdatedAt
+                ? `The server's last count (${measured}) does not include this mailbox or is too old to show. The figure appears after the next count.`
+                : "The server has not counted mailbox sizes yet. The figure appears after its first count, a few minutes after the mail services start."}
+            </p>
+          ) : measured ? (
+            <p className="mt-2 text-xs text-muted">Last {measured}.</p>
           ) : null}
           {level === "full" ? (
             <p className="mt-2 text-sm text-danger">This mailbox is full or nearly full. New mail may be refused until space is freed or added.</p>
@@ -307,14 +341,14 @@ function MailboxManager({
       <Section title="Access">
         <Switch
           label="Can sign in"
-          description="Turn off to block webmail and mail apps. Mail sent to this address is still delivered and kept."
+          description="Turn off to block webmail, mail apps and sending. Mail sent to this address is still delivered and kept. Sign-in is also blocked while the domain or organisation is suspended."
           checked={mailbox.canLogin}
           busy={toggleLogin.busy}
           onChange={(value) => void setLogin(value)}
         />
         <Switch
           label="Can send mail"
-          description="Turn off to stop this mailbox sending, for example if its password was stolen. Receiving still works."
+          description="Turn off to stop this mailbox sending, for example if its password was stolen. Receiving still works. Sending is also blocked until the domain is verified."
           checked={mailbox.canSend}
           busy={toggleSend.busy}
           onChange={(value) => void setSend(value)}
@@ -360,7 +394,10 @@ function MailboxManager({
       </Section>
 
       <Section title="Delete">
-        <p className="prose-body text-sm text-muted">Deleting removes the mailbox and every message in it. This cannot be undone.</p>
+        <p className="prose-body text-sm text-muted">
+          Deleting removes the address and its sign-in at once and cannot be undone. The mail itself is kept on the server&apos;s disk;
+          you are told where after deleting.
+        </p>
         <div>
           <Button variant="danger-outline" icon={Trash2} onClick={() => setConfirmDelete(true)}>
             Delete mailbox
@@ -375,12 +412,16 @@ function MailboxManager({
         confirmLabel="Delete mailbox"
         typeToConfirm={mailbox.address}
         onConfirm={async () => {
-          await api.mailboxes.remove(mailbox.id);
-          toast(`${mailbox.address} was deleted.`);
-          onDeleted();
+          const deleted = await api.mailboxes.remove(mailbox.id);
+          onDeleted(deleted);
         }}
       >
-        <strong>{mailbox.address}</strong> and all the mail in it will be permanently deleted. Aliases that deliver to it will stop working.
+        <strong>{mailbox.address}</strong> will stop receiving mail and nobody will be able to sign in to it. It is taken out of every
+        alias that delivers to it, and an alias left with nowhere to deliver is deleted too.
+        <p className="mt-2">
+          Its mail is <strong>not</strong> erased: it stays on the server&apos;s disk until someone removes the folder there. A new
+          mailbox created later with the same address would see that mail.
+        </p>
       </ConfirmDialog>
     </div>
   );
@@ -413,10 +454,19 @@ function MailboxStatus({ mailbox }: { mailbox: Mailbox }) {
 function Usage({ mailbox }: { mailbox: Mailbox }) {
   const percent = quotaPercent(mailbox.usedMb, mailbox.quotaMb);
   const level = quotaLevel(percent);
+  const limit = mailbox.quotaMb > 0 ? formatMb(mailbox.quotaMb) : "no limit";
+  if (mailbox.usedMb === null) {
+    return (
+      <div className="w-36">
+        <p className="text-[0.8125rem] text-muted">{NOT_MEASURED}</p>
+        <p className="nums text-xs text-muted">Limit: {limit}</p>
+      </div>
+    );
+  }
   return (
-    <div className="w-36">
+    <div className="w-36" title={measuredLabel(mailbox.usageUpdatedAt) || undefined}>
       <p className="nums mb-1.5 text-[0.8125rem]">
-        {formatMb(mailbox.usedMb)} <span className="text-muted">of {mailbox.quotaMb > 0 ? formatMb(mailbox.quotaMb) : "no limit"}</span>
+        {formatMb(mailbox.usedMb)} <span className="text-muted">of {limit}</span>
       </p>
       {percent !== null ? (
         <Meter
@@ -440,6 +490,8 @@ export function MailboxesPanel({ domain }: { domain?: Domain }) {
   const [creating, setCreating] = useState(false);
   const [managingId, setManagingId] = useState<string | null>(null);
   const [managed, setManaged] = useState<Mailbox | null>(null);
+  // Kept on screen until dismissed: it says where the deleted mailbox's mail still is.
+  const [deleted, setDeleted] = useState<DeletedMailbox | null>(null);
 
   const options = useDomainOptions(domain ? "" : organizationId);
   const domains = domain ? [domain] : (options.data?.items ?? []);
@@ -474,7 +526,9 @@ export function MailboxesPanel({ domain }: { domain?: Domain }) {
           >
             {mailbox.address}
           </button>
-          <p className="max-w-[62vw] truncate text-[0.8125rem] text-muted sm:max-w-xs">{mailbox.displayName}</p>
+          {mailbox.displayName ? (
+            <p className="max-w-[62vw] truncate text-[0.8125rem] text-muted sm:max-w-xs">{mailbox.displayName}</p>
+          ) : null}
           <div className="mt-2 flex flex-col gap-2 md:hidden">
             <Usage mailbox={mailbox} />
             {mailbox.canLogin && mailbox.canSend ? null : <MailboxStatus mailbox={mailbox} />}
@@ -507,6 +561,17 @@ export function MailboxesPanel({ domain }: { domain?: Domain }) {
 
   return (
     <>
+      {deleted ? (
+        <Notice tone="brand" icon={Info} title="Mailbox deleted. Its mail is still on the server." className="mb-4">
+          {deleted.message}
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <CopyButton value={`/var/vmail/${deleted.maildir}`} label="Copy the folder path" />
+            <Button variant="ghost" size="sm" onClick={() => setDeleted(null)}>
+              Dismiss
+            </Button>
+          </div>
+        </Notice>
+      ) : null}
       <ListCard
         query={list}
         controls={controls}
@@ -525,7 +590,7 @@ export function MailboxesPanel({ domain }: { domain?: Domain }) {
                   setDomainFilter(value);
                   controls.setPage(1);
                 }}
-                options={[{ value: "", label: "All domains" }, ...domains.map((d) => ({ value: d.id, label: d.name }))]}
+                options={[{ value: "", label: "All domains" }, ...domains.map((d) => ({ value: d.id, label: d.displayName }))]}
               />
             ) : null}
             <Button icon={Plus} className="ml-auto" onClick={() => setCreating(true)} disabled={noDomains}>
@@ -594,7 +659,7 @@ export function MailboxesPanel({ domain }: { domain?: Domain }) {
         ) : null}
       </Dialog>
 
-      <Dialog open={current !== null} onClose={() => setManagingId(null)} title={current?.address ?? "Mailbox"} description={current?.displayName} size="md">
+      <Dialog open={current !== null} onClose={() => setManagingId(null)} title={current?.address ?? "Mailbox"} description={current?.displayName || undefined} size="md">
         {current ? (
           <MailboxManager
             key={current.id}
@@ -603,8 +668,9 @@ export function MailboxesPanel({ domain }: { domain?: Domain }) {
               setManaged(mailbox);
               list.reload();
             }}
-            onDeleted={() => {
+            onDeleted={(result) => {
               setManagingId(null);
+              setDeleted(result);
               list.reload();
             }}
           />

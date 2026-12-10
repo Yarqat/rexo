@@ -104,6 +104,10 @@ export function ErrorState({ error, onRetry, compact }: { error: ApiError; onRet
       {offline
         ? "Check your internet connection. If that is fine, the Rexo services may be starting up or stopped: run “rexo status” on the server."
         : error.message}
+      {/* For a fault on the server, the id finds the matching line in "rexo logs api". */}
+      {!offline && error.status >= 500 && error.requestId ? (
+        <span className="mt-2 block font-mono text-xs">Reference: {error.requestId}</span>
+      ) : null}
     </StateFrame>
   );
 }

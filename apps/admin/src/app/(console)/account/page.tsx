@@ -1,18 +1,32 @@
 "use client";
 
-import { CircleCheck, LogOut, ShieldCheck, ShieldOff, Smartphone } from "lucide-react";
+import { CircleCheck, KeyRound, LogOut, ShieldCheck, ShieldOff, Smartphone, TriangleAlert } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useAuth, useMe } from "@/components/auth";
 import { ConfirmDialog } from "@/components/dialog";
 import { useScope } from "@/components/shell";
 import { useToast } from "@/components/toast";
-import { Badge, Button, Card, CardHeader, CopyValue, DefinitionList, FormError, Notice, PageHeader, TextField } from "@/components/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  CopyButton,
+  CopyValue,
+  DefinitionList,
+  FormError,
+  Notice,
+  PageHeader,
+  PasswordField,
+  TextField,
+} from "@/components/ui";
 import { api } from "@/lib/api";
 import type { MfaEnrollment } from "@/lib/api/types";
+import { formatDateTime } from "@/lib/format";
 import { useAction } from "@/lib/hooks";
 import { describeRoles } from "@/lib/permissions";
 import { groupSecret, qrMatrix } from "@/lib/qr";
-import { checkTotp } from "@/lib/validate";
+import { checkPassword, checkTotp, collect, required } from "@/lib/validate";
 
 /** Drawn here in the browser: the address holds the secret and must not leave it. */
 function QrCode({ value }: { value: string }) {
@@ -40,7 +54,15 @@ function QrCode({ value }: { value: string }) {
   );
 }
 
-function Enrolment({ enrollment, onDone, onCancel }: { enrollment: MfaEnrollment; onDone: () => void; onCancel: () => void }) {
+function Enrolment({
+  enrollment,
+  onDone,
+  onCancel,
+}: {
+  enrollment: MfaEnrollment;
+  onDone: (recoveryCodes: string[]) => void;
+  onCancel: () => void;
+}) {
   const [code, setCode] = useState("");
   const [codeError, setCodeError] = useState<string | undefined>();
   const confirm = useAction(api.auth.mfaConfirm);
@@ -50,7 +72,7 @@ function Enrolment({ enrollment, onDone, onCancel }: { enrollment: MfaEnrollment
     setCodeError(problem ?? undefined);
     if (problem) return;
     const result = await confirm.run(code.replace(/\s/g, ""));
-    if (result.ok) onDone();
+    if (result.ok) onDone(result.value.recoveryCodes);
   };
 
   return (
@@ -62,9 +84,14 @@ function Enrolment({ enrollment, onDone, onCancel }: { enrollment: MfaEnrollment
             Any app that makes 6-digit sign-in codes will work, such as Aegis, 2FAS, Google Authenticator or 1Password.
           </p>
           <div className="flex flex-wrap items-start gap-5">
-            {enrollment.otpauthUrl ? <QrCode value={enrollment.otpauthUrl} /> : null}
+            <QrCode value={enrollment.otpauthUrl} />
             <div className="min-w-0 flex-1 basis-56">
-              <CopyValue label="Or type this key into the app" value={groupSecret(enrollment.secret)} copy={enrollment.secret} copyLabel="Copy the setup key" />
+              <CopyValue
+                label="Or type this key into the app"
+                value={groupSecret(enrollment.secret)}
+                copy={enrollment.secret}
+                copyLabel="Copy the setup key"
+              />
             </div>
           </div>
         </li>
@@ -104,12 +131,142 @@ function Enrolment({ enrollment, onDone, onCancel }: { enrollment: MfaEnrollment
   );
 }
 
+/** Shown once, straight after two-step sign-in is turned on. The API never returns these again. */
+function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void }) {
+  return (
+    <div className="flex flex-col gap-5 p-5">
+      <Notice tone="warn" icon={TriangleAlert} title="Save these recovery codes now">
+        They are shown only this once. Each code signs you in one time if you lose your phone or the app. Keep them somewhere safe that is
+        not this computer, such as a password manager or a printed sheet.
+      </Notice>
+      <div>
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <p className="label text-[0.6875rem] text-muted">Recovery codes</p>
+          <CopyButton value={codes.join("\n")} label="Copy all recovery codes" />
+        </div>
+        <ul className="grid grid-cols-1 gap-x-6 gap-y-1.5 rounded-xl border border-line bg-blush px-4 py-3 font-mono text-[0.9rem] sm:grid-cols-2">
+          {codes.map((code) => (
+            <li key={code} className="nums">
+              {code}
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div>
+        <Button onClick={onDone}>I have saved them</Button>
+      </div>
+    </div>
+  );
+}
+
+function NameForm({ adminId, current, onSaved }: { adminId: string; current: string; onSaved: () => void }) {
+  const toast = useToast();
+  const [name, setName] = useState(current);
+  const [nameError, setNameError] = useState<string | undefined>();
+  const save = useAction(api.admins.update);
+
+  const submit = async () => {
+    const problem = required(name, "your name");
+    setNameError(problem ?? undefined);
+    if (problem) return;
+    const result = await save.run(adminId, { name: name.trim() });
+    if (result.ok) {
+      toast("Your name was saved.");
+      onSaved();
+    }
+  };
+
+  return (
+    <form
+      noValidate
+      className="flex max-w-md flex-col gap-4 p-5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      <TextField label="Name" value={name} onChange={setName} autoComplete="name" error={nameError ?? save.error?.fields.name} />
+      <FormError error={save.error} known={["name"]} />
+      <div>
+        <Button type="submit" variant="outline" busy={save.busy} disabled={name.trim() === current}>
+          Save name
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+type PasswordFieldName = "currentPassword" | "password" | "confirm";
+
+function PasswordForm({ adminId }: { adminId: string }) {
+  const toast = useToast();
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [errors, setErrors] = useState<Partial<Record<PasswordFieldName, string>>>({});
+  const save = useAction(api.admins.update);
+
+  const submit = async () => {
+    const checked = collect<PasswordFieldName>({
+      currentPassword: currentPassword ? null : "Enter your current password.",
+      password: checkPassword(password) ?? (password === currentPassword ? "Choose a password different from the current one." : null),
+      confirm: confirm === password ? null : "The two new passwords are not the same.",
+    });
+    setErrors(checked.errors);
+    if (!checked.ok) return;
+    // Changing your own password needs the current one, so an unlocked browser is not enough to take the account.
+    const result = await save.run(adminId, { password, currentPassword });
+    if (result.ok) {
+      setCurrentPassword("");
+      setPassword("");
+      setConfirm("");
+      toast("Your password was changed. Other browsers signed in to your account have been signed out.");
+    }
+  };
+
+  const fieldError = (field: PasswordFieldName) => errors[field] ?? (field === "confirm" ? undefined : save.error?.fields[field]);
+
+  return (
+    <form
+      noValidate
+      className="flex max-w-md flex-col gap-4 p-5"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      <PasswordField
+        label="Current password"
+        value={currentPassword}
+        onChange={setCurrentPassword}
+        autoComplete="current-password"
+        error={fieldError("currentPassword")}
+      />
+      <PasswordField
+        label="New password"
+        value={password}
+        onChange={setPassword}
+        error={fieldError("password")}
+        hint="At least 10 characters. A few unrelated words work well."
+      />
+      <PasswordField label="New password again" value={confirm} onChange={setConfirm} error={fieldError("confirm")} />
+      <FormError error={save.error} known={["currentPassword", "password"]} />
+      <div>
+        <Button type="submit" variant="outline" icon={KeyRound} busy={save.busy}>
+          Change password
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 export default function AccountPage() {
   const me = useMe();
   const { refresh, signOut } = useAuth();
   const { orgName } = useScope();
   const toast = useToast();
   const [enrollment, setEnrollment] = useState<MfaEnrollment | null>(null);
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
 
   const enroll = useAction(api.auth.mfaEnroll);
@@ -122,21 +279,29 @@ export default function AccountPage() {
 
   return (
     <>
-      <PageHeader
-        icon={ShieldCheck}
-        tone="mint"
-        title="Account security"
-        description="Your own sign-in to this panel."
-      />
+      <PageHeader icon={ShieldCheck} tone="mint" title="Account security" description="Your own sign-in to this panel." />
       <div className="flex flex-col gap-6">
         <Card className="p-5">
           <DefinitionList
             items={[
-              { term: "Name", value: me.admin.name || "Not set" },
               { term: "Email address", value: me.admin.email },
               { term: "Role", value: describeRoles(me.roles, orgName) },
+              { term: "Last signed in", value: me.admin.lastLoginAt ? formatDateTime(me.admin.lastLoginAt) : "Not recorded" },
             ]}
           />
+        </Card>
+
+        <Card>
+          <CardHeader title="Your name" description="Shown in the top bar and in the list of administrators." />
+          <NameForm key={me.admin.name} adminId={me.admin.id} current={me.admin.name} onSaved={() => void refresh()} />
+        </Card>
+
+        <Card>
+          <CardHeader
+            title="Password"
+            description="Changing it signs out every other browser that is signed in to your account. This one stays signed in."
+          />
+          <PasswordForm adminId={me.admin.id} />
         </Card>
 
         <Card>
@@ -155,11 +320,14 @@ export default function AccountPage() {
               )
             }
           />
-          {me.admin.mfaEnabled ? (
+          {recoveryCodes ? (
+            <RecoveryCodes codes={recoveryCodes} onDone={() => setRecoveryCodes(null)} />
+          ) : me.admin.mfaEnabled ? (
             <div className="flex flex-wrap items-center justify-between gap-4 p-5">
               <p className="prose-body flex min-w-0 flex-1 basis-64 items-start gap-2.5 text-sm text-muted">
                 <CircleCheck className="mt-0.5 size-4 shrink-0 text-pass" aria-hidden />
-                Your account asks for a code at every sign-in. To move to a new phone, turn this off and set it up again.
+                Your account asks for a code at every sign-in. To move to a new phone, or to get new recovery codes, turn this off and set
+                it up again.
               </p>
               <Button variant="danger-outline" icon={ShieldOff} onClick={() => setConfirmRemove(true)}>
                 Turn off
@@ -169,8 +337,9 @@ export default function AccountPage() {
             <Enrolment
               enrollment={enrollment}
               onCancel={() => setEnrollment(null)}
-              onDone={() => {
+              onDone={(codes) => {
                 setEnrollment(null);
+                setRecoveryCodes(codes);
                 toast("Two-step sign-in is on.");
                 void refresh();
               }}
@@ -214,8 +383,8 @@ export default function AccountPage() {
           await refresh();
         }}
       >
-        Your account <strong>{me.admin.email}</strong> will be protected by its password alone. The code in your authenticator app will stop
-        working; you can delete that entry from the app.
+        Your account <strong>{me.admin.email}</strong> will be protected by its password alone. The code in your authenticator app and your
+        recovery codes will stop working, and other browsers signed in to your account will be signed out.
       </ConfirmDialog>
     </>
   );

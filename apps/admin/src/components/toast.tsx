@@ -25,8 +25,9 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     (message: string, tone: ToastTone = "success") => {
       const id = nextId.current++;
       setToasts((list) => [...list.slice(-2), { id, tone, message }]);
-      // Errors stay longer: they usually need reading twice.
-      setTimeout(() => dismiss(id), tone === "error" ? 9000 : 4500);
+      // Errors stay longer: they usually need reading twice. So do long messages.
+      const base = tone === "error" ? 9000 : 4500;
+      setTimeout(() => dismiss(id), Math.min(30000, base + Math.max(0, message.length - 60) * 70));
     },
     [dismiss],
   );

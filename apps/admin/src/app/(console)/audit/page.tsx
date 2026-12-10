@@ -9,8 +9,22 @@ import { Button, Card, PageHeader } from "@/components/ui";
 import { api } from "@/lib/api";
 import type { AuditEvent } from "@/lib/api/types";
 import { dayBoundary, formatDateTime } from "@/lib/format";
-import { useDebounced, useListControls, useQuery } from "@/lib/hooks";
+import { useListControls, useQuery } from "@/lib/hooks";
 import { can } from "@/lib/permissions";
+
+/** The API matches an exact action or everything under a prefix ending in "*". */
+const ACTION_GROUPS = [
+  { value: "", label: "Everything" },
+  { value: "auth.*", label: "Sign-ins and two-step sign-in" },
+  { value: "mailbox.*", label: "Mailboxes" },
+  { value: "alias.*", label: "Aliases" },
+  { value: "domain.*", label: "Domains" },
+  { value: "organization.*", label: "Organisations" },
+  { value: "admin.*", label: "Administrators" },
+  { value: "api_token.*", label: "API tokens" },
+  { value: "queue.*", label: "Mail queue" },
+  { value: "setup.*", label: "First-run setup" },
+];
 
 const FILTER_INPUT =
   "h-10 w-full rounded-full border border-line-strong bg-surface px-4 text-base hover:border-ink/40 sm:text-sm";
@@ -34,19 +48,18 @@ export default function AuditPage() {
   const [action, setAction] = useState("");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
-  const actionQuery = useDebounced(action.trim(), 300);
   const rangeError = from && to && from > to ? "The start date is after the end date." : undefined;
 
   const params = {
     page: controls.page,
     pageSize: controls.pageSize,
     q: controls.q || undefined,
-    action: actionQuery || undefined,
+    action: action || undefined,
     from: dayBoundary(from, "start"),
     to: dayBoundary(to, "end"),
   };
   const list = useQuery(allowed && !rangeError ? `audit:${JSON.stringify(params)}` : null, () => api.audit(params));
-  const filtered = Boolean(actionQuery || from || to);
+  const filtered = Boolean(action || from || to);
 
   const change = (setter: (value: string) => void) => (value: string) => {
     setter(value);
@@ -63,14 +76,14 @@ export default function AuditPage() {
           <div className="mt-1 text-[0.8125rem] md:hidden">
             <p className="break-all font-mono">{event.action}</p>
             <p className="max-w-[70vw] truncate text-muted">
-              {event.actor || "System"}
+              {event.actor}
               {event.target ? ` → ${event.target}` : ""}
             </p>
           </div>
         </div>
       ),
     },
-    { id: "actor", header: "Who", hideBelow: "md", cell: (event) => <span className="block max-w-[14rem] truncate">{event.actor || "System"}</span> },
+    { id: "actor", header: "Who", hideBelow: "md", cell: (event) => <span className="block max-w-[14rem] truncate">{event.actor}</span> },
     { id: "action", header: "What", hideBelow: "md", cell: (event) => <span className="font-mono text-[0.8125rem]">{event.action}</span> },
     { id: "target", header: "On", hideBelow: "md", cell: (event) => <span className="block max-w-[16rem] truncate text-muted">{event.target || "–"}</span> },
     { id: "ip", header: "From address", hideBelow: "lg", cell: (event) => <span className="font-mono text-[0.8125rem] text-muted">{event.ip || "–"}</span> },
@@ -82,7 +95,7 @@ export default function AuditPage() {
         icon={ScrollText}
         tone="violet"
         title="Audit log"
-        description="A record of every change made through this panel or the API: who did it, what they did, and from where."
+        description="A record of every change made through this panel or the API, newest first: who did it, what they did, and from where."
       />
       {!allowed ? (
         <Card>
@@ -92,17 +105,15 @@ export default function AuditPage() {
         <>
           <Card className="mb-4 p-4 sm:p-5">
             <div className="flex flex-wrap items-end gap-3">
-              <FilterField label="Action">
+              <FilterField label="Kind of change">
                 {(id) => (
-                  <input
-                    id={id}
-                    value={action}
-                    onChange={(event) => change(setAction)(event.target.value)}
-                    placeholder="Any action"
-                    autoComplete="off"
-                    spellCheck={false}
-                    className={FILTER_INPUT}
-                  />
+                  <select id={id} value={action} onChange={(event) => change(setAction)(event.target.value)} className={FILTER_INPUT}>
+                    {ACTION_GROUPS.map((group) => (
+                      <option key={group.value} value={group.value}>
+                        {group.label}
+                      </option>
+                    ))}
+                  </select>
                 )}
               </FilterField>
               <FilterField label="From date">

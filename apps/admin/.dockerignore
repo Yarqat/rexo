@@ -4,10 +4,11 @@ node_modules
 coverage
 .env*
 !.env.example
-# Development and test helpers never go into the image.
-mock
+# Tests and their helpers never go into the image.
+test
 **/*.test.ts
 vitest.config.mts
+vitest.contract.config.mts
 README.md
 Dockerfile
 .dockerignore

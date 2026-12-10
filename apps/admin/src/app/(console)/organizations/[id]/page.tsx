@@ -60,6 +60,8 @@ function OrganizationDetail({ org, reload }: { org: Organization; reload: () => 
   const toast = useToast();
   const { reloadOrganizations } = useScope();
   const [confirm, setConfirm] = useState<"suspend" | "resume" | "delete" | null>(null);
+  // The API only deletes an organisation once its domains are gone.
+  const domainCount = org.counts.domains;
 
   const changed = () => {
     reload();
@@ -78,8 +80,8 @@ function OrganizationDetail({ org, reload }: { org: Organization; reload: () => 
         <Card className="p-5">
           <DefinitionList
             items={[
-              { term: "Domains", value: <span className="nums">{formatCount(org.counts?.domains ?? 0)}</span> },
-              { term: "Mailboxes", value: <span className="nums">{formatCount(org.counts?.mailboxes ?? 0)}</span> },
+              { term: "Domains", value: <span className="nums">{formatCount(org.counts.domains)}</span> },
+              { term: "Mailboxes", value: <span className="nums">{formatCount(org.counts.mailboxes)}</span> },
               { term: "Short name", value: <span className="font-mono text-sm">{org.slug}</span> },
               { term: "Created", value: formatDate(org.createdAt) },
             ]}
@@ -102,8 +104,8 @@ function OrganizationDetail({ org, reload }: { org: Organization; reload: () => 
             <div className="flex flex-wrap items-center justify-between gap-4 p-5">
               <p className="prose-body min-w-0 flex-1 basis-64 text-sm text-muted">
                 {org.suspended
-                  ? "This organisation is suspended: its mailboxes cannot sign in. Nothing has been deleted."
-                  : "Suspending blocks sign-in for every mailbox in this organisation. Nothing is deleted and you can resume at any time."}
+                  ? "This organisation is suspended: its domains do not receive or send mail and its mailboxes cannot sign in. Nothing has been deleted."
+                  : "Suspending stops sign-in, sending and delivery for every domain in this organisation. Nothing is deleted and you can resume at any time."}
               </p>
               {org.suspended ? (
                 <Button variant="outline" icon={Play} onClick={() => setConfirm("resume")}>
@@ -117,9 +119,11 @@ function OrganizationDetail({ org, reload }: { org: Organization; reload: () => 
             </div>
             <div className="flex flex-wrap items-center justify-between gap-4 p-5">
               <p className="prose-body min-w-0 flex-1 basis-64 text-sm text-muted">
-                Deleting removes the organisation with all its domains, mailboxes and mail. This cannot be undone.
+                {domainCount > 0
+                  ? `An organisation can only be deleted when it is empty. Delete its ${formatCount(domainCount)} domain${domainCount === 1 ? "" : "s"} first.`
+                  : "This organisation has no domains, so it can be deleted. This cannot be undone."}
               </p>
-              <Button variant="danger-outline" icon={Trash2} onClick={() => setConfirm("delete")}>
+              <Button variant="danger-outline" icon={Trash2} onClick={() => setConfirm("delete")} disabled={domainCount > 0}>
                 Delete organisation
               </Button>
             </div>
@@ -138,7 +142,8 @@ function OrganizationDetail({ org, reload }: { org: Organization; reload: () => 
           changed();
         }}
       >
-        Everyone with a mailbox in <strong>{org.name}</strong> will be unable to sign in until you resume it. Their mail and settings are kept.
+        Every domain in <strong>{org.name}</strong> will stop receiving and sending mail, and nobody with a mailbox in it will be able to
+        sign in, until you resume it. Mail and settings are kept.
       </ConfirmDialog>
       <ConfirmDialog
         open={confirm === "resume"}
@@ -152,7 +157,7 @@ function OrganizationDetail({ org, reload }: { org: Organization; reload: () => 
           changed();
         }}
       >
-        Mailboxes in <strong>{org.name}</strong> will be able to sign in again straight away.
+        The domains in <strong>{org.name}</strong> will receive and send mail again, and its mailboxes will be able to sign in.
       </ConfirmDialog>
       <ConfirmDialog
         open={confirm === "delete"}
@@ -167,8 +172,8 @@ function OrganizationDetail({ org, reload }: { org: Organization; reload: () => 
           router.replace("/organizations");
         }}
       >
-        <strong>{org.name}</strong> will be permanently deleted, together with its {formatCount(org.counts?.domains ?? 0)} domains,{" "}
-        {formatCount(org.counts?.mailboxes ?? 0)} mailboxes and all their mail.
+        <strong>{org.name}</strong> will be permanently deleted. It has no domains or mailboxes. Administrators who only looked after
+        this organisation will no longer have access to anything.
       </ConfirmDialog>
     </>
   );

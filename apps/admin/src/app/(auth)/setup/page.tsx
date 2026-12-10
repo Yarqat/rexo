@@ -6,7 +6,7 @@ import { CircleAlert, CircleCheck, Info } from "lucide-react";
 import { useState } from "react";
 import { useAuth } from "@/components/auth";
 import { AuthCard, AuthFrame } from "@/components/auth-frame";
-import { DnsPanel, DomainCreateForm, VerifyPanel } from "@/components/domain-parts";
+import { DnsPanel, DomainCreateForm, VerifyPanel, isCorrect } from "@/components/domain-parts";
 import { MailboxCreateForm } from "@/components/mailboxes";
 import { ErrorState, FullScreenLoader, LoadingState } from "@/components/states";
 import { Stepper } from "@/components/stepper";
@@ -63,20 +63,15 @@ function AccountStep({ onDone }: { onDone: () => void }) {
   const [errors, setErrors] = useState<Partial<Record<AccountField, string>>>({});
 
   const bootstrap = useAction(async () => {
-    const credentials = { email: email.trim().toLowerCase(), password };
     await api.setup.bootstrap({
       token: token.trim(),
       name: name.trim(),
+      email: email.trim().toLowerCase(),
+      password,
       organizationName: organizationName.trim(),
-      ...credentials,
     });
-    // The API may or may not sign the new owner in as part of bootstrap.
-    let next = await refresh();
-    if (next.status === "signed-out") {
-      await api.auth.login(credentials);
-      next = await refresh();
-    }
-    return next.status;
+    // Bootstrap sets the session cookies itself, so the owner is already signed in.
+    return (await refresh()).status;
   });
 
   const submit = async () => {
@@ -97,6 +92,7 @@ function AccountStep({ onDone }: { onDone: () => void }) {
       router.replace("/setup");
       onDone();
     } else {
+      // The account exists but the browser did not keep the session (cookies blocked, for example).
       router.replace("/login?next=/setup");
     }
   };
@@ -153,7 +149,7 @@ function AccountStep({ onDone }: { onDone: () => void }) {
         value={password}
         onChange={setPassword}
         error={fieldError("password")}
-        hint="At least 12 characters. A few unrelated words work well."
+        hint="At least 10 characters. A few unrelated words work well."
       />
       <PasswordField label="Password again" value={confirm} onChange={setConfirm} error={fieldError("confirm")} />
       <TextField
@@ -188,10 +184,10 @@ function ReadyStep({ domain }: { domain: Domain }) {
   const dns = useQuery(`setup-dns:${domain.id}`, () => api.domains.dns(domain.id));
   // Asked from the server, so the answer is right after a reload or on another device.
   const mailboxes = useQuery(`setup-mailboxes:${domain.id}`, () => api.mailboxes.list({ domainId: domain.id, pageSize: 1 }));
-  const outstanding = dns.data ? dns.data.records.filter((record) => record.status !== "ok") : [];
+  const outstanding = dns.data ? dns.data.records.filter((record) => !isCorrect(record)) : [];
   return (
     <div className="flex flex-col gap-5">
-      <StepHeading title="Setup is finished">Here is where things stand for {domain.name}.</StepHeading>
+      <StepHeading title="Setup is finished">Here is where things stand for {domain.displayName}.</StepHeading>
       <ul className="flex flex-col gap-3">
         <li>
           <Notice tone="pass" icon={CircleCheck} title="Domain ownership is proven" />
@@ -271,7 +267,8 @@ function SignedInSteps() {
 
   const current = domain.data;
   const phase: Phase = progress.phase ?? "dns";
-  const stepIndex = !current ? 1 : current.status !== "verified" ? 2 : phase === "dns" ? 3 : phase === "mailbox" ? 4 : 5;
+  // `verifiedAt` rather than `status`: a suspended domain may still be verified.
+  const stepIndex = !current ? 1 : current.verifiedAt === null ? 2 : phase === "dns" ? 3 : phase === "mailbox" ? 4 : 5;
 
   const later = (
     <p className="prose-body mt-6 border-t border-line pt-5 text-sm text-muted">
@@ -310,7 +307,7 @@ function SignedInSteps() {
 
       {stepIndex === 2 && current ? (
         <>
-          <StepHeading title={`Prove you own ${current.name}`} />
+          <StepHeading title={`Prove you own ${current.displayName}`} />
           {current.status === "suspended" ? (
             <Notice tone="danger" icon={CircleAlert} title="This domain is suspended">
               Open the domain&apos;s page in the admin panel to resume it, then come back here.
@@ -330,7 +327,7 @@ function SignedInSteps() {
       {stepIndex === 3 && current ? (
         <>
           <StepHeading title="Add the DNS records for mail">
-            These records tell the rest of the internet to deliver {current.name} mail to this server and to trust what it sends.
+            These records tell the rest of the internet to deliver {current.displayName} mail to this server and to trust what it sends.
           </StepHeading>
           <DnsPanel domainId={current.id} onAllCorrect={setDnsCorrect} />
           <div className="mt-6 flex flex-wrap gap-2">

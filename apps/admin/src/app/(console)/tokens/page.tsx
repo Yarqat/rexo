@@ -29,7 +29,7 @@ function CreateToken({ onCreated, onClose }: { onCreated: () => void; onClose: (
   const submit = async () => {
     const checked = collect({
       name: required(name, "a name that says what this token is for"),
-      expiresAt: expires && expires < today ? "Choose a date in the future, or leave it empty." : null,
+      expiresAt: expires && expires < today ? "Choose today or a later date, or leave it empty." : null,
     });
     setErrors(checked.errors);
     if (!checked.ok) return;
@@ -43,21 +43,14 @@ function CreateToken({ onCreated, onClose }: { onCreated: () => void; onClose: (
   if (created) {
     return (
       <div className="flex flex-col gap-5">
-        {created.value ? (
-          <>
-            <Notice tone="warn" icon={TriangleAlert} title="Copy this token now">
-              This is the only time it is shown. If you lose it, delete the token and create a new one.
-            </Notice>
-            <CopyValue label={`Token for ${created.token.name || name}`} value={created.value} copyLabel="Copy the token" />
-            <p className="prose-body text-sm text-muted">
-              Send it with each request in a header: <code className="break-all font-mono text-xs text-ink">Authorization: Bearer &lt;token&gt;</code>
-            </p>
-          </>
-        ) : (
-          <Notice tone="danger" icon={TriangleAlert} title="The token was created, but its value was not returned">
-            Delete it from the list and try again. If this keeps happening, the panel and the server may be on different versions.
-          </Notice>
-        )}
+        <Notice tone="warn" icon={TriangleAlert} title="Copy this token now">
+          This is the only time it is shown. If you lose it, delete the token and create a new one.
+        </Notice>
+        <CopyValue label={`Token for ${created.name}`} value={created.token} copyLabel="Copy the token" />
+        <p className="prose-body text-sm text-muted">
+          Send it with each request in a header: <code className="break-all font-mono text-xs text-ink">Authorization: Bearer &lt;token&gt;</code>
+          . It acts with your own role, so it can do whatever you can.
+        </p>
         <div>
           <Button onClick={onClose}>I have copied it</Button>
         </div>
@@ -91,7 +84,7 @@ function CreateToken({ onCreated, onClose }: { onCreated: () => void; onClose: (
         min={today}
         optional
         error={errors.expiresAt ?? create.error?.fields.expiresAt}
-        hint="Leave empty for a token that works until you delete it."
+        hint="The token works until the end of that day. Leave empty for a token that works until you delete it."
       />
       <FormError error={create.error} known={["name", "expiresAt"]} />
       <div className="flex flex-wrap gap-2">
@@ -121,7 +114,8 @@ export default function TokensPage() {
       header: "Token",
       cell: (token) => (
         <div className="min-w-0">
-          <p className="max-w-[60vw] truncate font-semibold sm:max-w-xs">{token.name || "Unnamed token"}</p>
+          <p className="max-w-[60vw] truncate font-semibold sm:max-w-xs">{token.name}</p>
+          <p className="font-mono text-xs text-muted">{token.prefix}…</p>
           <p className="mt-0.5 text-[0.8125rem] text-muted sm:hidden">
             {token.lastUsedAt ? `Last used ${relativeTime(token.lastUsedAt)}` : "Never used"}
           </p>
@@ -161,7 +155,7 @@ export default function TokensPage() {
         icon={KeyRound}
         tone="sun"
         title="API tokens"
-        description="A token lets another program, such as a billing system or a script, manage this server with your permissions and without your password."
+        description="A token lets another program, such as a billing system or a script, manage this server with your permissions and without your password. You see only your own tokens here."
         actions={
           <Button icon={Plus} onClick={() => setCreating(true)}>
             New token

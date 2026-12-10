@@ -14,24 +14,43 @@ export class ApiError extends Error {
   readonly code: string;
   /** Per-field messages keyed by the field name the API used. */
   readonly fields: Record<string, string>;
-  /** True when sign-in needs a two-step code before it can finish. */
+  /** True when sign-in needs a two-step code (or a correct one) before it can finish. */
   readonly mfaRequired: boolean;
+  /** The API's id for this request, to quote when looking in the server logs. */
+  readonly requestId: string | null;
+  /** False when the answer did not come from the API (no connection, or a proxy's own error page). */
+  readonly fromApi: boolean;
 
-  constructor(init: { status: number; code: string; message: string; fields?: Record<string, string>; mfaRequired?: boolean }) {
+  constructor(init: {
+    status: number;
+    code: string;
+    message: string;
+    fields?: Record<string, string>;
+    mfaRequired?: boolean;
+    requestId?: string | null;
+    fromApi?: boolean;
+  }) {
     super(init.message);
     this.name = "ApiError";
     this.status = init.status;
     this.code = init.code;
     this.fields = init.fields ?? {};
     this.mfaRequired = init.mfaRequired ?? false;
+    this.requestId = init.requestId ?? null;
+    this.fromApi = init.fromApi ?? false;
   }
 
   get isNetwork(): boolean {
     return this.status === 0;
   }
-  /** The API itself is not answering: no connection, or the proxy in front of it gave up. */
+  /**
+   * The API itself is not answering: no connection, or the proxy in front of
+   * it gave up. A 502 the API sent on purpose (for example "the mail queue
+   * could not be reached") is not this: the API is fine and says what is wrong.
+   */
   get isUnavailable(): boolean {
-    return this.status === 0 || this.status === 502 || this.status === 503 || this.status === 504;
+    if (this.status === 0) return true;
+    return !this.fromApi && (this.status === 502 || this.status === 503 || this.status === 504);
   }
   get isUnauthorized(): boolean {
     return this.status === 401;
@@ -72,18 +91,26 @@ function toFields(value: unknown): Record<string, string> {
   return out;
 }
 
-/** Builds an ApiError from a failed response's status and parsed body. */
+/**
+ * Builds an ApiError from a failed response's status and parsed body. The API
+ * always answers `{ error: { code, message, fields?, requestId } }`; sign-in
+ * adds `mfaRequired: true` beside it when a two-step code is needed.
+ */
 export function errorFromResponse(status: number, body: unknown): ApiError {
+  const fromApi = isRecord(body) && isRecord(body.error) && typeof body.error.code === "string";
   const envelope = isRecord(body) && isRecord(body.error) ? body.error : {};
   const code = typeof envelope.code === "string" && envelope.code ? envelope.code : `http_${status}`;
   const message =
     typeof envelope.message === "string" && envelope.message.trim() ? envelope.message : fallbackMessage(status);
-  // The contract puts `mfaRequired` beside the 401; accept it at the top
-  // level, inside the error object, or as an error code.
-  const mfaRequired =
-    status === 401 &&
-    ((isRecord(body) && body.mfaRequired === true) || envelope.mfaRequired === true || code === "mfa_required");
-  return new ApiError({ status, code, message, fields: toFields(envelope.fields), mfaRequired });
+  return new ApiError({
+    status,
+    code,
+    message,
+    fields: toFields(envelope.fields),
+    mfaRequired: status === 401 && isRecord(body) && body.mfaRequired === true,
+    requestId: typeof envelope.requestId === "string" ? envelope.requestId : null,
+    fromApi,
+  });
 }
 
 export function toApiError(error: unknown): ApiError {

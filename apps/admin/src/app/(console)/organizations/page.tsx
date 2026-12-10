@@ -88,8 +88,8 @@ export default function OrganizationsPage() {
         </div>
       ),
     },
-    { id: "domains", header: "Domains", hideBelow: "sm", cell: (org) => <span className="nums">{formatCount(org.counts?.domains ?? 0)}</span> },
-    { id: "mailboxes", header: "Mailboxes", hideBelow: "sm", cell: (org) => <span className="nums">{formatCount(org.counts?.mailboxes ?? 0)}</span> },
+    { id: "domains", header: "Domains", hideBelow: "sm", cell: (org) => <span className="nums">{formatCount(org.counts.domains)}</span> },
+    { id: "mailboxes", header: "Mailboxes", hideBelow: "sm", cell: (org) => <span className="nums">{formatCount(org.counts.mailboxes)}</span> },
     { id: "created", header: "Created", hideBelow: "lg", cell: (org) => <span className="text-muted">{formatDate(org.createdAt)}</span> },
     { id: "status", header: "Status", align: "right", cell: (org) => <OrganizationStatus suspended={org.suspended} /> },
   ];

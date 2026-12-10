@@ -23,7 +23,8 @@ import { useScope } from "@/components/shell";
 import { ErrorState, LoadingState, QueryView } from "@/components/states";
 import { Card, CardHeader, IconButton, IconTile, LinkButton, Notice, PageHeader, cx, type Tone } from "@/components/ui";
 import { api } from "@/lib/api";
-import { formatCount, formatMb } from "@/lib/format";
+import type { Overview } from "@/lib/api/types";
+import { formatCount, formatUsedMb, measuredLabel } from "@/lib/format";
 import { useInterval, useQuery } from "@/lib/hooks";
 import { can } from "@/lib/permissions";
 
@@ -34,6 +35,7 @@ function StatTile({
   icon,
   tone,
   href,
+  small,
 }: {
   label: string;
   value: string;
@@ -41,6 +43,8 @@ function StatTile({
   icon: LucideIcon;
   tone: Tone;
   href?: string;
+  /** For a sentence such as "Not measured yet" in place of a figure. */
+  small?: boolean;
 }) {
   const inner = (
     <>
@@ -48,7 +52,7 @@ function StatTile({
         <p className="label text-[0.6875rem] text-muted">{label}</p>
         <IconTile icon={icon} tone={tone} className="size-8 rounded-lg [&_svg]:size-4" />
       </div>
-      <p className="heading nums mt-3 text-[1.75rem]">{value}</p>
+      <p className={cx("heading nums mt-3", small ? "text-lg text-muted" : "text-[1.75rem]")}>{value}</p>
       {note ? <p className="mt-1 text-sm text-muted">{note}</p> : null}
     </>
   );
@@ -69,15 +73,31 @@ export default function OverviewPage() {
   const seesServices = can(me.roles, "services");
   const managesDomains = can(me.roles, "domains.manage");
 
-  const stats = useQuery(`overview:${organizationId}`, () => api.overview({ organizationId: organizationId || undefined }));
-  const domains = useQuery(`overview-domains:${organizationId}`, () =>
-    api.domains.list({ pageSize: 50, organizationId: organizationId || undefined }),
+  // The API's totals cover everything this account administers and take no
+  // filter. With one organisation chosen, that organisation's own counts are
+  // shown instead; storage and the queue are only known server-wide.
+  const stats = useQuery(`overview:${organizationId}`, async (): Promise<Overview & { scoped: boolean }> => {
+    if (!organizationId) return { ...(await api.overview()), scoped: false };
+    const org = await api.organizations.get(organizationId);
+    return {
+      organizations: 1,
+      domains: org.counts.domains,
+      mailboxes: org.counts.mailboxes,
+      storageUsedMb: null,
+      usageUpdatedAt: null,
+      queueSize: null,
+      scoped: true,
+    };
+  });
+  // Asked for by status, so the list and its total are exact however many domains there are.
+  const domains = useQuery(`overview-pending:${organizationId}`, () =>
+    api.domains.list({ status: "pending", pageSize: 5, organizationId: organizationId || undefined }),
   );
   const services = useQuery(seesServices ? "overview-services" : null, () => api.services());
   useInterval(() => services.reload(), 60_000, seesServices && !services.error);
 
   const scopeName = organizationId ? orgName(organizationId) : undefined;
-  const unverified = domains.data?.items.filter((domain) => domain.status === "pending") ?? [];
+  const unverified = domains.data?.items ?? [];
   const down = services.data?.filter((service) => service.status === "down" && isEssential(service.name)) ?? [];
   const firstName = me.admin.name.trim().split(/\s+/)[0];
 
@@ -136,28 +156,67 @@ export default function OverviewPage() {
                 </Card>
               ) : null}
 
-              <div className={cx("grid grid-cols-2 gap-3 sm:gap-4", owner && !organizationId ? "md:grid-cols-3 xl:grid-cols-5" : "lg:grid-cols-4")}>
+              <div
+                className={cx(
+                  "grid grid-cols-2 gap-3 sm:gap-4",
+                  overview.scoped ? "" : owner ? "md:grid-cols-3 xl:grid-cols-5" : "sm:grid-cols-3",
+                )}
+              >
                 <StatTile label="Domains" value={formatCount(overview.domains)} icon={Globe} tone="mint" href="/domains" />
                 <StatTile label="Mailboxes" value={formatCount(overview.mailboxes)} icon={Inbox} tone="violet" href="/mailboxes" />
-                <StatTile label="Storage used" value={formatMb(overview.storageUsedMb)} note="Across all mailboxes" icon={HardDrive} tone="sky" />
-                <StatTile
-                  label="Mail queue"
-                  value={formatCount(overview.queueSize)}
-                  note={overview.queueSize === 0 ? "Nothing waiting" : "Waiting to be delivered"}
-                  icon={Send}
-                  tone="sun"
-                  href={can(me.roles, "queue") ? "/queue" : undefined}
-                />
-                {owner && !organizationId ? (
-                  <StatTile
-                    label="Organisations"
-                    value={formatCount(overview.organizations)}
-                    icon={Building2}
-                    tone="brand"
-                    href="/organizations"
-                  />
-                ) : null}
+                {overview.scoped ? null : (
+                  <>
+                    <StatTile
+                      label="Storage used"
+                      value={formatUsedMb(overview.storageUsedMb)}
+                      note={
+                        overview.storageUsedMb === null
+                          ? overview.usageUpdatedAt
+                            ? `The last figures are too old to show (${measuredLabel(overview.usageUpdatedAt)})`
+                            : "The server has not measured mailboxes yet"
+                          : measuredLabel(overview.usageUpdatedAt)
+                            ? `Across all mailboxes, ${measuredLabel(overview.usageUpdatedAt)}`
+                            : "Across all mailboxes"
+                      }
+                      icon={HardDrive}
+                      tone="sky"
+                      small={overview.storageUsedMb === null}
+                    />
+                    {/* The queue holds every organisation's mail, so the API gives its size to the owner only. */}
+                    {owner ? (
+                      <StatTile
+                        label="Mail queue"
+                        value={overview.queueSize === null ? "Not available" : formatCount(overview.queueSize)}
+                        note={
+                          overview.queueSize === null
+                            ? "The mail queue could not be reached"
+                            : overview.queueSize === 0
+                              ? "Nothing waiting"
+                              : "Waiting to be delivered"
+                        }
+                        icon={Send}
+                        tone="sun"
+                        href="/queue"
+                        small={overview.queueSize === null}
+                      />
+                    ) : null}
+                    {owner ? (
+                      <StatTile
+                        label="Organisations"
+                        value={formatCount(overview.organizations)}
+                        icon={Building2}
+                        tone="brand"
+                        href="/organizations"
+                      />
+                    ) : null}
+                  </>
+                )}
               </div>
+              {overview.scoped ? (
+                <p className="prose-body text-sm text-muted">
+                  Storage and mail queue figures are kept for the whole server. Choose “All organisations” in the top bar to see them.
+                </p>
+              ) : null}
             </>
           )}
         </QueryView>
@@ -175,20 +234,14 @@ export default function OverviewPage() {
             ) : unverified.length === 0 ? (
               <div className="flex items-start gap-3 px-5 py-6 text-sm">
                 <CircleCheck className="mt-0.5 size-4 shrink-0 text-pass" aria-hidden />
-                <p className="prose-body text-muted">
-                  {domains.data.total === 0
-                    ? "No domains have been added yet."
-                    : domains.data.total > domains.data.items.length
-                      ? `None of the first ${domains.data.items.length} domains is waiting. Open Domains to check the rest.`
-                      : "Nothing waiting. Every domain has been verified."}
-                </p>
+                <p className="prose-body text-muted">Nothing waiting. No domain is waiting to be verified.</p>
               </div>
             ) : (
               <ul className="divide-y divide-line">
                 {unverified.map((domain) => (
                   <li key={domain.id}>
                     <Link href={`/domains/${domain.id}`} className="flex items-center justify-between gap-3 px-5 py-3.5 hover:bg-blush/60">
-                      <span className="min-w-0 truncate text-[0.95rem] font-semibold">{domain.name}</span>
+                      <span className="min-w-0 truncate text-[0.95rem] font-semibold">{domain.displayName}</span>
                       <span className="flex shrink-0 items-center gap-2">
                         <DomainStatusBadge status={domain.status} />
                         <ArrowRight className="size-4 text-muted" aria-hidden />
@@ -196,6 +249,14 @@ export default function OverviewPage() {
                     </Link>
                   </li>
                 ))}
+                {domains.data.total > unverified.length ? (
+                  <li className="px-5 py-3 text-sm text-muted">
+                    And {formatCount(domains.data.total - unverified.length)} more.{" "}
+                    <Link href="/domains" className="font-semibold text-brand-text hover:underline">
+                      See all domains
+                    </Link>
+                  </li>
+                ) : null}
               </ul>
             )}
           </Card>

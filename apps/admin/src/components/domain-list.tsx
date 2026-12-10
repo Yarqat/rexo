@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { Globe, Plus } from "lucide-react";
+import { useState } from "react";
 import { api } from "@/lib/api";
-import type { Domain } from "@/lib/api/types";
+import type { Domain, DomainStatus } from "@/lib/api/types";
 import { formatCount, formatDate } from "@/lib/format";
 import { useListControls, useQuery } from "@/lib/hooks";
 import { DomainStatusBadge } from "./domain-parts";
 import { EmptyState } from "./states";
-import { ListCard, type Column } from "./table";
+import { FilterSelect, ListCard, type Column } from "./table";
 import { LinkButton } from "./ui";
 
 /** Searchable, paged list of domains, optionally limited to one organisation. */
@@ -23,7 +24,14 @@ export function DomainList({
   canAdd: boolean;
 }) {
   const controls = useListControls();
-  const params = { page: controls.page, pageSize: controls.pageSize, q: controls.q || undefined, organizationId: organizationId || undefined };
+  const [status, setStatus] = useState<DomainStatus | "">("");
+  const params = {
+    page: controls.page,
+    pageSize: controls.pageSize,
+    q: controls.q || undefined,
+    organizationId: organizationId || undefined,
+    status: status || undefined,
+  };
   const list = useQuery(`domains:${JSON.stringify(params)}`, () => api.domains.list(params));
   const addHref = organizationId ? `/domains/new?organization=${encodeURIComponent(organizationId)}` : "/domains/new";
 
@@ -34,7 +42,7 @@ export function DomainList({
       cell: (domain) => (
         <div className="min-w-0">
           <Link href={`/domains/${domain.id}`} className="block max-w-[58vw] truncate rounded font-semibold hover:text-brand-text sm:max-w-xs">
-            {domain.name}
+            {domain.displayName}
           </Link>
           <p className="nums mt-0.5 text-[0.8125rem] text-muted sm:hidden">
             {formatCount(domain.counts.mailboxes)} mailbox{domain.counts.mailboxes === 1 ? "" : "es"}
@@ -66,6 +74,23 @@ export function DomainList({
       rowKey={(domain) => domain.id}
       caption="Domains"
       searchLabel="Search domains"
+      filtered={Boolean(status)}
+      filters={
+        <FilterSelect
+          label="Show domains that are"
+          value={status}
+          onChange={(value) => {
+            setStatus(value as DomainStatus | "");
+            controls.setPage(1);
+          }}
+          options={[
+            { value: "", label: "Any status" },
+            { value: "verified", label: "Verified" },
+            { value: "pending", label: "Not verified yet" },
+            { value: "suspended", label: "Suspended" },
+          ]}
+        />
+      }
       empty={
         <EmptyState
           icon={Globe}

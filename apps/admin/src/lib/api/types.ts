@@ -1,34 +1,46 @@
 /**
- * Shapes exchanged with the Rexo API (docs/architecture/CONTRACTS.md, section 7).
- *
- * Fields marked "assumed" are not spelled out in the contract. They are the
- * panel's best reading of it; correct them here and in normalise.ts, in one
- * place, once the real API is available.
+ * Shapes exchanged with the Rexo API, written to match its DTOs
+ * (apps/api/src, the *.dto.ts files) field for field. Dates arrive as ISO
+ * strings. test/contract runs the real API against these types.
  */
 
 export type Role = "owner" | "org_admin" | "domain_admin";
 
-/** One role held by an administrator. Assumed shape. */
+/** One role held by an administrator. A domain administrator has one grant per domain. */
 export interface RoleGrant {
   role: Role;
   /** Set for org_admin and domain_admin. */
   organizationId: string | null;
   /** Set for domain_admin. */
-  domainIds: string[];
+  domainId: string | null;
 }
 
-export interface Admin {
+/** A role as it is sent when creating or changing an administrator. */
+export interface RoleInput {
+  role: Role;
+  /** Required for org_admin. */
+  organizationId?: string;
+  /** Required for domain_admin; the API works out the organisation. */
+  domainId?: string;
+}
+
+export interface AdminProfile {
   id: string;
-  name: string;
   email: string;
-  /** Assumed: whether two-step sign-in is switched on. */
+  name: string;
+  /** A disabled account cannot sign in. */
+  disabled: boolean;
   mfaEnabled: boolean;
-  createdAt: string | null;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface Admin extends AdminProfile {
   roles: RoleGrant[];
 }
 
 export interface Me {
-  admin: Admin;
+  admin: AdminProfile;
   roles: RoleGrant[];
 }
 
@@ -39,14 +51,36 @@ export interface Paged<T> {
   pageSize: number;
 }
 
+/** The query every list accepts. The API refuses parameters it does not know. */
 export interface ListParams {
   page?: number;
+  /** 1 to 100. */
   pageSize?: number;
   q?: string;
 }
 
+/** What most deletes and one-off actions answer with. */
+export interface Ok {
+  ok: true;
+}
+
+/** Deleting a mailbox never deletes its mail; the answer says where the mail still is. */
+export interface DeletedMailbox {
+  ok: true;
+  mailKeptOnDisk: boolean;
+  /** Folder that still holds the mail, relative to /var/vmail on the server. */
+  maildir: string;
+  /** What happened and what to do about the mail that is left. */
+  message: string;
+}
+
+export interface DeletedDomain extends DeletedMailbox {
+  /** How many mailboxes were deleted with the domain. */
+  mailboxesDeleted: number;
+}
+
 export interface Health {
-  status: string;
+  status: "ok" | "degraded";
   version: string;
 }
 
@@ -62,15 +96,29 @@ export interface BootstrapInput {
   organizationName: string;
 }
 
+/** Bootstrap also signs the new owner in (it sets the session cookies). */
+export interface BootstrapResult {
+  admin: AdminProfile;
+  roles: RoleGrant[];
+  organization: { id: string; name: string; slug: string };
+}
+
 export interface LoginInput {
   email: string;
   password: string;
+  /** Six-digit code from the authenticator app, or a recovery code. */
   totp?: string;
 }
 
 export interface MfaEnrollment {
   otpauthUrl: string;
   secret: string;
+}
+
+export interface MfaConfirmed {
+  mfaEnabled: boolean;
+  /** Shown once. Each signs in one time if the authenticator is lost. */
+  recoveryCodes: string[];
 }
 
 export interface Organization {
@@ -82,68 +130,127 @@ export interface Organization {
   counts: { domains: number; mailboxes: number };
 }
 
+export interface OrganizationCreateInput {
+  name: string;
+  slug?: string;
+}
+
+export interface OrganizationUpdateInput {
+  name?: string;
+  slug?: string;
+  /** Owner only. */
+  suspended?: boolean;
+}
+
 export type DomainStatus = "pending" | "verified" | "suspended";
+
+export interface DnsRecordHint {
+  name: string;
+  value: string;
+}
 
 export interface Domain {
   id: string;
   organizationId: string;
+  /** Lowercase ASCII name (punycode for international domains). */
   name: string;
+  /** The name as people read it. */
+  displayName: string;
   status: DomainStatus;
   verificationToken: string;
+  /** The TXT record that proves ownership. */
+  verification: DnsRecordHint;
+  /** Null until ownership is proven, even while the domain is suspended. */
+  verifiedAt: string | null;
   defaultQuotaMb: number;
+  catchAllEnabled: boolean;
+  dkimSelector: string | null;
   createdAt: string;
-  /** Assumed keys; the contract only says "counts". */
   counts: { mailboxes: number; aliases: number };
 }
 
 export interface DomainListParams extends ListParams {
-  /** Assumed filter. */
   organizationId?: string;
+  status?: DomainStatus;
 }
 
 export interface DomainCreateInput {
-  organizationId: string;
+  /** May be left out when the caller administers exactly one organisation. */
+  organizationId?: string;
   name: string;
   defaultQuotaMb?: number;
 }
 
 export interface DomainUpdateInput {
   defaultQuotaMb?: number;
-  /** Assumed: suspension is toggled with a boolean, as for organisations. */
   suspended?: boolean;
+  catchAllEnabled?: boolean;
 }
 
+/** The domain as it is after the check, plus what the check saw. Always a 200. */
+export interface DomainVerifyResult extends Domain {
+  verified: boolean;
+  /** TXT values found at the verification name. */
+  found: string[];
+  /** What happened and what to do next. */
+  message: string;
+}
+
+export type DnsCheck = "MX" | "SPF" | "DKIM" | "DMARC" | "PTR";
 export type DnsStatus = "ok" | "missing" | "mismatch";
 
 export interface DnsRecord {
-  type: string;
+  type: DnsCheck;
+  /** The kind of DNS record to create. */
+  recordType: "MX" | "TXT" | "PTR";
   name: string;
   expected: string;
   found: string[];
   status: DnsStatus;
+  /** Written for every status, including "ok". */
   help: string;
+  /** True when DNS could not be asked, so the status is not certain. */
+  lookupFailed: boolean;
 }
 
 export interface DnsReport {
   records: DnsRecord[];
-  checkedAt: string | null;
+  checkedAt: string;
+}
+
+export interface DkimRotation {
+  selector: string;
+  /** The TXT record to publish for the new key. */
+  record: DnsRecordHint;
+  previousSelector: string | null;
+  previousExpiresAt: string | null;
+  message: string;
 }
 
 export interface Mailbox {
   id: string;
   domainId: string;
   address: string;
+  localPart: string;
   displayName: string;
   /** 0 means no limit. */
   quotaMb: number;
-  usedMb: number;
+  /**
+   * Mail stored, in MB to one decimal place, as counted by Dovecot. Null when
+   * it is not known (no figures yet, figures older than 30 minutes, or a
+   * mailbox newer than the last count). Null never means empty.
+   */
+  usedMb: number | null;
+  /** When Dovecot last counted usage. Null when there are no figures at all. */
+  usageUpdatedAt: string | null;
+  /** The mailbox's own switch; a suspended domain or organisation blocks sign-in as well. */
   canLogin: boolean;
+  /** The mailbox's own switch; an unverified or suspended domain blocks sending as well. */
   canSend: boolean;
   createdAt: string;
 }
 
 export interface MailboxListParams extends ListParams {
-  /** Assumed filters. */
   domainId?: string;
   organizationId?: string;
 }
@@ -151,9 +258,10 @@ export interface MailboxListParams extends ListParams {
 export interface MailboxCreateInput {
   domainId: string;
   localPart: string;
-  displayName: string;
+  displayName?: string;
   password: string;
-  quotaMb: number;
+  /** Defaults to the domain's default. */
+  quotaMb?: number;
 }
 
 export interface MailboxUpdateInput {
@@ -166,78 +274,114 @@ export interface MailboxUpdateInput {
 export interface Alias {
   id: string;
   domainId: string;
+  /** Full address; "@domain" for a catch-all. */
   source: string;
+  /**
+   * Where mail is delivered. New aliases may only name mailboxes and aliases
+   * in the same organisation (a catch-all: mailboxes only); the API refuses
+   * anything else with 422 and a message for the `destinations` field.
+   */
   destinations: string[];
+  catchAll: boolean;
+  createdAt: string;
 }
+
+export type AliasListParams = MailboxListParams;
 
 export interface AliasCreateInput {
   domainId: string;
-  /** Assumed: the full address, e.g. sales@example.org. */
-  source: string;
+  /** The part before the @. Send this or `source`, never both. */
+  localPart?: string;
+  /** "*" asks for a catch-all, which the domain must allow first. */
+  source?: string;
   destinations: string[];
 }
 
 export interface AdminCreateInput {
-  name: string;
   email: string;
+  name: string;
   password: string;
-  roles: RoleGrant[];
+  roles: RoleInput[];
 }
 
 export interface AdminUpdateInput {
   name?: string;
-  roles?: RoleGrant[];
+  /** Changing your own also needs `currentPassword`. */
+  password?: string;
+  currentPassword?: string;
+  disabled?: boolean;
+  /** Replaces every role. Not allowed on your own account. */
+  roles?: RoleInput[];
+  /** Removes two-step sign-in from someone else's account. */
+  resetMfa?: boolean;
 }
 
-/** Assumed shape; the contract only names the endpoints. */
 export interface ApiToken {
   id: string;
   name: string;
-  createdAt: string | null;
+  /** First characters of the token, to tell tokens apart. */
+  prefix: string;
+  createdAt: string;
   lastUsedAt: string | null;
   expiresAt: string | null;
 }
 
 export interface ApiTokenCreateInput {
   name: string;
+  /** ISO date after which the token stops working. */
   expiresAt?: string;
 }
 
-export interface CreatedApiToken {
-  token: ApiToken;
-  /** The secret value. The API returns it once and never again. */
-  value: string;
+export interface CreatedApiToken extends ApiToken {
+  /** The token itself. Returned only here; it cannot be read again. */
+  token: string;
 }
 
-/** A message waiting in the Postfix queue, normalised from `postqueue -j`. */
+export interface QueueRecipient {
+  address: string;
+  delayReason: string | null;
+}
+
 export interface QueueItem {
+  /** Postfix queue id. */
   id: string;
+  /** active, deferred, hold or incoming. */
   queueName: string;
   sender: string;
-  recipients: { address: string; reason: string }[];
+  recipients: QueueRecipient[];
+  /** Bytes. */
+  size: number;
   arrivedAt: string | null;
-  sizeBytes: number | null;
+  /** The first delay reason among the recipients. */
+  reason: string | null;
 }
 
 export type ServiceState = "up" | "down";
 
 export interface ServiceStatus {
+  /** postgres, redis, postfix, dovecot, rspamd or clamav. */
   name: string;
   status: ServiceState;
   detail: string;
-  checkedAt: string | null;
+  checkedAt: string;
 }
 
 export interface AuditEvent {
   id: string;
   at: string;
+  /** Email address of who did it, or "system" / "setup". */
   actor: string;
+  actorId: string | null;
   action: string;
   target: string;
-  ip: string;
+  targetType: string | null;
+  targetId: string | null;
+  organizationId: string | null;
+  ip: string | null;
 }
 
 export interface AuditParams extends ListParams {
+  /** An exact action such as `mailbox.create`, or a prefix ending in `*` such as `mailbox.*`. */
   action?: string;
   from?: string;
   to?: string;
@@ -247,6 +391,10 @@ export interface Overview {
   organizations: number;
   domains: number;
   mailboxes: number;
-  storageUsedMb: number;
-  queueSize: number;
+  /** Mail stored across the caller's mailboxes. Null when not known; null never means empty. */
+  storageUsedMb: number | null;
+  /** When Dovecot last counted usage. Null when there are no figures at all. */
+  usageUpdatedAt: string | null;
+  /** Null when the caller is not the owner or the queue cannot be reached. */
+  queueSize: number | null;
 }

@@ -3,5 +3,6 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
-  test: { environment: "node", include: ["src/**/*.test.ts", "mock/**/*.test.ts"] },
+  // Unit tests only. The contract tests need the real API and have their own config.
+  test: { environment: "node", include: ["src/**/*.test.ts"] },
 });

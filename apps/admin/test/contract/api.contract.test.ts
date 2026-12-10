@@ -1,0 +1,1038 @@
+/**
+ * Contract test: the panel's real API client (src/lib/api) against the real
+ * Rexo API (apps/api), over HTTP, with a real PostgreSQL and Redis.
+ *
+ * Every call goes through the same functions the screens use, with a cookie
+ * jar standing in for the browser. Each answer is checked field by field
+ * against the types in src/lib/api/types.ts, so a field the API renames,
+ * adds or drops fails here instead of in someone's browser.
+ *
+ * The tests in this file run in order and share one server, as a person
+ * setting up a new server would: setup, sign-in, organisations, domains,
+ * DNS, mailboxes, aliases, administrators, two-step sign-in, tokens, queue,
+ * services, audit log, statistics, clean-up.
+ */
+import { createHmac } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createApi, type Api } from "../../src/lib/api";
+import { ApiError, createHttp } from "../../src/lib/api/client";
+import type { Admin, Alias, Domain, Mailbox, Organization } from "../../src/lib/api/types";
+import { startStack } from "./stack.mjs";
+
+type Stack = Awaited<ReturnType<typeof startStack>>;
+
+interface Browser {
+  api: Api;
+  cookies: Map<string, string>;
+  /** How many times the client reported that the session had ended. */
+  signedOut: () => number;
+}
+
+/** One browser: its own cookie jar, and the panel's client on top of it. */
+function browser(stack: Stack): Browser {
+  const cookies = new Map<string, string>();
+  let signedOut = 0;
+  const jarFetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
+    const headers = new Headers(init.headers);
+    if (cookies.size) headers.set("Cookie", [...cookies].map(([k, v]) => `${k}=${v}`).join("; "));
+    const response = await fetch(input, { ...init, headers, credentials: undefined });
+    for (const line of response.headers.getSetCookie()) {
+      const [pair = ""] = line.split(";");
+      const eq = pair.indexOf("=");
+      const name = pair.slice(0, eq).trim();
+      const value = pair.slice(eq + 1).trim();
+      if (!value || /Expires=Thu, 01 Jan 1970/i.test(line)) cookies.delete(name);
+      else cookies.set(name, value);
+    }
+    return response;
+  }) as typeof fetch;
+  const http = createHttp({
+    baseUrl: stack.apiUrl,
+    fetch: jarFetch,
+    // HttpOnly cookies are invisible to page scripts, as in a real browser.
+    getCookies: () =>
+      [...cookies]
+        .filter(([k]) => k !== "rexo_session")
+        .map(([k, v]) => `${k}=${v}`)
+        .join("; "),
+    onUnauthorized: () => {
+      signedOut += 1;
+    },
+  });
+  return { api: createApi(http), cookies, signedOut: () => signedOut };
+}
+
+async function failure(promise: Promise<unknown>): Promise<ApiError> {
+  const result = await promise.then(
+    (value) => ({ resolved: value }),
+    (error: unknown) => error,
+  );
+  expect(result, "expected the call to be refused").toBeInstanceOf(ApiError);
+  const error = result as ApiError;
+  // Every refusal comes from the API itself, in its error format, with a request id.
+  expect(error.fromApi).toBe(true);
+  expect(error.requestId).toMatch(/\S/);
+  expect(error.message).toMatch(/\S/);
+  return error;
+}
+
+/**
+ * The object has every required field, and nothing beyond the required and
+ * optional ones. This is what keeps types.ts honest.
+ */
+function expectShape(value: unknown, required: string[], optional: string[] = []): void {
+  expect(value).toBeTypeOf("object");
+  const keys = Object.keys(value as object);
+  for (const key of required) expect(keys, `missing field "${key}"`).toContain(key);
+  const unknown = keys.filter((key) => !required.includes(key) && !optional.includes(key));
+  expect(unknown, "fields the panel's types do not know about").toEqual([]);
+}
+
+function expectPage(page: unknown): void {
+  expectShape(page, ["items", "total", "page", "pageSize"]);
+}
+
+const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+const ADMIN_PROFILE = ["id", "email", "name", "disabled", "mfaEnabled", "createdAt", "lastLoginAt"];
+const ROLE = ["role", "organizationId", "domainId"];
+const ORGANIZATION = ["id", "name", "slug", "suspended", "createdAt", "counts"];
+const DOMAIN = [
+  "id",
+  "organizationId",
+  "name",
+  "displayName",
+  "status",
+  "verificationToken",
+  "verification",
+  "verifiedAt",
+  "defaultQuotaMb",
+  "catchAllEnabled",
+  "dkimSelector",
+  "createdAt",
+  "counts",
+];
+const MAILBOX = [
+  "id",
+  "domainId",
+  "address",
+  "localPart",
+  "displayName",
+  "quotaMb",
+  "usedMb",
+  "usageUpdatedAt",
+  "canLogin",
+  "canSend",
+  "createdAt",
+];
+const ALIAS = ["id", "domainId", "source", "destinations", "catchAll", "createdAt"];
+const API_TOKEN = ["id", "name", "prefix", "createdAt", "lastUsedAt", "expiresAt"];
+
+/** RFC 6238 (SHA-1, 6 digits, 30 seconds), to play the part of an authenticator app. */
+function totp(secret: string, at = Date.now()): string {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = "";
+  for (const char of secret.replace(/=+$/, "").toUpperCase()) {
+    const value = alphabet.indexOf(char);
+    if (value >= 0) bits += value.toString(2).padStart(5, "0");
+  }
+  const bytes: number[] = [];
+  for (let i = 0; i + 8 <= bits.length; i += 8) bytes.push(parseInt(bits.slice(i, i + 8), 2));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(Math.floor(at / 30000)));
+  const digest = createHmac("sha1", Buffer.from(bytes)).update(counter).digest();
+  const offset = digest[digest.length - 1] & 0xf;
+  return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
+
+const OWNER = { name: "Olive Owner", email: "owner@example.org", password: "correct-horse-battery-1" };
+const ORG_ADMIN = { name: "Priya Org", email: "priya@example.net", password: "another-good-password-2" };
+
+describe("admin panel client against the real API", () => {
+  let stack: Stack;
+  let owner: Browser;
+
+  // Carried from one step to the next.
+  let firstOrg: Organization;
+  let secondOrg: Organization;
+  let domain: Domain;
+  let mailbox: Mailbox;
+  let alias: Alias;
+  let orgAdmin: Admin;
+  let domainAdmin: Admin;
+
+  beforeAll(async () => {
+    stack = await startStack();
+    owner = browser(stack);
+  });
+
+  afterAll(async () => {
+    await stack?.stop();
+  });
+
+  describe("health and first-run setup", () => {
+    it("reports health with a version", async () => {
+      const health = await owner.api.health();
+      expectShape(health, ["status", "version"]);
+      expect(health).toEqual({ status: "ok", version: "contract-test" });
+    });
+
+    it("says a new server needs setup, and that nobody is signed in", async () => {
+      expect(await owner.api.setup.status()).toEqual({ needsSetup: true });
+      const error = await failure(owner.api.auth.me());
+      expect(error.status).toBe(401);
+      expect(error.code).toBe("unauthorized");
+      // Asking "who am I" while signed out is expected, not a lost session.
+      expect(owner.signedOut()).toBe(0);
+    });
+
+    it("refuses a wrong setup token with a message for that field", async () => {
+      const error = await failure(owner.api.setup.bootstrap({ ...OWNER, token: "not-the-token", organizationName: "Example Trading Ltd" }));
+      expect(error.status).toBe(403);
+      expect(error.code).toBe("invalid_setup_token");
+      expect(error.fields.token).toMatch(/\S/);
+    });
+
+    it("refuses a weak owner password with a message for that field", async () => {
+      const error = await failure(
+        owner.api.setup.bootstrap({ ...OWNER, password: "short", token: stack.bootstrapToken, organizationName: "Example Trading Ltd" }),
+      );
+      expect(error.status).toBe(400);
+      expect(error.code).toBe("validation_failed");
+      expect(error.fields.password).toMatch(/at least 10/);
+    });
+
+    it("creates the owner and first organisation, and signs the owner in", async () => {
+      const result = await owner.api.setup.bootstrap({ ...OWNER, token: stack.bootstrapToken, organizationName: "Example Trading Ltd" });
+      expectShape(result, ["admin", "roles", "organization"]);
+      expectShape(result.admin, ADMIN_PROFILE);
+      expectShape(result.organization, ["id", "name", "slug"]);
+      expect(result.admin).toMatchObject({ email: OWNER.email, name: OWNER.name, disabled: false, mfaEnabled: false });
+      expect(result.roles).toEqual([{ role: "owner", organizationId: null, domainId: null }]);
+      expect(result.organization).toMatchObject({ name: "Example Trading Ltd", slug: "example-trading-ltd" });
+
+      // Signed in by bootstrap itself: both cookies are set and /auth/me works straight away.
+      expect(owner.cookies.has("rexo_session")).toBe(true);
+      expect(owner.cookies.has("rexo_csrf")).toBe(true);
+      const me = await owner.api.auth.me();
+      expectShape(me, ["admin", "roles"]);
+      expectShape(me.admin, ADMIN_PROFILE);
+      expect(me.admin.id).toBe(result.admin.id);
+      expect(me.admin.createdAt).toMatch(ISO);
+      expect(await owner.api.setup.status()).toEqual({ needsSetup: false });
+    });
+
+    it("works only once", async () => {
+      const error = await failure(
+        browser(stack).api.setup.bootstrap({ ...OWNER, token: stack.bootstrapToken, organizationName: "Second Try Ltd" }),
+      );
+      expect(error.status).toBe(409);
+    });
+  });
+
+  describe("sign-in, sign-out and CSRF", () => {
+    it("refuses a wrong password without asking for a code", async () => {
+      const error = await failure(browser(stack).api.auth.login({ email: OWNER.email, password: "wrong-password-123" }));
+      expect(error.status).toBe(401);
+      expect(error.code).toBe("invalid_credentials");
+      expect(error.mfaRequired).toBe(false);
+    });
+
+    it("signs in and returns the administrator with roles", async () => {
+      const other = browser(stack);
+      const me = await other.api.auth.login({ email: OWNER.email, password: OWNER.password });
+      expectShape(me, ["admin", "roles"]);
+      expectShape(me.admin, ADMIN_PROFILE);
+      for (const role of me.roles) expectShape(role, ROLE);
+      expect(me.admin.lastLoginAt).toMatch(ISO);
+      expect(other.cookies.has("rexo_session")).toBe(true);
+
+      expect(await other.api.auth.logout()).toEqual({ ok: true });
+      expect(other.cookies.has("rexo_session")).toBe(false);
+      expect((await failure(other.api.auth.me())).status).toBe(401);
+    });
+
+    it("needs the X-Rexo-CSRF header on changes, which the client adds from the cookie", async () => {
+      const raw = await fetch(`${stack.apiUrl}/organizations`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: `rexo_session=${owner.cookies.get("rexo_session")}` },
+        body: JSON.stringify({ name: "No Header Ltd" }),
+      });
+      expect(raw.status).toBe(403);
+      expect(((await raw.json()) as { error: { code: string } }).error.code).toBe("csrf_failed");
+      // The same request through the client succeeds (next test).
+    });
+
+    it("refuses query parameters it does not know, which is why the client sends only the documented ones", async () => {
+      const raw = await fetch(`${stack.apiUrl}/mailboxes?colour=blue`, {
+        headers: { Cookie: `rexo_session=${owner.cookies.get("rexo_session")}` },
+      });
+      expect(raw.status).toBe(400);
+    });
+  });
+
+  describe("organisations", () => {
+    it("lists, creates, reads, renames, suspends and restores", async () => {
+      const list = await owner.api.organizations.list({ page: 1, pageSize: 10 });
+      expectPage(list);
+      expect(list).toMatchObject({ total: 1, page: 1, pageSize: 10 });
+      firstOrg = list.items[0];
+      expectShape(firstOrg, ORGANIZATION);
+      expectShape(firstOrg.counts, ["domains", "mailboxes"]);
+      expect(firstOrg).toMatchObject({ name: "Example Trading Ltd", suspended: false, counts: { domains: 0, mailboxes: 0 } });
+
+      secondOrg = await owner.api.organizations.create({ name: "Harbour Bakery" });
+      expectShape(secondOrg, ORGANIZATION);
+      expect(secondOrg).toMatchObject({ name: "Harbour Bakery", slug: "harbour-bakery", suspended: false });
+      expect(secondOrg.id).toMatch(UUID);
+      expect(secondOrg.createdAt).toMatch(ISO);
+
+      expect((await owner.api.organizations.get(secondOrg.id)).name).toBe("Harbour Bakery");
+      expect((await owner.api.organizations.update(secondOrg.id, { name: "Harbour Bakery Ltd" })).name).toBe("Harbour Bakery Ltd");
+      expect((await owner.api.organizations.update(secondOrg.id, { suspended: true })).suspended).toBe(true);
+      expect((await owner.api.organizations.update(secondOrg.id, { suspended: false })).suspended).toBe(false);
+
+      const searched = await owner.api.organizations.list({ q: "harbour" });
+      expect(searched.items.map((org) => org.id)).toEqual([secondOrg.id]);
+    });
+
+    it("answers 404 in the error format for one that does not exist", async () => {
+      const error = await failure(owner.api.organizations.get("00000000-0000-4000-8000-000000000000"));
+      expect(error.status).toBe(404);
+      expect(error.code).toBe("not_found");
+    });
+  });
+
+  describe("domains, ownership and DNS", () => {
+    it("adds a domain, which starts unverified with the record to publish", async () => {
+      // With two organisations the owner has to say which one.
+      const unclear = await failure(owner.api.domains.create({ name: "example.org" }));
+      expect(unclear.fields.organizationId).toMatch(/\S/);
+
+      domain = await owner.api.domains.create({ organizationId: firstOrg.id, name: "Example.ORG", defaultQuotaMb: 2048 });
+      expectShape(domain, DOMAIN);
+      expectShape(domain.verification, ["name", "value"]);
+      expectShape(domain.counts, ["mailboxes", "aliases"]);
+      expect(domain).toMatchObject({
+        organizationId: firstOrg.id,
+        name: "example.org",
+        displayName: "example.org",
+        status: "pending",
+        verifiedAt: null,
+        defaultQuotaMb: 2048,
+        catchAllEnabled: false,
+        counts: { mailboxes: 0, aliases: 0 },
+      });
+      expect(domain.verification).toEqual({
+        name: "_rexo-verify.example.org",
+        value: `rexo-verify=${domain.verificationToken}`,
+      });
+      expect(domain.dkimSelector).toMatch(/^rexo\d{6}/);
+    });
+
+    it("explains a duplicate and an invalid name against the name field", async () => {
+      const duplicate = await failure(owner.api.domains.create({ organizationId: firstOrg.id, name: "example.org" }));
+      expect(duplicate.status).toBe(409);
+      expect(duplicate.code).toBe("domain_exists");
+      expect(duplicate.fields.name).toMatch(/\S/);
+
+      const invalid = await failure(owner.api.domains.create({ organizationId: firstOrg.id, name: "not a domain" }));
+      expect(invalid.status).toBe(400);
+      expect(invalid.fields.name).toMatch(/\S/);
+    });
+
+    it("filters the list by organisation, status and search", async () => {
+      const other = await owner.api.domains.create({ organizationId: secondOrg.id, name: "bakery.example" });
+      const all = await owner.api.domains.list();
+      expectPage(all);
+      expect(all.items.map((d) => d.name)).toEqual(["bakery.example", "example.org"]);
+      for (const item of all.items) expectShape(item, DOMAIN);
+
+      expect((await owner.api.domains.list({ organizationId: secondOrg.id })).items.map((d) => d.id)).toEqual([other.id]);
+      expect((await owner.api.domains.list({ status: "pending" })).total).toBe(2);
+      expect((await owner.api.domains.list({ status: "verified" })).total).toBe(0);
+      expect((await owner.api.domains.list({ q: "bakery", page: 1, pageSize: 5 })).items.map((d) => d.id)).toEqual([other.id]);
+
+      // Empty, so it goes without `force`.
+      expect(await owner.api.domains.remove(other.id)).toMatchObject({ ok: true, mailKeptOnDisk: true, maildir: "bakery.example/", mailboxesDeleted: 0 });
+    });
+
+    it("checks ownership: not found, then a wrong value, then verified", async () => {
+      const missing = await owner.api.domains.verify(domain.id);
+      expectShape(missing, [...DOMAIN, "verified", "found", "message"]);
+      expect(missing).toMatchObject({ verified: false, found: [], status: "pending", verifiedAt: null });
+      expect(missing.message).toMatch(/No TXT record was found/);
+
+      stack.dns.setTxt(domain.verification.name, ["rexo-verify=something-else"]);
+      const wrong = await owner.api.domains.verify(domain.id);
+      expect(wrong).toMatchObject({ verified: false, found: ["rexo-verify=something-else"], status: "pending" });
+      expect(wrong.message).toMatch(/value is different/);
+
+      stack.dns.setTxt(domain.verification.name, [domain.verification.value]);
+      const verified = await owner.api.domains.verify(domain.id);
+      expect(verified).toMatchObject({ verified: true, status: "verified", found: [domain.verification.value] });
+      expect(verified.verifiedAt).toMatch(ISO);
+
+      domain = await owner.api.domains.get(domain.id);
+      expectShape(domain, DOMAIN);
+      expect(domain.status).toBe("verified");
+    });
+
+    it("reports DNS health: all missing, then correct once the expected records are published", async () => {
+      const before = await owner.api.domains.dns(domain.id);
+      expectShape(before, ["records", "checkedAt"]);
+      expect(before.checkedAt).toMatch(ISO);
+      expect(before.records.map((r) => r.type)).toEqual(["MX", "SPF", "DKIM", "DMARC", "PTR"]);
+      expect(before.records.map((r) => r.recordType)).toEqual(["MX", "TXT", "TXT", "TXT", "PTR"]);
+      for (const record of before.records) {
+        expectShape(record, ["type", "recordType", "name", "expected", "found", "status", "help", "lookupFailed"]);
+        expect(record).toMatchObject({ status: "missing", found: [], lookupFailed: false });
+        expect(record.help).toMatch(/\S/);
+        expect(record.expected).toMatch(/\S/);
+      }
+      const byType = Object.fromEntries(before.records.map((r) => [r.type, r]));
+      expect(byType.MX).toMatchObject({ name: "example.org", expected: `10 ${stack.hostname}` });
+      expect(byType.DKIM.name).toBe(`${domain.dkimSelector}._domainkey.example.org`);
+      expect(byType.DKIM.expected).toMatch(/^v=DKIM1; k=rsa; p=/);
+
+      // Publish exactly what the API asked for.
+      stack.dns.setMx("example.org", [{ priority: 10, exchange: stack.hostname }]);
+      stack.dns.setTxt("example.org", [byType.SPF.expected]);
+      stack.dns.setTxt(byType.DKIM.name, [byType.DKIM.expected]);
+      stack.dns.setTxt(byType.DMARC.name, [byType.DMARC.expected]);
+      stack.dns.setPtr(stack.publicIp, [stack.hostname]);
+
+      const after = await owner.api.domains.dns(domain.id);
+      expect(after.records.map((r) => [r.type, r.status, r.lookupFailed])).toEqual([
+        ["MX", "ok", false],
+        ["SPF", "ok", false],
+        ["DKIM", "ok", false],
+        ["DMARC", "ok", false],
+        ["PTR", "ok", false],
+      ]);
+      // Correct records still come with a sentence, and with what was found.
+      for (const record of after.records) {
+        expect(record.help).toMatch(/\S/);
+        expect(record.found.length).toBeGreaterThan(0);
+      }
+    });
+
+    it("marks a record it could not look up instead of calling it missing for certain", async () => {
+      // The DNS server answers "server failure" for this name: MX and SPF both live there.
+      stack.dns.fail("example.org");
+      const report = await owner.api.domains.dns(domain.id);
+      const byType = Object.fromEntries(report.records.map((r) => [r.type, r]));
+      for (const type of ["MX", "SPF"]) {
+        expect(byType[type]).toMatchObject({ status: "missing", lookupFailed: true, found: [] });
+        expect(byType[type].help).toMatch(/could not be checked/);
+        // What to publish is still shown.
+        expect(byType[type].expected).toMatch(/\S/);
+      }
+      for (const type of ["DKIM", "DMARC", "PTR"]) expect(byType[type]).toMatchObject({ status: "ok", lookupFailed: false });
+      stack.dns.recover("example.org");
+      expect((await owner.api.domains.dns(domain.id)).records.every((r) => r.status === "ok" && !r.lookupFailed)).toBe(true);
+    });
+
+    it("changes the default quota and catch-all, and suspends and restores without losing verification", async () => {
+      const updated = await owner.api.domains.update(domain.id, { defaultQuotaMb: 1024 });
+      expectShape(updated, DOMAIN);
+      expect(updated.defaultQuotaMb).toBe(1024);
+
+      const suspended = await owner.api.domains.update(domain.id, { suspended: true });
+      expect(suspended.status).toBe("suspended");
+      // Why the panel reads verifiedAt, not status, to decide whether to ask for verification.
+      expect(suspended.verifiedAt).toMatch(ISO);
+      expect((await owner.api.domains.list({ status: "suspended" })).total).toBe(1);
+
+      domain = await owner.api.domains.update(domain.id, { suspended: false });
+      expect(domain.status).toBe("verified");
+    });
+
+    it("replaces the DKIM key and returns the record to publish", async () => {
+      const rotation = await owner.api.domains.rotateDkim(domain.id);
+      expectShape(rotation, ["selector", "record", "previousSelector", "previousExpiresAt", "message"]);
+      expectShape(rotation.record, ["name", "value"]);
+      expect(rotation.previousSelector).toBe(domain.dkimSelector);
+      expect(rotation.selector).not.toBe(domain.dkimSelector);
+      expect(rotation.record.name).toBe(`${rotation.selector}._domainkey.example.org`);
+      expect(rotation.record.value).toMatch(/^v=DKIM1; k=rsa; p=/);
+      expect(rotation.previousExpiresAt).toMatch(ISO);
+      expect(rotation.message).toMatch(/\S/);
+
+      domain = await owner.api.domains.get(domain.id);
+      expect(domain.dkimSelector).toBe(rotation.selector);
+      // The DNS check now asks for the new record.
+      const dkim = (await owner.api.domains.dns(domain.id)).records.find((r) => r.type === "DKIM");
+      expect(dkim).toMatchObject({ name: rotation.record.name, expected: rotation.record.value, status: "missing" });
+    });
+  });
+
+  describe("mailboxes", () => {
+    it("creates a mailbox with the domain's default quota", async () => {
+      mailbox = await owner.api.mailboxes.create({
+        domainId: domain.id,
+        localPart: "Hana",
+        displayName: "Hana Sato",
+        password: "a-long-mailbox-password-1",
+      });
+      expectShape(mailbox, MAILBOX);
+      expect(mailbox).toMatchObject({
+        domainId: domain.id,
+        address: "hana@example.org",
+        localPart: "hana",
+        displayName: "Hana Sato",
+        quotaMb: 1024,
+        canLogin: true,
+        canSend: true,
+      });
+      // Dovecot has not counted anything yet: usage is unknown, which is not the same as empty.
+      expect(mailbox.usedMb).toBeNull();
+      expect(mailbox.usageUpdatedAt).toBeNull();
+      expect(mailbox.createdAt).toMatch(ISO);
+    });
+
+    it("explains what is wrong against the right field", async () => {
+      const taken = await failure(
+        owner.api.mailboxes.create({ domainId: domain.id, localPart: "hana", password: "a-long-mailbox-password-1" }),
+      );
+      expect(taken.status).toBe(409);
+      expect(taken.code).toBe("address_taken");
+      expect(taken.fields.localPart).toMatch(/\S/);
+
+      const weak = await failure(owner.api.mailboxes.create({ domainId: domain.id, localPart: "omar", password: "short" }));
+      expect(weak.status).toBe(400);
+      expect(weak.fields.password).toMatch(/at least 10/);
+
+      const plus = await failure(
+        owner.api.mailboxes.create({ domainId: domain.id, localPart: "omar+news", password: "a-long-mailbox-password-1" }),
+      );
+      expect(plus.fields.localPart).toMatch(/\S/);
+
+      const role = await failure(
+        owner.api.mailboxes.create({ domainId: domain.id, localPart: "postmaster", password: "a-long-mailbox-password-1" }),
+      );
+      expect(role.fields.localPart).toMatch(/alias/);
+    });
+
+    it("lists with paging, search and both filters", async () => {
+      await owner.api.mailboxes.create({ domainId: domain.id, localPart: "omar", password: "a-long-mailbox-password-2", quotaMb: 0 });
+      await owner.api.mailboxes.create({ domainId: domain.id, localPart: "accounts", displayName: "Accounts", password: "a-long-mailbox-password-3" });
+
+      const first = await owner.api.mailboxes.list({ page: 1, pageSize: 2 });
+      expectPage(first);
+      expect(first).toMatchObject({ total: 3, page: 1, pageSize: 2 });
+      expect(first.items.map((m) => m.address)).toEqual(["accounts@example.org", "hana@example.org"]);
+      for (const item of first.items) expectShape(item, MAILBOX);
+      const second = await owner.api.mailboxes.list({ page: 2, pageSize: 2 });
+      expect(second.items.map((m) => m.address)).toEqual(["omar@example.org"]);
+      expect(second.items[0].quotaMb).toBe(0);
+
+      expect((await owner.api.mailboxes.list({ q: "sato" })).items.map((m) => m.id)).toEqual([mailbox.id]);
+      expect((await owner.api.mailboxes.list({ domainId: domain.id })).total).toBe(3);
+      expect((await owner.api.mailboxes.list({ organizationId: firstOrg.id })).total).toBe(3);
+      expect((await owner.api.mailboxes.list({ organizationId: secondOrg.id })).total).toBe(0);
+    });
+
+    it("reports how much mail each mailbox holds once Dovecot has counted it", async () => {
+      expect(await owner.api.overview()).toMatchObject({ storageUsedMb: null, usageUpdatedAt: null });
+
+      // 1536 KiB is 1.5 MB. "accounts" is left out, as a mailbox newer than the count would be.
+      await stack.writeUsage({ "hana@example.org": 1536, "omar@example.org": 0 });
+      const hana = await owner.api.mailboxes.get(mailbox.id);
+      expect(hana.usedMb).toBe(1.5);
+      expect(hana.usageUpdatedAt).toMatch(ISO);
+
+      const byAddress = Object.fromEntries((await owner.api.mailboxes.list()).items.map((m) => [m.address, m]));
+      expect(byAddress["omar@example.org"].usedMb).toBe(0);
+      // Counted, but this mailbox was not in the count: still unknown, and the time of the count is given.
+      expect(byAddress["accounts@example.org"].usedMb).toBeNull();
+      expect(byAddress["accounts@example.org"].usageUpdatedAt).toMatch(ISO);
+
+      const overview = await owner.api.overview();
+      expect(overview.storageUsedMb).toBe(1.5);
+      expect(overview.usageUpdatedAt).toMatch(ISO);
+    });
+
+    it("changes details and both switches, sets a password and reads one back", async () => {
+      const updated = await owner.api.mailboxes.update(mailbox.id, { displayName: "Hana S.", quotaMb: 4096, canSend: false });
+      expectShape(updated, MAILBOX);
+      expect(updated).toMatchObject({ displayName: "Hana S.", quotaMb: 4096, canLogin: true, canSend: false });
+      expect((await owner.api.mailboxes.update(mailbox.id, { canLogin: false })).canLogin).toBe(false);
+      mailbox = await owner.api.mailboxes.update(mailbox.id, { canLogin: true, canSend: true });
+
+      expect(await owner.api.mailboxes.setPassword(mailbox.id, "a-brand-new-password-9")).toEqual({ ok: true });
+      const weak = await failure(owner.api.mailboxes.setPassword(mailbox.id, "short"));
+      expect(weak.fields.password).toMatch(/\S/);
+
+      expect((await owner.api.mailboxes.get(mailbox.id)).address).toBe("hana@example.org");
+      expect((await owner.api.domains.get(domain.id)).counts.mailboxes).toBe(3);
+    });
+  });
+
+  describe("aliases", () => {
+    it("creates an alias from its local part and lists it", async () => {
+      alias = await owner.api.aliases.create({
+        domainId: domain.id,
+        localPart: "Sales",
+        destinations: ["hana@example.org", "OMAR@example.org"],
+      });
+      expectShape(alias, ALIAS);
+      expect(alias).toMatchObject({
+        domainId: domain.id,
+        source: "sales@example.org",
+        destinations: ["hana@example.org", "omar@example.org"],
+        catchAll: false,
+      });
+
+      const list = await owner.api.aliases.list({ domainId: domain.id, page: 1, pageSize: 10 });
+      expectPage(list);
+      expect(list.items.map((a) => a.source)).toEqual(["sales@example.org"]);
+      expect((await owner.api.aliases.list({ q: "sales" })).total).toBe(1);
+      expect((await owner.api.aliases.list({ organizationId: secondOrg.id })).total).toBe(0);
+    });
+
+    it("reports clashes against `source` and bad destinations against `destinations`", async () => {
+      const again = await failure(owner.api.aliases.create({ domainId: domain.id, localPart: "sales", destinations: ["hana@example.org"] }));
+      expect(again.status).toBe(409);
+      expect(again.fields.source).toMatch(/\S/);
+
+      const isMailbox = await failure(owner.api.aliases.create({ domainId: domain.id, localPart: "hana", destinations: ["omar@example.org"] }));
+      expect(isMailbox.fields.source).toMatch(/mailbox/);
+
+      const badDestination = await failure(owner.api.aliases.create({ domainId: domain.id, localPart: "info", destinations: ["not-an-address"] }));
+      expect(badDestination.status).toBe(400);
+      expect(badDestination.fields.destinations).toMatch(/\S/);
+
+      const badLocal = await failure(owner.api.aliases.create({ domainId: domain.id, localPart: "bad name", destinations: ["hana@example.org"] }));
+      expect(badLocal.fields.localPart).toMatch(/\S/);
+    });
+
+    it("only delivers to mailboxes and aliases in the same organisation, and says so against `destinations`", async () => {
+      // Forwarding to other servers is not available yet.
+      const outside = await failure(
+        owner.api.aliases.create({ domainId: domain.id, localPart: "outside", destinations: ["someone@elsewhere.example"] }),
+      );
+      expect(outside.status).toBe(422);
+      expect(outside.code).toBe("destination_not_local");
+      expect(outside.fields.destinations).toMatch(/\S/);
+
+      // An address on this domain that does not exist yet.
+      const missing = await failure(owner.api.aliases.create({ domainId: domain.id, localPart: "team", destinations: ["nobody@example.org"] }));
+      expect(missing.status).toBe(422);
+      expect(missing.code).toBe("destination_not_found");
+      expect(missing.fields.destinations).toMatch(/\S/);
+
+      // An alias may deliver to another alias in the organisation.
+      const chained = await owner.api.aliases.create({ domainId: domain.id, localPart: "team", destinations: ["sales@example.org"] });
+      expect(chained.destinations).toEqual(["sales@example.org"]);
+      expect(await owner.api.aliases.remove(chained.id)).toEqual({ ok: true });
+    });
+
+    it("allows a catch-all only once the domain's settings allow it", async () => {
+      const refused = await failure(owner.api.aliases.create({ domainId: domain.id, source: "*", destinations: ["hana@example.org"] }));
+      expect(refused.code).toBe("catch_all_disabled");
+      expect(refused.fields.source).toMatch(/\S/);
+
+      domain = await owner.api.domains.update(domain.id, { catchAllEnabled: true });
+      expect(domain.catchAllEnabled).toBe(true);
+      // A catch-all may only deliver to a mailbox, not to another alias.
+      const toAlias = await failure(owner.api.aliases.create({ domainId: domain.id, source: "*", destinations: ["sales@example.org"] }));
+      expect(toAlias.status).toBe(422);
+      expect(toAlias.code).toBe("catch_all_needs_mailbox");
+      expect(toAlias.fields.destinations).toMatch(/\S/);
+
+      const catchAll = await owner.api.aliases.create({ domainId: domain.id, source: "*", destinations: ["hana@example.org"] });
+      expectShape(catchAll, ALIAS);
+      expect(catchAll).toMatchObject({ source: "@example.org", catchAll: true });
+
+      expect(await owner.api.aliases.remove(catchAll.id)).toEqual({ ok: true });
+      expect((await failure(owner.api.aliases.remove(catchAll.id))).status).toBe(404);
+    });
+  });
+
+  describe("administrators and roles", () => {
+    it("adds an organisation administrator and a domain administrator", async () => {
+      orgAdmin = await owner.api.admins.create({
+        name: ORG_ADMIN.name,
+        email: ORG_ADMIN.email,
+        password: ORG_ADMIN.password,
+        roles: [{ role: "org_admin", organizationId: firstOrg.id }],
+      });
+      expectShape(orgAdmin, [...ADMIN_PROFILE, "roles"]);
+      expect(orgAdmin).toMatchObject({ email: ORG_ADMIN.email, disabled: false, mfaEnabled: false, lastLoginAt: null });
+      expect(orgAdmin.roles).toEqual([{ role: "org_admin", organizationId: firstOrg.id, domainId: null }]);
+
+      // Only the domain is sent; the API fills in its organisation.
+      domainAdmin = await owner.api.admins.create({
+        name: "Dee Domain",
+        email: "dee@example.net",
+        password: "yet-another-password-3",
+        roles: [{ role: "domain_admin", domainId: domain.id }],
+      });
+      expect(domainAdmin.roles).toEqual([{ role: "domain_admin", organizationId: firstOrg.id, domainId: domain.id }]);
+    });
+
+    it("explains a duplicate address, a weak password and a role with nothing chosen", async () => {
+      const taken = await failure(
+        owner.api.admins.create({ name: "Copy", email: ORG_ADMIN.email, password: "some-fine-password-4", roles: [{ role: "owner" }] }),
+      );
+      expect(taken.status).toBe(409);
+      expect(taken.fields.email).toMatch(/\S/);
+
+      const weak = await failure(
+        owner.api.admins.create({ name: "Weak", email: "weak@example.net", password: "short", roles: [{ role: "owner" }] }),
+      );
+      expect(weak.fields.password).toMatch(/\S/);
+
+      const noOrg = await failure(
+        owner.api.admins.create({ name: "No Org", email: "noorg@example.net", password: "some-fine-password-5", roles: [{ role: "org_admin" }] }),
+      );
+      expect(noOrg.status).toBe(400);
+      expect(noOrg.fields.roles).toMatch(/\S/);
+    });
+
+    it("lists and searches administrators", async () => {
+      const list = await owner.api.admins.list({ page: 1, pageSize: 10 });
+      expectPage(list);
+      expect(list.items.map((a) => a.email)).toEqual(["dee@example.net", OWNER.email, ORG_ADMIN.email]);
+      for (const item of list.items) {
+        expectShape(item, [...ADMIN_PROFILE, "roles"]);
+        for (const role of item.roles) expectShape(role, ROLE);
+      }
+      expect((await owner.api.admins.list({ q: "priya" })).items.map((a) => a.id)).toEqual([orgAdmin.id]);
+    });
+
+    it("renames, changes roles, turns an account off and on, and resets someone's two-step sign-in", async () => {
+      expect((await owner.api.admins.update(orgAdmin.id, { name: "Priya Organiser" })).name).toBe("Priya Organiser");
+
+      const moved = await owner.api.admins.update(domainAdmin.id, { roles: [{ role: "org_admin", organizationId: secondOrg.id }] });
+      expect(moved.roles).toEqual([{ role: "org_admin", organizationId: secondOrg.id, domainId: null }]);
+      domainAdmin = await owner.api.admins.update(domainAdmin.id, { roles: [{ role: "domain_admin", domainId: domain.id }] });
+
+      expect((await owner.api.admins.update(orgAdmin.id, { disabled: true })).disabled).toBe(true);
+      const lockedOut = await failure(browser(stack).api.auth.login({ email: ORG_ADMIN.email, password: ORG_ADMIN.password }));
+      expect(lockedOut.status).toBe(403);
+      expect(lockedOut.code).toBe("account_disabled");
+      orgAdmin = await owner.api.admins.update(orgAdmin.id, { disabled: false });
+      expect(orgAdmin.disabled).toBe(false);
+
+      const reset = await owner.api.admins.update(orgAdmin.id, { resetMfa: true });
+      expect(reset.mfaEnabled).toBe(false);
+
+      // An administrator can give someone else a new password without knowing the old one.
+      await owner.api.admins.update(orgAdmin.id, { password: "a-reset-password-777" });
+      await browser(stack).api.auth.login({ email: ORG_ADMIN.email, password: "a-reset-password-777" });
+      await owner.api.admins.update(orgAdmin.id, { password: ORG_ADMIN.password });
+    });
+
+    it("lets you change your own name and password, with the current password, but not your own role", async () => {
+      const me = (await owner.api.auth.me()).admin;
+      expect((await owner.api.admins.update(me.id, { name: "Olive O." })).name).toBe("Olive O.");
+
+      const noCurrent = await failure(owner.api.admins.update(me.id, { password: "a-different-password-8" }));
+      expect(noCurrent.status).toBe(400);
+      expect(noCurrent.fields.currentPassword).toMatch(/\S/);
+      const wrongCurrent = await failure(owner.api.admins.update(me.id, { password: "a-different-password-8", currentPassword: "nope" }));
+      expect(wrongCurrent.fields.currentPassword).toMatch(/\S/);
+      const weak = await failure(owner.api.admins.update(me.id, { password: "short", currentPassword: OWNER.password }));
+      expect(weak.fields.password).toMatch(/\S/);
+
+      const changed = await owner.api.admins.update(me.id, { password: "a-different-password-8", currentPassword: OWNER.password });
+      expectShape(changed, [...ADMIN_PROFILE, "roles"]);
+      // This browser stays signed in, and the new password is the one that works.
+      expect((await owner.api.auth.me()).admin.id).toBe(me.id);
+      expect((await failure(browser(stack).api.auth.login({ email: OWNER.email, password: OWNER.password }))).code).toBe("invalid_credentials");
+      await browser(stack).api.auth.login({ email: OWNER.email, password: "a-different-password-8" });
+      await owner.api.admins.update(me.id, { password: OWNER.password, currentPassword: "a-different-password-8" });
+
+      const ownRole = await failure(owner.api.admins.update(me.id, { roles: [{ role: "org_admin", organizationId: firstOrg.id }] }));
+      expect(ownRole.status).toBe(403);
+      expect(ownRole.code).toBe("cannot_change_self");
+      expect((await failure(owner.api.admins.remove(me.id))).code).toBe("cannot_change_self");
+    });
+
+    it("scopes an organisation administrator to their organisation", async () => {
+      const priya = browser(stack);
+      const me = await priya.api.auth.login({ email: ORG_ADMIN.email, password: ORG_ADMIN.password });
+      expect(me.roles).toEqual([{ role: "org_admin", organizationId: firstOrg.id, domainId: null }]);
+
+      expect((await priya.api.organizations.list()).items.map((o) => o.id)).toEqual([firstOrg.id]);
+      expect((await priya.api.domains.list()).items.map((d) => d.name)).toEqual(["example.org"]);
+      expect((await failure(priya.api.organizations.get(secondOrg.id))).status).toBe(404);
+
+      // Owner-only pages answer 403, which the panel shows as "no access", not as a lost session.
+      for (const denied of [priya.api.queue.list(), priya.api.services(), priya.api.organizations.create({ name: "Mine Ltd" })]) {
+        expect((await failure(denied)).status).toBe(403);
+      }
+      expect(priya.signedOut()).toBe(0);
+
+      // With exactly one organisation the panel may leave organizationId out.
+      const extra = await priya.api.domains.create({ name: "second.example" });
+      expect(extra.organizationId).toBe(firstOrg.id);
+      expect((await priya.api.domains.remove(extra.id)).ok).toBe(true);
+
+      // They see themselves and accounts wholly inside their organisation, never the owner.
+      expect((await priya.api.admins.list()).items.map((a) => a.email)).toEqual(["dee@example.net", ORG_ADMIN.email]);
+      expect((await failure(priya.api.admins.create({ name: "X", email: "x@example.net", password: "some-fine-password-6", roles: [{ role: "owner" }] }))).status).toBe(403);
+
+      const stats = await priya.api.overview();
+      // Storage is added up over their own mailboxes only; the queue size is the owner's alone.
+      expect(stats).toMatchObject({ organizations: 1, domains: 1, mailboxes: 3, storageUsedMb: 1.5, queueSize: null });
+    });
+
+    it("limits a domain administrator to their domains", async () => {
+      const dee = browser(stack);
+      const me = await dee.api.auth.login({ email: "dee@example.net", password: "yet-another-password-3" });
+      expect(me.roles).toEqual([{ role: "domain_admin", organizationId: firstOrg.id, domainId: domain.id }]);
+      expect((await dee.api.domains.list()).items.map((d) => d.name)).toEqual(["example.org"]);
+      expect((await dee.api.mailboxes.list()).total).toBe(3);
+      // The panel hides these for this role; the API refuses them regardless.
+      expect((await failure(dee.api.domains.create({ name: "third.example" }))).status).toBe(403);
+      expect((await failure(dee.api.domains.update(domain.id, { defaultQuotaMb: 1 }))).status).toBe(403);
+      expect((await failure(dee.api.admins.list())).status).toBe(403);
+      expect((await failure(dee.api.audit())).status).toBe(403);
+    });
+
+    it("removes an administrator", async () => {
+      expect(await owner.api.admins.remove(domainAdmin.id)).toEqual({ ok: true });
+      expect((await failure(owner.api.admins.remove(domainAdmin.id))).status).toBe(404);
+    });
+  });
+
+  describe("two-step sign-in", () => {
+    it("enrols, confirms with a code, and hands over recovery codes once", async () => {
+      const enrollment = await owner.api.auth.mfaEnroll();
+      expectShape(enrollment, ["otpauthUrl", "secret"]);
+      expect(enrollment.otpauthUrl).toMatch(/^otpauth:\/\/totp\//);
+      expect(enrollment.otpauthUrl).toContain(`secret=${enrollment.secret}`);
+      expect(enrollment.secret).toMatch(/^[A-Z2-7]+$/);
+
+      const wrong = await failure(owner.api.auth.mfaConfirm("000000"));
+      expect(wrong.status).toBe(400);
+      expect(wrong.fields.code).toMatch(/\S/);
+
+      const confirmed = await owner.api.auth.mfaConfirm(totp(enrollment.secret));
+      expectShape(confirmed, ["mfaEnabled", "recoveryCodes"]);
+      expect(confirmed.mfaEnabled).toBe(true);
+      expect(confirmed.recoveryCodes).toHaveLength(10);
+      for (const code of confirmed.recoveryCodes) expect(code).toMatch(/^[A-Z2-9]{5}-[A-Z2-9]{5}$/);
+      expect((await owner.api.auth.me()).admin.mfaEnabled).toBe(true);
+
+      // Signing in now stops after the password and asks for a code.
+      const other = browser(stack);
+      const prompt = await failure(other.api.auth.login({ email: OWNER.email, password: OWNER.password }));
+      expect(prompt.status).toBe(401);
+      expect(prompt.code).toBe("mfa_required");
+      expect(prompt.mfaRequired).toBe(true);
+      expect(other.signedOut()).toBe(0);
+
+      const badCode = await failure(other.api.auth.login({ email: OWNER.email, password: OWNER.password, totp: "000000" }));
+      expect(badCode.status).toBe(401);
+      expect(badCode.code).toBe("invalid_mfa_code");
+      expect(badCode.mfaRequired).toBe(true);
+      expect(badCode.fields.totp).toMatch(/\S/);
+
+      // A recovery code goes in the same field, and works once.
+      const recovery = confirmed.recoveryCodes[0];
+      const me = await other.api.auth.login({ email: OWNER.email, password: OWNER.password, totp: recovery });
+      expect(me.admin.mfaEnabled).toBe(true);
+      const reused = await failure(browser(stack).api.auth.login({ email: OWNER.email, password: OWNER.password, totp: recovery }));
+      expect(reused.code).toBe("invalid_mfa_code");
+    });
+
+    it("turns off again", async () => {
+      expect(await owner.api.auth.mfaRemove()).toEqual({ ok: true });
+      expect((await owner.api.auth.me()).admin.mfaEnabled).toBe(false);
+      await browser(stack).api.auth.login({ email: OWNER.email, password: OWNER.password });
+    });
+  });
+
+  describe("API tokens", () => {
+    it("creates a token whose value is returned once, lists without it, and deletes it", async () => {
+      const created = await owner.api.tokens.create({ name: "Billing system" });
+      expectShape(created, [...API_TOKEN, "token"]);
+      expect(created.token).toMatch(/^rexo_/);
+      expect(created.token.startsWith(created.prefix)).toBe(true);
+      expect(created).toMatchObject({ name: "Billing system", lastUsedAt: null, expiresAt: null });
+
+      const expiring = await owner.api.tokens.create({ name: "Short lived", expiresAt: new Date(Date.now() + 86_400_000).toISOString() });
+      expect(expiring.expiresAt).toMatch(ISO);
+      const past = await failure(owner.api.tokens.create({ name: "Too late", expiresAt: new Date(Date.now() - 1000).toISOString() }));
+      expect(past.fields.expiresAt).toMatch(/\S/);
+
+      const list = await owner.api.tokens.list({ page: 1, pageSize: 10 });
+      expectPage(list);
+      expect(list.total).toBe(2);
+      for (const item of list.items) expectShape(item, API_TOKEN);
+      expect(JSON.stringify(list)).not.toContain(created.token);
+      expect((await owner.api.tokens.list({ q: "billing" })).items.map((t) => t.id)).toEqual([created.id]);
+
+      // The value works as a bearer token, with the owner's access.
+      const asScript = await fetch(`${stack.apiUrl}/domains`, { headers: { Authorization: `Bearer ${created.token}` } });
+      expect(asScript.status).toBe(200);
+
+      expect(await owner.api.tokens.remove(created.id)).toEqual({ ok: true });
+      expect(await owner.api.tokens.remove(expiring.id)).toEqual({ ok: true });
+      const gone = await fetch(`${stack.apiUrl}/domains`, { headers: { Authorization: `Bearer ${created.token}` } });
+      expect(gone.status).toBe(401);
+    });
+  });
+
+  describe("mail queue, services, audit log and statistics", () => {
+    it("lists the queue in the API's own shape, and retries, deletes and flushes", async () => {
+      const empty = await owner.api.queue.list();
+      expectPage(empty);
+      expect(empty).toMatchObject({ items: [], total: 0 });
+
+      const now = Math.floor(Date.now() / 1000);
+      stack.queue.messages = [
+        {
+          queue_name: "deferred",
+          queue_id: "4F9D21A03C7",
+          arrival_time: now - 5400,
+          message_size: 48213,
+          sender: "hana@example.org",
+          recipients: [{ address: "buyer@example.net", delay_reason: "connect to mx.example.net[203.0.113.25]:25: Connection timed out" }],
+        },
+        { queue_name: "active", queue_id: "A02B6F4490E", arrival_time: now - 20, message_size: 910, sender: "omar@example.org", recipients: [{ address: "print@example.net" }] },
+      ];
+      const list = await owner.api.queue.list({ page: 1, pageSize: 10 });
+      expect(list.total).toBe(2);
+      // Oldest first.
+      expect(list.items.map((item) => item.id)).toEqual(["4F9D21A03C7", "A02B6F4490E"]);
+      for (const item of list.items) {
+        expectShape(item, ["id", "queueName", "sender", "recipients", "size", "arrivedAt", "reason"]);
+        for (const recipient of item.recipients) expectShape(recipient, ["address", "delayReason"]);
+      }
+      expect(list.items[0]).toMatchObject({
+        queueName: "deferred",
+        sender: "hana@example.org",
+        size: 48213,
+        reason: "connect to mx.example.net[203.0.113.25]:25: Connection timed out",
+        recipients: [{ address: "buyer@example.net", delayReason: "connect to mx.example.net[203.0.113.25]:25: Connection timed out" }],
+      });
+      expect(list.items[0].arrivedAt).toMatch(ISO);
+      expect(list.items[1]).toMatchObject({ reason: null, recipients: [{ address: "print@example.net", delayReason: null }] });
+      expect((await owner.api.queue.list({ q: "omar" })).items.map((item) => item.id)).toEqual(["A02B6F4490E"]);
+
+      expect((await owner.api.overview()).queueSize).toBe(2);
+      expect(await owner.api.queue.retry("4F9D21A03C7")).toEqual({ ok: true });
+      expect(await owner.api.queue.remove("A02B6F4490E")).toEqual({ ok: true });
+      expect((await failure(owner.api.queue.remove("A02B6F4490E"))).status).toBe(404);
+      expect((await failure(owner.api.queue.retry("not-an-id"))).status).toBe(404);
+      expect(await owner.api.queue.flush()).toEqual({ ok: true });
+      expect(stack.queue.flushed).toBe(1);
+    });
+
+    it("says so when Postfix cannot be reached, without looking like the API is down", async () => {
+      await stack.queue.stop();
+      const error = await failure(owner.api.queue.list());
+      expect(error.status).toBe(502);
+      expect(error.code).toBe("queue_unavailable");
+      // The panel shows the API's sentence, not its "cannot reach the server" screen.
+      expect(error.isUnavailable).toBe(false);
+      expect((await owner.api.overview()).queueSize).toBeNull();
+      await stack.queue.start();
+      expect((await owner.api.queue.list()).total).toBe(1);
+    });
+
+    it("lists every service with its state", async () => {
+      const services = await owner.api.services();
+      expect(services.map((s) => s.name)).toEqual(["postgres", "redis", "postfix", "dovecot", "rspamd", "clamav"]);
+      for (const service of services) {
+        expectShape(service, ["name", "status", "detail", "checkedAt"]);
+        expect(["up", "down"]).toContain(service.status);
+        expect(service.detail).toMatch(/\S/);
+        expect(service.checkedAt).toMatch(ISO);
+      }
+      const state = Object.fromEntries(services.map((s) => [s.name, s.status]));
+      // The database and Redis are real here; the mail services are not running.
+      expect(state).toMatchObject({ postgres: "up", redis: "up", postfix: "down", dovecot: "down", rspamd: "down", clamav: "down" });
+    });
+
+    it("lists the audit log with the filters the panel offers", async () => {
+      const all = await owner.api.audit({ page: 1, pageSize: 100 });
+      expectPage(all);
+      expect(all.total).toBeGreaterThan(20);
+      for (const event of all.items) {
+        expectShape(event, ["id", "at", "actor", "actorId", "action", "target", "targetType", "targetId", "organizationId", "ip"]);
+        expect(event.actor).toBeTypeOf("string");
+        expect(event.target).toBeTypeOf("string");
+        expect(event.at).toMatch(ISO);
+      }
+      // Newest first.
+      expect(all.items.map((e) => e.at)).toEqual([...all.items.map((e) => e.at)].sort().reverse());
+
+      // Every group the panel's "Kind of change" filter offers is accepted, and matches only its own actions.
+      for (const group of ["auth", "mailbox", "alias", "domain", "organization", "admin", "api_token", "queue", "setup"]) {
+        const page = await owner.api.audit({ action: `${group}.*`, pageSize: 100 });
+        expect(page.total, `events in ${group}.*`).toBeGreaterThan(0);
+        expect(page.items.every((e) => e.action.startsWith(`${group}.`))).toBe(true);
+      }
+      const exact = await owner.api.audit({ action: "mailbox.create" });
+      expect(exact.total).toBe(3);
+      expect(exact.items[0]).toMatchObject({ actor: OWNER.email, action: "mailbox.create", targetType: "mailbox", organizationId: firstOrg.id });
+
+      const recent = await owner.api.audit({ from: new Date(Date.now() - 3_600_000).toISOString(), to: new Date(Date.now() + 60_000).toISOString() });
+      expect(recent.total).toBe(all.total);
+      expect((await owner.api.audit({ to: new Date(Date.now() - 3_600_000).toISOString() })).total).toBe(0);
+      expect((await owner.api.audit({ q: "hana@example.org" })).total).toBeGreaterThan(0);
+
+      const badAction = await failure(owner.api.audit({ action: "Not An Action" }));
+      expect(badAction.status).toBe(400);
+      expect(badAction.fields.action).toMatch(/\S/);
+      const backwards = await failure(owner.api.audit({ from: new Date().toISOString(), to: new Date(Date.now() - 1000).toISOString() }));
+      expect(backwards.fields.from).toMatch(/\S/);
+    });
+
+    it("gives the dashboard its totals", async () => {
+      const overview = await owner.api.overview();
+      expectShape(overview, ["organizations", "domains", "mailboxes", "storageUsedMb", "usageUpdatedAt", "queueSize"]);
+      expect(overview).toMatchObject({ organizations: 2, domains: 1, mailboxes: 3, storageUsedMb: 1.5, queueSize: 1 });
+    });
+  });
+
+  describe("deleting", () => {
+    it("deletes a mailbox and takes it out of the aliases that pointed at it", async () => {
+      const deleted = await owner.api.mailboxes.remove(mailbox.id);
+      expectShape(deleted, ["ok", "mailKeptOnDisk", "maildir", "message"]);
+      // The mailbox goes; its mail does not, and the answer says where it still is.
+      expect(deleted).toMatchObject({ ok: true, mailKeptOnDisk: true, maildir: "example.org/hana/" });
+      expect(deleted.message).toContain("/var/vmail/example.org/hana/");
+      expect((await failure(owner.api.mailboxes.get(mailbox.id))).status).toBe(404);
+      const remaining = (await owner.api.aliases.list({ domainId: domain.id })).items;
+      expect(remaining.map((a) => [a.source, a.destinations])).toEqual([["sales@example.org", ["omar@example.org"]]]);
+    });
+
+    it("refuses to delete a domain that still has mailboxes or aliases unless forced", async () => {
+      const refused = await failure(owner.api.domains.remove(domain.id));
+      expect(refused.status).toBe(409);
+      expect(refused.code).toBe("domain_not_empty");
+      expect(refused.message).toMatch(/2 mailbox/);
+
+      const withDomain = await failure(owner.api.organizations.remove(firstOrg.id));
+      expect(withDomain.status).toBe(409);
+      expect(withDomain.code).toBe("organization_not_empty");
+
+      const deleted = await owner.api.domains.remove(domain.id, { force: true });
+      expectShape(deleted, ["ok", "mailKeptOnDisk", "maildir", "mailboxesDeleted", "message"]);
+      expect(deleted).toMatchObject({ ok: true, mailKeptOnDisk: true, maildir: "example.org/", mailboxesDeleted: 2 });
+      expect(deleted.message).toContain("/var/vmail/example.org/");
+      expect((await owner.api.mailboxes.list()).total).toBe(0);
+      expect((await owner.api.aliases.list()).total).toBe(0);
+    });
+
+    it("deletes an organisation once it is empty", async () => {
+      expect(await owner.api.organizations.remove(secondOrg.id)).toEqual({ ok: true });
+      expect((await owner.api.organizations.list()).items.map((o) => o.id)).toEqual([firstOrg.id]);
+    });
+
+    it("signs out, after which a call reports that the session has ended", async () => {
+      expect(await owner.api.auth.logout()).toEqual({ ok: true });
+      const error = await failure(owner.api.domains.list());
+      expect(error.status).toBe(401);
+      expect(owner.signedOut()).toBe(1);
+    });
+  });
+});

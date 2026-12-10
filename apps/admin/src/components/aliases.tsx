@@ -12,9 +12,9 @@ import { useScope } from "./shell";
 import { EmptyState } from "./states";
 import { FilterSelect, ListCard, type Column } from "./table";
 import { useToast } from "./toast";
-import { Button, FormError, IconButton, LinkButton, SelectField, TextAreaField, TextField } from "./ui";
+import { Badge, Button, FormError, IconButton, LinkButton, SelectField, Switch, TextAreaField, TextField } from "./ui";
 
-type AliasField = "domainId" | "source" | "destinations";
+type AliasField = "domainId" | "localPart" | "destinations";
 
 function AliasCreateForm({
   domains,
@@ -29,28 +29,34 @@ function AliasCreateForm({
 }) {
   const [domainId, setDomainId] = useState(fixedDomain?.id ?? (domains.length === 1 ? domains[0].id : ""));
   const [localPart, setLocalPart] = useState("");
+  const [catchAll, setCatchAll] = useState(false);
   const [destinations, setDestinations] = useState("");
   const [errors, setErrors] = useState<Partial<Record<AliasField, string>>>({});
   const create = useAction(api.aliases.create);
   const domain = fixedDomain ?? domains.find((d) => d.id === domainId);
+  // A catch-all is only offered where the domain's settings allow one.
+  const asCatchAll = catchAll && Boolean(domain?.catchAllEnabled);
 
   const submit = async () => {
     const checked = collect<AliasField>({
       domainId: domain ? null : "Choose the domain for this alias.",
-      source: checkLocalPart(localPart),
+      localPart: asCatchAll ? null : checkLocalPart(localPart),
       destinations: checkAddressList(destinations),
     });
     setErrors(checked.errors);
     if (!checked.ok || !domain) return;
     const result = await create.run({
       domainId: domain.id,
-      source: `${localPart.trim().toLowerCase()}@${domain.name}`,
+      // "*" is how the API is asked for a catch-all.
+      ...(asCatchAll ? { source: "*" } : { localPart: localPart.trim().toLowerCase() }),
       destinations: parseAddressList(destinations),
     });
     if (result.ok) onCreated(result.value);
   };
 
-  const fieldError = (field: AliasField) => errors[field] ?? create.error?.fields[field];
+  // The API reports a clash on `source` even when the local part was sent.
+  const fieldError = (field: AliasField) =>
+    errors[field] ?? create.error?.fields[field] ?? (field === "localPart" ? create.error?.fields.source : undefined);
 
   return (
     <form
@@ -67,31 +73,47 @@ function AliasCreateForm({
           value={domainId}
           onChange={setDomainId}
           placeholder="Choose a domain"
-          options={domains.map((d) => ({ value: d.id, label: d.name }))}
+          options={domains.map((d) => ({ value: d.id, label: d.displayName }))}
           error={fieldError("domainId")}
         />
       ) : null}
-      <TextField
-        label="Alias address"
-        value={localPart}
-        onChange={setLocalPart}
-        placeholder="sales"
-        suffix={domain ? `@${domain.name}` : "@ choose a domain"}
-        autoComplete="off"
-        autoCapitalize="none"
-        spellCheck={false}
-        error={fieldError("source")}
-        hint="Mail sent to this address is passed on. It has no inbox or password of its own."
-      />
+      {domain?.catchAllEnabled ? (
+        <Switch
+          label="Catch-all"
+          description={`Deliver mail for every address on ${domain.displayName} that does not exist. This attracts a lot of spam.`}
+          checked={catchAll}
+          onChange={setCatchAll}
+        />
+      ) : null}
+      {asCatchAll ? (
+        <FormError error={create.error?.fields.source ? { message: create.error.fields.source, fields: {} } : undefined} />
+      ) : (
+        <TextField
+          label="Alias address"
+          value={localPart}
+          onChange={setLocalPart}
+          placeholder="sales"
+          suffix={domain ? `@${domain.name}` : "@ choose a domain"}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+          error={fieldError("localPart")}
+          hint="Mail sent to this address is passed on. It has no inbox or password of its own."
+        />
+      )}
       <TextAreaField
         label="Deliver to"
         value={destinations}
         onChange={setDestinations}
         placeholder={`hana@${domain?.name ?? "example.org"}`}
         error={fieldError("destinations")}
-        hint="One or more full email addresses, one per line or separated by commas."
+        hint={
+          asCatchAll
+            ? "One or more mailboxes in this organisation, one address per line or separated by commas. A catch-all cannot deliver to another alias."
+            : "One or more mailboxes or aliases in this organisation, one address per line or separated by commas. Forwarding to addresses on other servers is not available yet."
+        }
       />
-      <FormError error={create.error} known={["domainId", "source", "destinations"]} />
+      <FormError error={create.error} known={["domainId", "localPart", "source", "destinations"]} />
       <div className="flex flex-wrap gap-2">
         <Button type="submit" busy={create.busy}>
           Create alias
@@ -102,6 +124,11 @@ function AliasCreateForm({
       </div>
     </form>
   );
+}
+
+/** A catch-all is stored as "@domain"; say what it is instead. */
+function aliasLabel(alias: Alias): string {
+  return alias.catchAll ? `every other address ${alias.source}` : alias.source;
 }
 
 /** The alias list with creation and deletion. With `domain` set it is limited to that domain. */
@@ -133,7 +160,10 @@ export function AliasesPanel({ domain }: { domain?: Domain }) {
       header: "Alias",
       cell: (alias) => (
         <div className="min-w-0">
-          <p className="max-w-[64vw] truncate font-semibold sm:max-w-xs">{alias.source}</p>
+          <p className="flex max-w-[64vw] items-center gap-2 font-semibold sm:max-w-xs">
+            <span className="truncate">{aliasLabel(alias)}</span>
+            {alias.catchAll ? <Badge tone="warn">Catch-all</Badge> : null}
+          </p>
           <ul className="mt-1 flex flex-col gap-0.5 text-[0.8125rem] text-muted md:hidden">
             {alias.destinations.map((destination) => (
               <li key={destination} className="flex max-w-[64vw] items-center gap-1.5">
@@ -163,7 +193,7 @@ export function AliasesPanel({ domain }: { domain?: Domain }) {
       id: "actions",
       header: "Delete",
       align: "right",
-      cell: (alias) => <IconButton icon={Trash2} tone="danger" label={`Delete alias ${alias.source}`} onClick={() => setDeleting(alias)} />,
+      cell: (alias) => <IconButton icon={Trash2} tone="danger" label={`Delete alias ${aliasLabel(alias)}`} onClick={() => setDeleting(alias)} />,
     },
   ];
 
@@ -187,7 +217,7 @@ export function AliasesPanel({ domain }: { domain?: Domain }) {
                   setDomainFilter(value);
                   controls.setPage(1);
                 }}
-                options={[{ value: "", label: "All domains" }, ...domains.map((d) => ({ value: d.id, label: d.name }))]}
+                options={[{ value: "", label: "All domains" }, ...domains.map((d) => ({ value: d.id, label: d.displayName }))]}
               />
             ) : null}
             <Button icon={Plus} className="ml-auto" onClick={() => setCreating(true)} disabled={noDomains}>
@@ -238,7 +268,7 @@ export function AliasesPanel({ domain }: { domain?: Domain }) {
               onCancel={() => setCreating(false)}
               onCreated={(alias) => {
                 setCreating(false);
-                toast(`${alias.source} was created.`);
+                toast(`${aliasLabel(alias)} was created.`);
                 list.reload();
               }}
             />
@@ -254,11 +284,12 @@ export function AliasesPanel({ domain }: { domain?: Domain }) {
         onConfirm={async () => {
           if (!deleting) return;
           await api.aliases.remove(deleting.id);
-          toast(`${deleting.source} was deleted.`);
+          toast(`${aliasLabel(deleting)} was deleted.`);
           list.reload();
         }}
       >
-        Mail sent to <strong>{deleting?.source}</strong> will be rejected from now on. The mailboxes it delivered to are not affected.
+        Mail sent to <strong>{deleting ? aliasLabel(deleting) : ""}</strong> will be rejected from now on. The mailboxes it delivered to
+        are not affected.
       </ConfirmDialog>
     </>
   );

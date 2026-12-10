@@ -1,6 +1,7 @@
 "use client";
 
-import { Info, Pencil, Plus, ShieldCheck, ShieldOff, Trash2, Users } from "lucide-react";
+import Link from "next/link";
+import { Ban, CircleCheck, Info, Plus, Settings2, ShieldCheck, ShieldOff, Trash2, Users } from "lucide-react";
 import { useId, useState } from "react";
 import { useAuth, useMe } from "@/components/auth";
 import { ConfirmDialog, Dialog } from "@/components/dialog";
@@ -8,14 +9,76 @@ import { useScope } from "@/components/shell";
 import { DeniedState, EmptyState, LoadingState } from "@/components/states";
 import { ListCard, type Column } from "@/components/table";
 import { useToast } from "@/components/toast";
-import { Badge, Button, Card, FormError, IconButton, Notice, PageHeader, PasswordField, SelectField, TextField } from "@/components/ui";
+import {
+  Badge,
+  Button,
+  Card,
+  CopyValue,
+  FormError,
+  IconButton,
+  Notice,
+  PageHeader,
+  PasswordField,
+  SelectField,
+  Switch,
+  TextField,
+} from "@/components/ui";
 import { api } from "@/lib/api";
-import type { Admin, Organization, Role, RoleGrant } from "@/lib/api/types";
+import type { Admin, Organization, Role, RoleGrant, RoleInput } from "@/lib/api/types";
+import { relativeTime } from "@/lib/format";
 import { useAction, useListControls, useQuery } from "@/lib/hooks";
 import { ROLE_HELP, ROLE_LABEL, can, describeRoles, isOwner } from "@/lib/permissions";
 import { checkEmail, checkPassword, collect, required } from "@/lib/validate";
 
-type Field = "name" | "email" | "password" | "organizationId" | "domainIds";
+/**
+ * The form offers one kind of role at a time: owner, administrator of one
+ * organisation, or administrator of chosen domains in one organisation. The
+ * API stores one grant per organisation or domain; these two functions
+ * translate between the two.
+ */
+interface RoleChoice {
+  role: Role;
+  organizationId: string;
+  domainIds: string[];
+}
+
+function choiceFromGrants(grants: RoleGrant[], fallbackOrganizationId: string): RoleChoice {
+  if (grants.some((g) => g.role === "owner")) return { role: "owner", organizationId: fallbackOrganizationId, domainIds: [] };
+  const org = grants.find((g) => g.role === "org_admin");
+  if (org) return { role: "org_admin", organizationId: org.organizationId ?? fallbackOrganizationId, domainIds: [] };
+  const domains = grants.filter((g) => g.role === "domain_admin");
+  if (domains.length > 0) {
+    return {
+      role: "domain_admin",
+      organizationId: domains[0].organizationId ?? fallbackOrganizationId,
+      domainIds: domains.map((g) => g.domainId).filter((id): id is string => Boolean(id)),
+    };
+  }
+  return { role: "org_admin", organizationId: fallbackOrganizationId, domainIds: [] };
+}
+
+function grantsFromChoice(choice: RoleChoice): RoleInput[] {
+  if (choice.role === "owner") return [{ role: "owner" }];
+  if (choice.role === "org_admin") return [{ role: "org_admin", organizationId: choice.organizationId }];
+  return choice.domainIds.map((domainId) => ({ role: "domain_admin", domainId }));
+}
+
+/** True when the stored grants are exactly what the form can express, so saving them back changes nothing. */
+function isSimple(grants: RoleGrant[]): boolean {
+  if (grants.length === 0) return true;
+  const kinds = new Set(grants.map((g) => g.role));
+  if (kinds.size > 1) return false;
+  if (kinds.has("owner")) return true;
+  if (kinds.has("org_admin")) return grants.length === 1;
+  return new Set(grants.map((g) => g.organizationId)).size === 1;
+}
+
+function sameChoice(a: RoleChoice, b: RoleChoice): boolean {
+  if (a.role !== b.role) return false;
+  if (a.role === "owner") return true;
+  if (a.organizationId !== b.organizationId) return false;
+  return a.role === "org_admin" || [...a.domainIds].sort().join() === [...b.domainIds].sort().join();
+}
 
 function DomainChecklist({
   organizationId,
@@ -56,13 +119,16 @@ function DomainChecklist({
                     onChange={() => onChange(checked ? selected.filter((id) => id !== domain.id) : [...selected, domain.id])}
                     className="size-4 accent-[var(--brand)]"
                   />
-                  <span className="min-w-0 truncate">{domain.name}</span>
+                  <span className="min-w-0 truncate">{domain.displayName}</span>
                 </label>
               </li>
             );
           })}
         </ul>
       )}
+      {domains.data && domains.data.total > domains.data.items.length ? (
+        <p className="mt-1.5 text-sm text-muted">Only the first {domains.data.items.length} domains of this organisation are listed.</p>
+      ) : null}
       {error ? (
         <p id={`${groupId}-error`} className="mt-1.5 text-sm text-danger" role="alert">
           {error}
@@ -72,55 +138,101 @@ function DomainChecklist({
   );
 }
 
-function AdminForm({
-  admin,
+function RoleFields({
+  choice,
+  onChange,
   organizations,
   allowOwner,
-  onSaved,
-  onCancel,
+  errors,
 }: {
-  /** The administrator being edited, or undefined to create one. */
-  admin?: Admin;
+  choice: RoleChoice;
+  onChange: (choice: RoleChoice) => void;
   organizations: Organization[];
   allowOwner: boolean;
-  onSaved: (admin: Admin, created: boolean) => void;
+  errors: { organizationId?: string; domainIds?: string };
+}) {
+  const options: Role[] = allowOwner ? ["owner", "org_admin", "domain_admin"] : ["org_admin", "domain_admin"];
+  return (
+    <>
+      <SelectField
+        label="Role"
+        value={choice.role}
+        onChange={(value) => onChange({ ...choice, role: value as Role })}
+        options={options.map((option) => ({ value: option, label: ROLE_LABEL[option] }))}
+        hint={ROLE_HELP[choice.role]}
+      />
+      {choice.role !== "owner" ? (
+        <SelectField
+          label="Organisation"
+          value={choice.organizationId}
+          onChange={(value) => onChange({ ...choice, organizationId: value, domainIds: [] })}
+          placeholder="Choose an organisation"
+          options={organizations.map((org) => ({ value: org.id, label: org.name }))}
+          error={errors.organizationId}
+        />
+      ) : null}
+      {choice.role === "domain_admin" ? (
+        <DomainChecklist
+          organizationId={choice.organizationId}
+          selected={choice.domainIds}
+          onChange={(domainIds) => onChange({ ...choice, domainIds })}
+          error={errors.domainIds}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function checkChoice(choice: RoleChoice) {
+  return {
+    organizationId: choice.role === "owner" || choice.organizationId ? null : "Choose an organisation.",
+    domainIds: choice.role !== "domain_admin" || choice.domainIds.length > 0 ? null : "Choose at least one domain.",
+  };
+}
+
+type CreateField = "name" | "email" | "password" | "organizationId" | "domainIds";
+
+function CreateAdminForm({
+  organizations,
+  allowOwner,
+  onCreated,
+  onCancel,
+}: {
+  organizations: Organization[];
+  allowOwner: boolean;
+  onCreated: (admin: Admin) => void;
   onCancel: () => void;
 }) {
-  const first = admin?.roles[0];
-  const roleOptions: Role[] = allowOwner ? ["owner", "org_admin", "domain_admin"] : ["org_admin", "domain_admin"];
-  const [name, setName] = useState(admin?.name ?? "");
-  const [email, setEmail] = useState(admin?.email ?? "");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState<Role>(first && roleOptions.includes(first.role) ? first.role : "org_admin");
-  const [organizationId, setOrganizationId] = useState(first?.organizationId ?? (organizations.length === 1 ? organizations[0].id : ""));
-  const [domainIds, setDomainIds] = useState<string[]>(first?.domainIds ?? []);
-  const [errors, setErrors] = useState<Partial<Record<Field, string>>>({});
-
-  const save = useAction(async (roles: RoleGrant[]) =>
-    admin
-      ? api.admins.update(admin.id, { name: name.trim(), roles })
-      : api.admins.create({ name: name.trim(), email: email.trim().toLowerCase(), password, roles }),
-  );
+  const [choice, setChoice] = useState<RoleChoice>({
+    role: "org_admin",
+    organizationId: organizations.length === 1 ? organizations[0].id : "",
+    domainIds: [],
+  });
+  const [errors, setErrors] = useState<Partial<Record<CreateField, string>>>({});
+  const create = useAction(api.admins.create);
 
   const submit = async () => {
-    const checked = collect<Field>({
+    const checked = collect<CreateField>({
       name: required(name, "their name"),
-      email: admin ? null : checkEmail(email, "their email address"),
-      password: admin ? null : checkPassword(password),
-      organizationId: role === "owner" || organizationId ? null : "Choose an organisation.",
-      domainIds: role !== "domain_admin" || domainIds.length > 0 ? null : "Choose at least one domain.",
+      email: checkEmail(email, "their email address"),
+      password: checkPassword(password),
+      ...checkChoice(choice),
     });
     setErrors(checked.errors);
     if (!checked.ok) return;
-    const grant: RoleGrant =
-      role === "owner"
-        ? { role, organizationId: null, domainIds: [] }
-        : { role, organizationId, domainIds: role === "domain_admin" ? domainIds : [] };
-    const result = await save.run([grant]);
-    if (result.ok) onSaved(result.value, !admin);
+    const result = await create.run({
+      name: name.trim(),
+      email: email.trim().toLowerCase(),
+      password,
+      roles: grantsFromChoice(choice),
+    });
+    if (result.ok) onCreated(result.value);
   };
 
-  const fieldError = (field: Field) => errors[field] ?? save.error?.fields[field];
+  const fieldError = (field: "name" | "email" | "password") => errors[field] ?? create.error?.fields[field];
 
   return (
     <form
@@ -131,67 +243,247 @@ function AdminForm({
         void submit();
       }}
     >
-      {admin && admin.roles.length > 1 ? (
-        <Notice tone="warn" icon={Info} title="This administrator has more than one role">
-          Saving replaces all of them with the single role chosen below.
-        </Notice>
-      ) : null}
       <TextField label="Name" value={name} onChange={setName} autoComplete="off" error={fieldError("name")} />
       <TextField
         label="Email address"
         type="email"
         value={email}
         onChange={setEmail}
-        disabled={Boolean(admin)}
         autoComplete="off"
         autoCapitalize="none"
         spellCheck={false}
         error={fieldError("email")}
-        hint={admin ? "The sign-in address cannot be changed. Create a new administrator instead." : "They sign in to this panel with it."}
+        hint="They sign in to this panel with it. It cannot be changed later."
       />
-      {!admin ? (
-        <PasswordField
-          label="Password"
-          value={password}
-          onChange={setPassword}
-          canGenerate
-          error={fieldError("password")}
-          hint="At least 12 characters. Pass it on safely; it is not shown again after you save."
-        />
-      ) : null}
-      <SelectField
-        label="Role"
-        value={role}
-        onChange={(value) => setRole(value as Role)}
-        options={roleOptions.map((option) => ({ value: option, label: ROLE_LABEL[option] }))}
-        hint={ROLE_HELP[role]}
+      <PasswordField
+        label="Password"
+        value={password}
+        onChange={setPassword}
+        canGenerate
+        error={fieldError("password")}
+        hint="At least 10 characters. Pass it on safely; it is not shown again after you save."
       />
-      {role !== "owner" ? (
-        <SelectField
-          label="Organisation"
-          value={organizationId}
-          onChange={(value) => {
-            setOrganizationId(value);
-            setDomainIds([]);
-          }}
-          placeholder="Choose an organisation"
-          options={organizations.map((org) => ({ value: org.id, label: org.name }))}
-          error={fieldError("organizationId")}
-        />
-      ) : null}
-      {role === "domain_admin" ? (
-        <DomainChecklist organizationId={organizationId} selected={domainIds} onChange={setDomainIds} error={fieldError("domainIds")} />
-      ) : null}
-      <FormError error={save.error} known={["name", "email", "password", "organizationId", "domainIds"]} />
+      <RoleFields choice={choice} onChange={setChoice} organizations={organizations} allowOwner={allowOwner} errors={errors} />
+      {/* The API reports role problems under "roles", which has no single field here, so it is listed with the message. */}
+      <FormError error={create.error} known={["name", "email", "password"]} />
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" busy={save.busy}>
-          {admin ? "Save changes" : "Add administrator"}
+        <Button type="submit" busy={create.busy}>
+          Add administrator
         </Button>
-        <Button variant="ghost" onClick={onCancel} disabled={save.busy}>
+        <Button variant="ghost" onClick={onCancel} disabled={create.busy}>
           Cancel
         </Button>
       </div>
     </form>
+  );
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="border-t border-line pt-5 first:border-t-0 first:pt-0">
+      <h3 className="label mb-3.5 text-[0.6875rem] text-muted">{title}</h3>
+      <div className="flex flex-col gap-4">{children}</div>
+    </section>
+  );
+}
+
+/** Everything that can be done to one administrator. Your own account only offers your name here. */
+function AdminManager({
+  admin,
+  isSelf,
+  organizations,
+  allowOwner,
+  onChanged,
+}: {
+  admin: Admin;
+  isSelf: boolean;
+  organizations: Organization[];
+  allowOwner: boolean;
+  onChanged: (admin: Admin) => void;
+}) {
+  const toast = useToast();
+  const label = admin.name || admin.email;
+  const initialChoice = choiceFromGrants(admin.roles, organizations.length === 1 ? organizations[0].id : "");
+
+  const [name, setName] = useState(admin.name);
+  const [choice, setChoice] = useState<RoleChoice>(initialChoice);
+  const [errors, setErrors] = useState<Partial<Record<"name" | "organizationId" | "domainIds", string>>>({});
+  const [password, setPassword] = useState("");
+  const [passwordError, setPasswordError] = useState<string | undefined>();
+  const [passwordSet, setPasswordSet] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+
+  const save = useAction(api.admins.update);
+  const toggle = useAction(api.admins.update);
+  const setNewPassword = useAction(api.admins.update);
+
+  const simple = isSimple(admin.roles);
+  const rolesChanged = !simple || !sameChoice(choice, initialChoice);
+
+  const saveDetails = async () => {
+    const checked = collect({
+      name: required(name, "their name"),
+      ...(isSelf ? { organizationId: null, domainIds: null } : checkChoice(choice)),
+    });
+    setErrors(checked.errors);
+    if (!checked.ok) return;
+    const result = await save.run(admin.id, {
+      name: name.trim(),
+      // Roles are only sent when they really change: changing them signs the person out everywhere.
+      ...(!isSelf && rolesChanged ? { roles: grantsFromChoice(choice) } : {}),
+    });
+    if (result.ok) {
+      onChanged(result.value);
+      toast(`Changes to ${label} saved.`);
+    }
+  };
+
+  const setDisabled = async (disabled: boolean) => {
+    const result = await toggle.run(admin.id, { disabled });
+    if (result.ok) {
+      onChanged(result.value);
+      toast(disabled ? `${label} can no longer sign in.` : `${label} can sign in again.`);
+    }
+  };
+
+  const changePassword = async () => {
+    const problem = checkPassword(password);
+    setPasswordError(problem ?? undefined);
+    setPasswordSet(false);
+    if (problem) return;
+    const result = await setNewPassword.run(admin.id, { password });
+    if (result.ok) {
+      onChanged(result.value);
+      setPasswordSet(true);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-5">
+      <Section title={isSelf ? "Your details" : "Details and role"}>
+        <form
+          noValidate
+          className="flex flex-col gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void saveDetails();
+          }}
+        >
+          <TextField label="Name" value={name} onChange={setName} autoComplete="off" error={errors.name ?? save.error?.fields.name} />
+          {isSelf ? (
+            <Notice tone="neutral" icon={Info}>
+              You cannot change your own role, turn off your own account or delete it. Another administrator has to do that. Your
+              password and two-step sign-in are on the{" "}
+              <Link href="/account" className="font-semibold text-brand-text hover:underline">
+                Account security
+              </Link>{" "}
+              page.
+            </Notice>
+          ) : (
+            <>
+              {!simple ? (
+                <Notice tone="warn" icon={Info} title="This administrator has a mix of roles">
+                  {describeRoles(admin.roles, (id) => organizations.find((org) => org.id === id)?.name)}. Saving replaces all of them
+                  with the single role chosen below.
+                </Notice>
+              ) : null}
+              <RoleFields choice={choice} onChange={setChoice} organizations={organizations} allowOwner={allowOwner} errors={errors} />
+              {rolesChanged ? (
+                <p className="prose-body text-sm text-muted">Changing the role signs {label} out everywhere; they sign in again with the new access.</p>
+              ) : null}
+            </>
+          )}
+          <FormError error={save.error} known={["name"]} />
+          <div>
+            <Button type="submit" variant="outline" busy={save.busy}>
+              Save changes
+            </Button>
+          </div>
+        </form>
+      </Section>
+
+      {isSelf ? null : (
+        <>
+          <Section title="Sign-in">
+            <Switch
+              label="Can sign in"
+              description="Turn off to lock this person out without deleting their account. They are signed out at once and their API tokens stop working."
+              checked={!admin.disabled}
+              busy={toggle.busy}
+              onChange={(value) => void setDisabled(!value)}
+            />
+            <FormError error={toggle.error} />
+          </Section>
+
+          <Section title="Two-step sign-in">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="prose-body min-w-0 flex-1 basis-56 text-sm text-muted">
+                {admin.mfaEnabled
+                  ? "On. If they have lost their phone and their recovery codes, reset it so they can sign in with their password and set it up again."
+                  : "Off. Only they can turn it on, from their own Account security page."}
+              </p>
+              {admin.mfaEnabled ? (
+                <Button variant="danger-outline" icon={ShieldOff} onClick={() => setConfirmReset(true)}>
+                  Reset two-step sign-in
+                </Button>
+              ) : null}
+            </div>
+          </Section>
+
+          <Section title="Password">
+            <form
+              noValidate
+              className="flex flex-col gap-4"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void changePassword();
+              }}
+            >
+              <PasswordField
+                label="New password"
+                value={password}
+                onChange={(value) => {
+                  setPassword(value);
+                  setPasswordSet(false);
+                }}
+                canGenerate
+                error={passwordError ?? setNewPassword.error?.fields.password}
+                hint="For someone who has forgotten theirs. The old password stops working and they are signed out everywhere."
+              />
+              <FormError error={setNewPassword.error} known={["password"]} />
+              {passwordSet ? (
+                <Notice tone="pass" icon={CircleCheck} title="Password changed">
+                  Copy it now and pass it on safely. It is not shown again.
+                  <div className="mt-3">
+                    <CopyValue label="New password" value={password} />
+                  </div>
+                </Notice>
+              ) : null}
+              <div>
+                <Button type="submit" variant="outline" busy={setNewPassword.busy}>
+                  Set new password
+                </Button>
+              </div>
+            </form>
+          </Section>
+        </>
+      )}
+
+      <ConfirmDialog
+        open={confirmReset}
+        onClose={() => setConfirmReset(false)}
+        title="Reset two-step sign-in?"
+        confirmLabel="Reset two-step sign-in"
+        onConfirm={async () => {
+          onChanged(await api.admins.update(admin.id, { resetMfa: true }));
+          toast(`Two-step sign-in was removed from ${label}.`);
+        }}
+      >
+        <strong>{label}</strong> ({admin.email}) will be able to sign in with their password alone until they set two-step sign-in up
+        again. Their authenticator code and recovery codes stop working, and they are signed out everywhere. Only do this if you are sure
+        the request really comes from them.
+      </ConfirmDialog>
+    </div>
   );
 }
 
@@ -203,11 +495,17 @@ export default function AdminsPage() {
   const allowed = can(me.roles, "admins");
   const controls = useListControls();
   const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState<Admin | null>(null);
+  const [managingId, setManagingId] = useState<string | null>(null);
+  const [managed, setManaged] = useState<Admin | null>(null);
   const [deleting, setDeleting] = useState<Admin | null>(null);
 
   const params = { page: controls.page, pageSize: controls.pageSize, q: controls.q || undefined };
   const list = useQuery(allowed ? `admins:${JSON.stringify(params)}` : null, () => api.admins.list(params));
+  const current = managed && managed.id === managingId ? managed : (list.data?.items.find((a) => a.id === managingId) ?? null);
+  const open = (admin: Admin) => {
+    setManaged(null);
+    setManagingId(admin.id);
+  };
 
   const columns: Column<Admin>[] = [
     {
@@ -215,9 +513,16 @@ export default function AdminsPage() {
       header: "Administrator",
       cell: (admin) => (
         <div className="min-w-0">
-          <p className="flex max-w-[60vw] items-center gap-2 font-semibold sm:max-w-xs">
-            <span className="truncate">{admin.name || admin.email}</span>
+          <p className="flex max-w-[60vw] flex-wrap items-center gap-2 font-semibold sm:max-w-xs">
+            <button type="button" onClick={() => open(admin)} className="truncate rounded text-left hover:text-brand-text">
+              {admin.name || admin.email}
+            </button>
             {admin.id === me.admin.id ? <Badge tone="brand">You</Badge> : null}
+            {admin.disabled ? (
+              <Badge tone="danger" icon={Ban}>
+                Turned off
+              </Badge>
+            ) : null}
           </p>
           <p className="max-w-[60vw] truncate text-[0.8125rem] text-muted sm:max-w-xs">{admin.email}</p>
           <p className="mt-1 text-[0.8125rem] text-muted md:hidden">{describeRoles(admin.roles, orgName)}</p>
@@ -241,12 +546,18 @@ export default function AdminsPage() {
         ),
     },
     {
+      id: "lastLogin",
+      header: "Last signed in",
+      hideBelow: "lg",
+      cell: (admin) => <span className="whitespace-nowrap text-muted">{admin.lastLoginAt ? relativeTime(admin.lastLoginAt) : "Never"}</span>,
+    },
+    {
       id: "actions",
       header: "Actions",
       align: "right",
       cell: (admin) => (
         <span className="inline-flex items-center gap-1">
-          <IconButton icon={Pencil} label={`Edit ${admin.name || admin.email}`} onClick={() => setEditing(admin)} />
+          <IconButton icon={Settings2} label={`Manage ${admin.name || admin.email}`} onClick={() => open(admin)} />
           {admin.id === me.admin.id ? null : (
             <IconButton icon={Trash2} tone="danger" label={`Remove ${admin.name || admin.email}`} onClick={() => setDeleting(admin)} />
           )}
@@ -291,11 +602,11 @@ export default function AdminsPage() {
 
       <Dialog open={creating} onClose={() => setCreating(false)} title="Add an administrator">
         {creating ? (
-          <AdminForm
+          <CreateAdminForm
             organizations={organizations}
             allowOwner={isOwner(me.roles)}
             onCancel={() => setCreating(false)}
-            onSaved={(admin) => {
+            onCreated={(admin) => {
               setCreating(false);
               toast(`${admin.name || admin.email} can now sign in.`);
               list.reload();
@@ -304,19 +615,23 @@ export default function AdminsPage() {
         ) : null}
       </Dialog>
 
-      <Dialog open={editing !== null} onClose={() => setEditing(null)} title={editing ? `Edit ${editing.name || editing.email}` : "Edit"}>
-        {editing ? (
-          <AdminForm
-            key={editing.id}
-            admin={editing}
+      <Dialog
+        open={current !== null}
+        onClose={() => setManagingId(null)}
+        title={current ? current.name || current.email : "Administrator"}
+        description={current?.email}
+      >
+        {current ? (
+          <AdminManager
+            key={current.id}
+            admin={current}
+            isSelf={current.id === me.admin.id}
             organizations={organizations}
             allowOwner={isOwner(me.roles)}
-            onCancel={() => setEditing(null)}
-            onSaved={(admin) => {
-              setEditing(null);
-              toast(`Changes to ${admin.name || admin.email} saved.`);
+            onChanged={(admin) => {
+              setManaged(admin);
               list.reload();
-              // Editing yourself can change your own name or role.
+              // Your own name is shown in the top bar.
               if (admin.id === me.admin.id) void refresh();
             }}
           />
@@ -336,7 +651,7 @@ export default function AdminsPage() {
         }}
       >
         <strong>{deleting?.name || deleting?.email}</strong> ({deleting?.email}) will be signed out and will no longer be able to open this
-        panel. Mailboxes and domains are not affected.
+        panel. Their API tokens stop working. Mailboxes and domains are not affected.
       </ConfirmDialog>
     </>
   );

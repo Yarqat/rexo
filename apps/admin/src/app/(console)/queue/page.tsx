@@ -7,12 +7,20 @@ import { ConfirmDialog } from "@/components/dialog";
 import { DeniedState, EmptyState } from "@/components/states";
 import { ListCard, type Column } from "@/components/table";
 import { useToast } from "@/components/toast";
-import { Button, Card, IconButton, PageHeader } from "@/components/ui";
+import { Badge, Button, Card, IconButton, PageHeader } from "@/components/ui";
 import { api } from "@/lib/api";
 import type { QueueItem } from "@/lib/api/types";
 import { formatBytes, formatDateTime, relativeTime } from "@/lib/format";
 import { useAction, useListControls, useQuery } from "@/lib/hooks";
 import { can } from "@/lib/permissions";
+
+/** Postfix's queue names in plain words. */
+const QUEUE_LABEL: Record<string, string> = {
+  active: "Being sent now",
+  deferred: "Waiting to retry",
+  hold: "On hold",
+  incoming: "Just arrived",
+};
 
 function Recipients({ item }: { item: QueueItem }) {
   if (item.recipients.length === 0) return <span className="text-muted">Unknown</span>;
@@ -21,8 +29,8 @@ function Recipients({ item }: { item: QueueItem }) {
       {item.recipients.map((recipient, index) => (
         <li key={`${recipient.address}:${index}`} className="min-w-0">
           <span className="block max-w-[60vw] truncate sm:max-w-[16rem]">{recipient.address}</span>
-          {recipient.reason ? (
-            <span className="prose-body block max-w-[60vw] break-words text-[0.8125rem] text-warn sm:max-w-xs">{recipient.reason}</span>
+          {recipient.delayReason ? (
+            <span className="prose-body block max-w-[60vw] break-words text-[0.8125rem] text-warn sm:max-w-xs">{recipient.delayReason}</span>
           ) : null}
         </li>
       ))}
@@ -67,7 +75,12 @@ export default function QueuePage() {
       header: "Message",
       cell: (item) => (
         <div className="min-w-0">
-          <p className="font-mono text-[0.8125rem] font-semibold">{item.id}</p>
+          <p className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-[0.8125rem] font-semibold">{item.id}</span>
+            <Badge tone={item.queueName === "active" ? "brand" : item.queueName === "hold" ? "danger" : "neutral"}>
+              {QUEUE_LABEL[item.queueName] ?? item.queueName}
+            </Badge>
+          </p>
           <p className="mt-0.5 max-w-[60vw] truncate text-[0.8125rem] text-muted sm:max-w-[15rem]">
             From {item.sender || "the mail system"}
           </p>
@@ -89,7 +102,7 @@ export default function QueuePage() {
         </span>
       ),
     },
-    { id: "size", header: "Size", hideBelow: "lg", cell: (item) => <span className="nums whitespace-nowrap text-muted">{formatBytes(item.sizeBytes)}</span> },
+    { id: "size", header: "Size", hideBelow: "lg", cell: (item) => <span className="nums whitespace-nowrap text-muted">{formatBytes(item.size)}</span> },
     {
       id: "actions",
       header: "Actions",
@@ -141,6 +154,7 @@ export default function QueuePage() {
           rowKey={(item) => item.id}
           caption="Messages waiting in the mail queue"
           searchLabel="Search by ID, sender or recipient"
+          // Oldest first, as the API sorts it: the messages that have waited longest come first.
           empty={
             <EmptyState icon={CircleCheck} tone="pass" title="The queue is empty">
               Every message has been delivered or handed on. Nothing is waiting.

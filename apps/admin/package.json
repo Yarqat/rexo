@@ -5,13 +5,14 @@
   "packageManager": "pnpm@10.33.2",
   "scripts": {
     "dev": "next dev --port 3100",
-    "dev:mock": "REXO_API_PROXY=http://127.0.0.1:4010 next dev --port 3100",
-    "mock": "node mock/server.mjs",
+    "api:throwaway": "node test/contract/stack.mjs",
     "build": "next build",
     "start": "next start --port 3000",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run && vitest run --config vitest.contract.config.mts",
+    "test:unit": "vitest run",
+    "test:contract": "vitest run --config vitest.contract.config.mts",
     "lock:docker": "pnpm install --ignore-workspace --lockfile-only && mv pnpm-lock.yaml pnpm-lock.docker.yaml"
   },
   "dependencies": {

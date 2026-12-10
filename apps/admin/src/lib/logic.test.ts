@@ -1,6 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { RoleGrant } from "./api/types";
-import { dayBoundary, formatBytes, formatMb, formatQuota, plural, quotaLevel, quotaPercent, relativeTime } from "./format";
+import {
+  dayBoundary,
+  formatBytes,
+  formatMb,
+  formatQuota,
+  formatUsedMb,
+  measuredLabel,
+  plural,
+  quotaLevel,
+  quotaPercent,
+  relativeTime,
+} from "./format";
 import { clampPage, pageCount, rangeLabel } from "./pagination";
 import { can, describeRoles, highestRole, isActivePath, isOwner, safeNext, visibleNav } from "./permissions";
 import { groupSecret, parseOtpAuthUrl, qrMatrix } from "./qr";
@@ -11,9 +22,11 @@ import {
   checkLocalPart,
   checkPassword,
   checkQuotaMb,
+  checkSecondFactor,
   checkTotp,
   collect,
   generatePassword,
+  isRecoveryCode,
   normaliseDomainName,
   parseAddressList,
 } from "./validate";
@@ -54,6 +67,14 @@ describe("format", () => {
   it("treats a quota of 0 as no limit", () => {
     expect(formatQuota(0)).toBe("No limit");
     expect(quotaPercent(500, 0)).toBeNull();
+    // Not measured is not the same as empty.
+    expect(quotaPercent(null, 1024)).toBeNull();
+    expect(formatUsedMb(null)).toBe("Not measured yet");
+    expect(formatUsedMb(0)).toBe("0 MB");
+    expect(formatUsedMb(1536)).toBe("1.5 GB");
+    const now = new Date("2026-12-11T12:00:00Z");
+    expect(measuredLabel("2026-12-11T11:56:00Z", now)).toBe("measured 4 minutes ago");
+    expect(measuredLabel(null, now)).toBe("");
     expect(quotaPercent(512, 1024)).toBe(50);
     expect(quotaPercent(5000, 1024)).toBe(100);
     expect(quotaLevel(null)).toBe("ok");
@@ -101,10 +122,13 @@ describe("validation", () => {
   });
   it("checks the part before the @", () => {
     expect(checkLocalPart("hana")).toBeNull();
-    expect(checkLocalPart("li.wei+news")).toBeNull();
+    expect(checkLocalPart("li.wei_2-b")).toBeNull();
+    // The API does not allow plus signs in addresses on this server.
+    expect(checkLocalPart("li.wei+news")).toMatch(/Use only/);
+    expect(checkLocalPart("hana-")).toMatch(/starting and ending/);
     expect(checkLocalPart("hana@example.org")).toMatch(/before the @/);
-    expect(checkLocalPart(".hana")).toMatch(/Dots/);
-    expect(checkLocalPart("ha..na")).toMatch(/Dots/);
+    expect(checkLocalPart(".hana")).toMatch(/starting and ending/);
+    expect(checkLocalPart("ha..na")).toMatch(/Use only/);
     expect(checkLocalPart("ha na")).toMatch(/Use only/);
     expect(checkLocalPart("")).toMatch(/Enter/);
   });
@@ -112,8 +136,14 @@ describe("validation", () => {
     expect(checkEmail("hana@example.org")).toBeNull();
     expect(checkEmail("hana@")).not.toBeNull();
     expect(checkEmail("hana@localhost")).toMatch(/after the @/);
-    expect(checkPassword("short")).toMatch(/at least 12/);
+    expect(checkPassword("short")).toMatch(/at least 10/);
     expect(checkPassword("correct horse battery")).toBeNull();
+    expect(checkPassword("aaaaaaaaaaaa")).toMatch(/too easy/);
+    expect(checkPassword("ab".repeat(40), "mailbox")).toMatch(/72 characters/);
+    expect(checkPassword("ab".repeat(40), "admin")).toMatch(/too easy/);
+    expect(checkPassword("abcd".repeat(51), "admin")).toMatch(/200 characters/);
+    // Multi-byte characters count as bytes for mailboxes, as bcrypt counts them.
+    expect(checkPassword("é".repeat(30) + "abcdefghijklmn", "mailbox")).toMatch(/72 characters/);
     expect(checkQuotaMb("0")).toBeNull();
     expect(checkQuotaMb("2048")).toBeNull();
     expect(checkQuotaMb("1.5")).not.toBeNull();
@@ -121,6 +151,13 @@ describe("validation", () => {
     expect(checkQuotaMb("")).not.toBeNull();
     expect(checkTotp("123 456")).toBeNull();
     expect(checkTotp("12345")).not.toBeNull();
+    expect(checkSecondFactor("123456")).toBeNull();
+    expect(checkSecondFactor("ABCDE-23456")).toBeNull();
+    expect(checkSecondFactor("abcde23456")).toBeNull();
+    expect(checkSecondFactor("ABCDE-2345")).not.toBeNull();
+    expect(isRecoveryCode("123456")).toBe(false);
+    expect(checkQuotaMb("1048576")).toBeNull();
+    expect(checkQuotaMb("1048577")).not.toBeNull();
   });
   it("splits and checks lists of addresses", () => {
     expect(parseAddressList("Hana@example.org, omar@example.org\nhana@example.org")).toEqual(["hana@example.org", "omar@example.org"]);
@@ -142,9 +179,13 @@ describe("validation", () => {
 });
 
 describe("permissions", () => {
-  const owner: RoleGrant[] = [{ role: "owner", organizationId: null, domainIds: [] }];
-  const orgAdmin: RoleGrant[] = [{ role: "org_admin", organizationId: "o1", domainIds: [] }];
-  const domainAdmin: RoleGrant[] = [{ role: "domain_admin", organizationId: "o1", domainIds: ["d1", "d2"] }];
+  const owner: RoleGrant[] = [{ role: "owner", organizationId: null, domainId: null }];
+  const orgAdmin: RoleGrant[] = [{ role: "org_admin", organizationId: "o1", domainId: null }];
+  // The API stores one grant per domain.
+  const domainAdmin: RoleGrant[] = [
+    { role: "domain_admin", organizationId: "o1", domainId: "d1" },
+    { role: "domain_admin", organizationId: "o1", domainId: "d2" },
+  ];
   const ids = (roles: RoleGrant[]) => visibleNav(roles).flatMap((section) => section.items.map((item) => item.id));
 
   it("shows the owner everything, in four or five sections", () => {
@@ -174,6 +215,8 @@ describe("permissions", () => {
     expect(describeRoles(owner, name)).toBe("Server owner");
     expect(describeRoles(orgAdmin, name)).toBe("Administrator of Example Trading Ltd");
     expect(describeRoles(domainAdmin, name)).toBe("Domain administrator (2 domains)");
+    expect(describeRoles([domainAdmin[0]], name)).toBe("Domain administrator (1 domain)");
+    expect(describeRoles([...orgAdmin, ...domainAdmin], name)).toBe("Administrator of Example Trading Ltd, Domain administrator (2 domains)");
     expect(describeRoles([], name)).toBe("No access yet");
   });
   it("marks the right menu item as current", () => {

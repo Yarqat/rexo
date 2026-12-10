@@ -114,15 +114,16 @@ export function isActivePath(pathname: string, href: string): boolean {
 /** One line describing what an administrator may reach, for lists. */
 export function describeRoles(roles: RoleGrant[], orgName: (id: string) => string | undefined): string {
   if (roles.length === 0) return "No access yet";
-  return roles
-    .map((grant) => {
-      if (grant.role === "owner") return ROLE_LABEL.owner;
-      const org = grant.organizationId ? orgName(grant.organizationId) : undefined;
-      if (grant.role === "org_admin") return org ? `Administrator of ${org}` : ROLE_LABEL.org_admin;
-      const n = grant.domainIds.length;
-      return `Domain administrator (${n} domain${n === 1 ? "" : "s"})`;
-    })
-    .join(", ");
+  if (roles.some((grant) => grant.role === "owner")) return ROLE_LABEL.owner;
+  const parts: string[] = [];
+  for (const grant of roles.filter((g) => g.role === "org_admin")) {
+    const org = grant.organizationId ? orgName(grant.organizationId) : undefined;
+    parts.push(org ? `Administrator of ${org}` : ROLE_LABEL.org_admin);
+  }
+  // A domain administrator holds one grant per domain; say how many.
+  const domains = roles.filter((g) => g.role === "domain_admin").length;
+  if (domains > 0) parts.push(`Domain administrator (${domains} domain${domains === 1 ? "" : "s"})`);
+  return parts.join(", ");
 }
 
 /** Only allows redirects back into the panel after sign-in, never to another site. */

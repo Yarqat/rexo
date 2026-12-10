@@ -116,14 +116,26 @@ describe("requests", () => {
 describe("error mapping", () => {
   it("reads the contract's error envelope, including field messages", async () => {
     const { fetchFn } = fakeFetch(() =>
-      json({ error: { code: "validation_failed", message: "Some details need fixing.", fields: { name: "This domain is already added." } } }, 422),
+      json(
+        {
+          error: {
+            code: "validation_failed",
+            message: "Some details need fixing.",
+            fields: { name: "This domain is already added." },
+            requestId: "req-123",
+          },
+        },
+        400,
+      ),
     );
     const http = createHttp({ baseUrl: "/api/v1", fetch: fetchFn, getCookies: () => "" });
     const error = await http.post("/domains", { body: {} }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ApiError);
     const apiError = error as ApiError;
-    expect(apiError.status).toBe(422);
+    expect(apiError.status).toBe(400);
     expect(apiError.code).toBe("validation_failed");
+    expect(apiError.requestId).toBe("req-123");
+    expect(apiError.fromApi).toBe(true);
     expect(apiError.message).toBe("Some details need fixing.");
     expect(apiError.fields).toEqual({ name: "This domain is already added." });
   });
@@ -151,6 +163,10 @@ describe("error mapping", () => {
     // A proxy answering for a stopped API is "unavailable", like no connection at all.
     expect([0, 502, 503, 504].every((status) => errorFromResponse(status, null).isUnavailable)).toBe(true);
     expect(errorFromResponse(500, null).isUnavailable).toBe(false);
+    // A 502 the API sends on purpose is the API working and explaining something else.
+    const queueDown = errorFromResponse(502, { error: { code: "queue_unavailable", message: "The mail queue could not be reached.", requestId: "r" } });
+    expect(queueDown.isUnavailable).toBe(false);
+    expect(queueDown.message).toBe("The mail queue could not be reached.");
   });
 
   it("turns a network failure into status 0", async () => {
@@ -173,10 +189,13 @@ describe("error mapping", () => {
     expect(error.code).toBe("bad_response");
   });
 
-  it("recognises 'a two-step code is needed' in each form the API might use", () => {
-    expect(errorFromResponse(401, { mfaRequired: true }).mfaRequired).toBe(true);
-    expect(errorFromResponse(401, { error: { code: "mfa_required", message: "Enter your code." } }).mfaRequired).toBe(true);
-    expect(errorFromResponse(401, { error: { code: "x", message: "m", mfaRequired: true } }).mfaRequired).toBe(true);
+  it("reads the two-step prompt the way the API sends it: mfaRequired beside the error", () => {
+    const needed = errorFromResponse(401, { mfaRequired: true, error: { code: "mfa_required", message: "Enter the code from your authenticator app.", requestId: "r" } });
+    expect(needed.mfaRequired).toBe(true);
+    expect(needed.code).toBe("mfa_required");
+    const wrong = errorFromResponse(401, { mfaRequired: true, error: { code: "invalid_mfa_code", message: "That code is not correct.", fields: { totp: "This code is not correct." }, requestId: "r" } });
+    expect(wrong.mfaRequired).toBe(true);
+    expect(wrong.fields.totp).toBe("This code is not correct.");
     expect(errorFromResponse(401, { error: { code: "invalid_credentials", message: "Wrong password." } }).mfaRequired).toBe(false);
     // Only a 401 can mean this.
     expect(errorFromResponse(200, { mfaRequired: true }).mfaRequired).toBe(false);

@@ -6,7 +6,11 @@
 
 export type Check = string | null;
 
-export const MIN_PASSWORD_LENGTH = 12;
+/** The API's own password rules (apps/api/src/auth/passwords.service.ts). */
+export const MIN_PASSWORD_LENGTH = 10;
+export const MAX_ADMIN_PASSWORD_LENGTH = 200;
+/** bcrypt, which mail apps sign in against, ignores everything after 72 bytes. */
+export const MAX_MAILBOX_PASSWORD_BYTES = 72;
 
 export function required(value: string, what: string): Check {
   return value.trim() ? null : `Enter ${what}.`;
@@ -34,15 +38,14 @@ export function checkDomainName(value: string): Check {
   return null;
 }
 
-/** The part of an address before the @ sign. */
+/** The part of an address before the @ sign, for a mailbox or alias on this server. */
 export function checkLocalPart(value: string): Check {
   const local = value.trim().toLowerCase();
   if (!local) return "Enter the first part of the address, for example hana.";
   if (local.includes("@")) return "Enter only the part before the @ sign.";
   if (local.length > 64) return "This is too long. Use 64 characters or fewer.";
-  if (!/^[a-z0-9._+-]+$/.test(local)) return "Use only letters, numbers, dots, hyphens, underscores and plus signs.";
-  if (local.startsWith(".") || local.endsWith(".") || local.includes("..")) {
-    return "Dots cannot be at the start, at the end, or next to each other.";
+  if (!/^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$/.test(local) || local.includes("..")) {
+    return "Use only letters, numbers, dots, hyphens and underscores, starting and ending with a letter or number.";
   }
   return null;
 }
@@ -56,10 +59,16 @@ export function checkEmail(value: string, what = "an email address"): Check {
   return null;
 }
 
-export function checkPassword(value: string): Check {
+export function checkPassword(value: string, kind: "admin" | "mailbox" = "admin"): Check {
   if (!value) return "Enter a password.";
   if (value.length < MIN_PASSWORD_LENGTH) return `Use at least ${MIN_PASSWORD_LENGTH} characters.`;
-  if (value.length > 256) return "This password is too long.";
+  if (kind === "mailbox" && new TextEncoder().encode(value).length > MAX_MAILBOX_PASSWORD_BYTES) {
+    return "Use a password of 72 characters or fewer.";
+  }
+  if (kind === "admin" && value.length > MAX_ADMIN_PASSWORD_LENGTH) {
+    return `Use a password of ${MAX_ADMIN_PASSWORD_LENGTH} characters or fewer.`;
+  }
+  if (new Set(value).size < 4) return "This password is too easy to guess. Mix more characters.";
   return null;
 }
 
@@ -68,13 +77,25 @@ export function checkQuotaMb(value: string): Check {
   const text = value.trim();
   if (!text) return "Enter a size in MB, or 0 for no limit.";
   if (!/^\d+$/.test(text)) return "Enter a whole number of megabytes, or 0 for no limit.";
-  if (Number(text) > 10_000_000) return "This is larger than any server can hold. Enter a smaller size.";
+  // The API's ceiling: 1 TB, there only to catch typing mistakes.
+  if (Number(text) > 1_048_576) return "Enter 1048576 MB (1 TB) or less, or 0 for no limit.";
   return null;
 }
 
 /** Six digits from an authenticator app. Spaces are forgiven. */
 export function checkTotp(value: string): Check {
   return /^\d{6}$/.test(value.replace(/\s/g, "")) ? null : "Enter the 6-digit code from your authenticator app.";
+}
+
+/** A recovery code as the API prints it: two groups of five, with or without the hyphen. */
+export function isRecoveryCode(value: string): boolean {
+  return /^[A-Za-z0-9]{5}-?[A-Za-z0-9]{5}$/.test(value.trim());
+}
+
+/** What may be typed at the second sign-in step: an app code or a recovery code. */
+export function checkSecondFactor(value: string): Check {
+  if (checkTotp(value) === null || isRecoveryCode(value)) return null;
+  return "Enter the 6-digit code from your authenticator app, or one of your recovery codes.";
 }
 
 /** Splits a box of addresses on commas, spaces or new lines, without duplicates. */

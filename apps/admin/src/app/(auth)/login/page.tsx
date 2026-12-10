@@ -10,7 +10,7 @@ import { Button, FormError, IconTile, PasswordField, TextField } from "@/compone
 import { api } from "@/lib/api";
 import { useAction } from "@/lib/hooks";
 import { safeNext } from "@/lib/permissions";
-import { checkEmail, checkTotp, collect } from "@/lib/validate";
+import { checkEmail, checkSecondFactor, collect } from "@/lib/validate";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -33,20 +33,20 @@ export default function LoginPage() {
     const checked = collect({
       email: checkEmail(email, "your email address"),
       password: password ? null : "Enter your password.",
-      totp: needsCode ? checkTotp(code) : null,
+      totp: needsCode ? checkSecondFactor(code) : null,
     });
     setErrors(checked.errors);
     if (!checked.ok) return;
     const result = await login.run({
       email: email.trim().toLowerCase(),
       password,
-      totp: needsCode ? code.replace(/\s/g, "") : undefined,
+      totp: needsCode ? code.trim() : undefined,
     });
     if (result.ok) {
       await refresh();
       return;
     }
-    if (result.error.mfaRequired && !needsCode) {
+    if (result.error.code === "mfa_required") {
       // Not a failure: the password was right and the account has two-step sign-in.
       login.reset();
       setNeedsCode(true);
@@ -64,7 +64,7 @@ export default function LoginPage() {
   }
   if (state.status !== "signed-out") return <FullScreenLoader label="Checking your session" />;
 
-  const error = login.error && !(login.error.mfaRequired && !needsCode) ? login.error : undefined;
+  const error = login.error && login.error.code !== "mfa_required" ? login.error : undefined;
 
   return (
     <AuthFrame title="Sign in">
@@ -74,7 +74,8 @@ export default function LoginPage() {
             <IconTile icon={ShieldCheck} tone="mint" />
             <h1 className="heading mt-4 text-2xl">Enter your code</h1>
             <p className="prose-body mt-2 text-[0.95rem] text-muted">
-              Open your authenticator app and enter the 6-digit code it shows for Rexo.email.
+              Open your authenticator app and enter the 6-digit code it shows for this server. If you cannot use the app, enter one of
+              your recovery codes instead.
             </p>
           </>
         ) : (
@@ -94,13 +95,14 @@ export default function LoginPage() {
         >
           {needsCode ? (
             <TextField
-              label="6-digit code"
+              label="Code"
               value={code}
               onChange={setCode}
-              inputMode="numeric"
               autoComplete="one-time-code"
+              autoCapitalize="characters"
+              spellCheck={false}
               autoFocus
-              maxLength={7}
+              maxLength={16}
               mono
               error={errors.totp ?? error?.fields.totp}
             />
@@ -147,7 +149,8 @@ export default function LoginPage() {
       </AuthCard>
       {needsCode ? (
         <p className="prose-body mt-5 text-center text-sm text-muted">
-          Lost your phone? Another server owner can remove two-step sign-in from your account.
+          No app and no recovery codes left? Another administrator can reset two-step sign-in for your account from the
+          Administrators page.
         </p>
       ) : null}
     </AuthFrame>
