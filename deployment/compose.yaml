@@ -373,8 +373,12 @@ services:
       REXO_HOSTNAME: ${REXO_HOSTNAME:?Set REXO_HOSTNAME in /opt/rexo/.env}
       ACME_EMAIL: ${ACME_EMAIL:-}
     ports:
-      - "80:80"
-      - "443:443"
+      # IPv4 only, like the mail ports: Docker hands IPv6 connections to the
+      # container through a proxy that replaces every client's address with
+      # one gateway address, which would put all IPv6 visitors behind a
+      # single sign-in rate limit. See the postfix service.
+      - "0.0.0.0:80:80"
+      - "0.0.0.0:443:443"
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
