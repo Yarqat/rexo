@@ -1200,7 +1200,7 @@ test_cli_restore_runs() {
   assert_contains "$out" "Database restored"
   assert_contains "$out" "Mail restored"
   assert_contains "$out" "Restore finished"
-  assert_contains "$(cat "$STUB_LOG")" "pg_restore -U postgres --clean --if-exists --create -d postgres"
+  assert_contains "$(cat "$STUB_LOG")" "pg_restore -U postgres --role=rexo_app --no-owner --exit-on-error -d rexo"
   assert_contains "$(cat "$STUB_LOG")" "stop api admin webmail postfix dovecot rspamd"
   assert_eq "$(env_get "$CLI_HOME/.env" POSTGRES_PASSWORD)" "$key_before" "passwords untouched by a restore"
   [[ -z "$(ls -A "$CLI_HOME/backups" | grep '^\.restore' || true)" ]] || fail "restore folder left behind"

@@ -599,7 +599,27 @@ cmd_restore() {
   step "Restoring the database"
   compose exec -T postgres psql -U postgres -d postgres -Atc \
     "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'rexo' and pid <> pg_backend_pid()" </dev/null >/dev/null 2>&1 || true
-  if ! compose exec -T postgres pg_restore -U postgres --clean --if-exists --create -d postgres <"$stage/db.dump" >"$stage/pg_restore.log" 2>&1; then
+  # The empty database is recreated by the superuser with the same rights the
+  # first install set up. The dump itself is then loaded as rexo_app, an
+  # ordinary role: a tampered backup cannot run anything a superuser could
+  # (such as COPY ... TO PROGRAM, which would give a shell).
+  if ! compose exec -T postgres psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q >"$stage/recreate.log" 2>&1 <<'SQL'
+DROP DATABASE IF EXISTS rexo;
+CREATE DATABASE rexo OWNER rexo_app ENCODING 'UTF8' TEMPLATE template0;
+REVOKE ALL ON DATABASE rexo FROM PUBLIC;
+GRANT CONNECT ON DATABASE rexo TO rexo_mail;
+\connect rexo
+ALTER SCHEMA public OWNER TO rexo_app;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO rexo_mail;
+SQL
+  then
+    redact <"$stage/recreate.log" | tail -n 20 >&2
+    err "The database could not be recreated, so Rexo has been left stopped. Nothing from the backup was loaded."
+    info "Go back to the safety backup in $REXO_BACKUP_DIR if needed. Start Rexo with: rexo start"
+    exit 1
+  fi
+  if ! compose exec -T postgres pg_restore -U postgres --role=rexo_app --no-owner --exit-on-error -d rexo <"$stage/db.dump" >"$stage/pg_restore.log" 2>&1; then
     redact <"$stage/pg_restore.log" | tail -n 20 >&2
     err "The database restore reported errors, so Rexo has been left stopped."
     info "The database may be partly restored. Read the messages above, then either run the restore again"
