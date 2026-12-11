@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Header, HttpCode, Param, Post, Put, Query, Req, Res } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query, Req, Res } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { Actor } from '../auth/actor';
@@ -260,11 +260,11 @@ export class MtaStsPublicController {
 
   /** The policy file for the Host the request was made to (Caddy rewrites /.well-known/mta-sts.txt here). */
   @Get('policy')
-  @Header('Cache-Control', 'max-age=300')
   async policy(@Req() req: Request, @Res() res: Response): Promise<void> {
     // Caddy passes the visitor's Host header through unchanged.
     const policy = await this.mtaSts.policyForHost(req.headers.host);
     if (!policy) throw new ApiError(404, 'not_found', 'There is no MTA-STS policy here.');
-    res.status(200).type('text/plain; charset=utf-8').send(policy);
+    // Senders cache the policy by its own max_age; this only spares repeated fetches.
+    res.status(200).set('Cache-Control', 'max-age=300').type('text/plain; charset=utf-8').send(policy);
   }
 }
