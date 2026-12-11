@@ -7,6 +7,7 @@ import { DEFAULT_UNDO_SEND_DELAY, UNDO_SEND_DELAYS, type Density, type SessionIn
 import { AppPasswordsSection } from "./identity/app-passwords";
 import { PasskeysSection } from "./identity/passkeys";
 import type { MailRulesTab } from "./mail-rules/mail-rules-dialog";
+import { MoveMailCard } from "./migration/move-mail";
 import { Button, cx, Field, InlineError, inputClass, Modal } from "./ui";
 import { DelegationSection } from "./sharing/delegation-section";
 import { SyncCard } from "./workspace/sync-card";
@@ -173,6 +174,9 @@ function SettingsForm({
 
         <MailAppCard session={session} />
         <SyncCard session={session} />
+
+        {/* migration-backup-release: shown only when the organisation allows it. */}
+        <MoveMailCard />
       </form>
 
       {/* Outside the form: each change here is saved on its own, straight away, and must not submit the settings. */}
