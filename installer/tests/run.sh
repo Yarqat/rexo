@@ -1949,7 +1949,17 @@ test_install_without_any_release_uses_main_with_warning() {
   local out home="$WORK/h-norelease"
   rm -rf "$home"
   make_source_tarball "$WORK/main.tar.gz" main
+  # An installer that carries the release key never falls back to unsigned
+  # code when the releases disappear.
+  local rc=0
   out="$(TEST_INSTALLER="$STANDALONE" EXTRA_STUBS="$DOCKER_STUBS" STUB_TARBALL="$WORK/main.tar.gz" STUB_RELEASE_DIR="$TEST_RELEASES" STUB_RELEASE_LATEST="" \
+    run_installer debian-12 "$home" --yes --hostname mail.example.org)" || rc=$?
+  assert_eq "$rc" 1 "a keyed installer must not install unsigned main"
+  assert_contains "$out" "No signed release of Rexo was found"
+  assert_not_contains "$(cat "$STUB_LOG")" "archive/main"
+  rm -rf "$home"
+  # A development installer (no key) installs main with a warning.
+  out="$(TEST_INSTALLER="$STANDALONE" TEST_PUBKEY="" EXTRA_STUBS="$DOCKER_STUBS" STUB_TARBALL="$WORK/main.tar.gz" STUB_RELEASE_DIR="$TEST_RELEASES" STUB_RELEASE_LATEST="" \
     run_installer debian-12 "$home" --yes --hostname mail.example.org)" || fail "install failed: $out"
   assert_contains "$out" "No release of Rexo has been published yet"
   assert_contains "$out" "not signed and cannot be verified"
@@ -2014,6 +2024,19 @@ test_cli_update_refuses_tampered_or_older_release() {
   out="$(STUB_RELEASE_DIR="$TEST_RELEASES" STUB_RELEASE_LATEST=v1.4.0 run_cli update --yes)" || rc=$?
   assert_eq "$rc" 1
   assert_contains "$out" "older than the version installed here"
+
+  # The releases vanishing does not move a signed install to unsigned main.
+  make_source_tarball "$WORK/main-unsigned.tar.gz" main
+  rc=0
+  out="$(STUB_TARBALL="$WORK/main-unsigned.tar.gz" STUB_RELEASE_DIR="$TEST_RELEASES" STUB_RELEASE_LATEST="" run_cli update --yes)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "No signed release"
+  assert_eq "$(env_get "$CLI_HOME/.install-state" verified)" 1
+  rc=0
+  out="$(TEST_PUBKEY="" STUB_TARBALL="$WORK/main-unsigned.tar.gz" STUB_RELEASE_DIR="$TEST_RELEASES" STUB_RELEASE_LATEST="" run_cli update --yes)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "this server runs a signed one"
+  assert_eq "$(env_get "$CLI_HOME/.install-state" verified)" 1
 
   # --ref with something that is not a release warns and goes unverified.
   make_source_tarball "$WORK/branch.tar.gz" branch

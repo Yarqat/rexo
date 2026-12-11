@@ -1149,6 +1149,11 @@ cmd_update() {
   # Without --ref: the latest signed release (or main while there is none).
   step "Choosing the version"
   choose_remote_source "$ref"
+  # A server running a signed release never drops to unsigned code unless
+  # someone asks for it by name with --ref.
+  if [[ "$SOURCE_MODE" != "release" && -z "$ref" && "$(state_get verified)" == "1" ]]; then
+    die "No signed release was found, and this server runs a signed one ($old_ref). Nothing was changed. Try again later; to install unsigned code on purpose, use: rexo update --ref main"
+  fi
   if [[ "$SOURCE_MODE" == "release" && "$old_ref" =~ $REXO_RELEASE_TAG_RE && -z "$ref" ]] && version_lt "${SOURCE_REF#v}" "${old_ref#v}"; then
     die "The latest release ($SOURCE_REF) is older than the version installed here ($old_ref). Nothing was changed. To go back on purpose, use: rexo update --ref $SOURCE_REF"
   fi

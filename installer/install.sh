@@ -2391,11 +2391,17 @@ http_status_get() {
     if [[ "$rc" -ne 0 && "$code" == "000" ]]; then return 1; fi
     printf '%s' "$code"
   elif have wget; then
-    wget -q -T 30 -O "$dest" "$url" || rc=$?
-    # wget's 8 means "the server answered with an error", most often 404.
+    local headers
+    headers="$(wget -q -S -T 30 -O "$dest" "$url" 2>&1)" || rc=$?
+    # wget's 8 means "the server answered with an error". Only a real 404
+    # counts as "not published": a rate limit or server error must not look
+    # like a missing release.
     case "$rc" in
       0) printf '200' ;;
-      8) printf '404' ;;
+      8)
+        code="$(printf '%s\n' "$headers" | sed -n 's/^ *HTTP\/[0-9.]* \([0-9][0-9][0-9]\).*/\1/p' | tail -n 1)"
+        printf '%s' "${code:-000}"
+        ;;
       *) return 1 ;;
     esac
   else
@@ -2579,6 +2585,13 @@ choose_remote_source() {
         ok "Latest release: $RELEASE_TAG (signature checked)"
         ;;
       3)
+        # An installer that carries the release key comes from a published
+        # release, so "no release" can only mean the releases were removed or
+        # replaced by someone without the signing key. Installing unsigned
+        # code then would defeat the signature check entirely.
+        if [[ -n "${REXO_RELEASE_PUBKEY_OVERRIDE:-$REXO_RELEASE_PUBKEY}" ]]; then
+          die "No signed release of Rexo was found at $REXO_RELEASES_URL, so nothing was installed. Try again later. To install a development version on purpose, pass --ref main."
+        fi
         SOURCE_MODE="remote"
         SOURCE_REF="$REXO_DEFAULT_REF"
         warn "No release of Rexo has been published yet, so the development version ($REXO_DEFAULT_REF) will be installed. It is not signed and cannot be verified."
