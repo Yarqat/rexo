@@ -164,6 +164,17 @@ describe('AI drafting', () => {
     expect((await t.db.aiProvider.findUniqueOrThrow({ where: { id: orgProviderId } })).name).toBe('Our Claude');
   });
 
+  it('asks for the key again when the address of a provider changes', async () => {
+    const moved = await owner.patch(`/ai/providers/${serverProviderId}`, { baseUrl: 'https://ai.example.com/v1' });
+    expect(moved.status).toBe(400);
+    expect(moved.body.error.fields.apiKey).toMatch(/key again/);
+    const row = await t.db.aiProvider.findUniqueOrThrow({ where: { id: serverProviderId } });
+    expect(row.baseUrl).toBe(`${stub.url}/v1`);
+    // The same address, as the form always sends it, is not a change.
+    const same = await owner.patch(`/ai/providers/${serverProviderId}`, { name: 'Office server', baseUrl: `${stub.url}/v1` });
+    expect(same.status, JSON.stringify(same.body)).toBe(200);
+  });
+
   it('tests the connection and lists models from the provider', async () => {
     const ok = await owner.post(`/ai/providers/${serverProviderId}/test`, {});
     expect(ok.status).toBe(200);

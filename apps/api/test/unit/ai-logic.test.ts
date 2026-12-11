@@ -1,3 +1,5 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 import {
   BUILT_IN_DEFAULT_LIMITS,
@@ -7,7 +9,7 @@ import {
   secondsUntilNextMonth,
 } from '../../src/ai/ai-usage.service';
 import { privacyNotice } from '../../src/ai/ai-draft.service';
-import { checkBaseUrl, isPublicAddress } from '../../src/ai/net-guard';
+import { checkBaseUrl, guardedFetch, isPublicAddress } from '../../src/ai/net-guard';
 import { buildPrompt, type DomainTraining, type DraftTask, neutralise } from '../../src/ai/prompt';
 import { catalog, PROVIDER_KINDS, PROVIDERS } from '../../src/ai/providers/catalog';
 import { codeForStatus } from '../../src/ai/providers/errors';
@@ -185,5 +187,32 @@ describe('network guard for organisation-owned providers', () => {
     expect(await checkBaseUrl('https://10.0.0.5/v1', true)).toMatch(/private network/);
     expect(await checkBaseUrl('https://localhost:8443/v1', true)).toMatch(/private network/);
     expect(await checkBaseUrl('https://8.8.8.8/v1', true)).toBeNull();
+  });
+});
+
+describe('guardedFetch', () => {
+  it('never follows a redirect, which could lead to a private address', async () => {
+    let followed = false;
+    const server = createServer((req, res) => {
+      if (req.url === '/inside') {
+        followed = true;
+        res.end('secret');
+        return;
+      }
+      res.writeHead(307, { location: '/inside' }).end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const res = await guardedFetch(() => true)(`http://127.0.0.1:${port}/v1/models`, { method: 'POST', body: '{}' });
+      expect(res.status).toBe(307);
+      expect(followed).toBe(false);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it('refuses an address the check does not allow', async () => {
+    await expect(guardedFetch(isPublicAddress)('http://127.0.0.1:9/v1/models')).rejects.toThrow('fetch failed');
   });
 });

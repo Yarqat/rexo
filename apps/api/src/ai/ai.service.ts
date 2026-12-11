@@ -303,6 +303,12 @@ export class AiService {
     let baseUrl = existing.baseUrl;
     if (dto.baseUrl !== undefined) {
       baseUrl = dto.baseUrl.trim() || null;
+      // The stored key only ever goes to the address it was entered for:
+      // otherwise whoever may edit the address could send it to a server of
+      // their own.
+      if (baseUrl !== existing.baseUrl && dto.apiKey === undefined && existing.apiKeyEnc) {
+        throw validationFailed({ apiKey: 'Enter the key again when you change the address. The saved key is only sent to the address it was saved for.' });
+      }
       data.baseUrl = baseUrl;
       changed.push('address');
     }
