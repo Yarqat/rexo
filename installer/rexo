@@ -695,7 +695,7 @@ validate_archive_members() {
 }
 
 cmd_restore() {
-  local file="" skip_checksum=0 rc=0 stage image contents created from_host from_version backup_key current_key arg
+  local file="" skip_checksum=0 rc=0 stage image contents created from_host from_version arg
   for arg in "$@"; do
     if [[ "$arg" == "--from-remote" ]]; then
       cmd_restore_remote "$@"
@@ -998,7 +998,7 @@ dir_to_volume() {
 }
 
 cmd_restore_remote() {
-  local config="" stage listing name vol image restored="" rc=0 from_host
+  local config="" stage listing name path vol image restored="" rc=0 from_host
   while [[ "$#" -gt 0 ]]; do
     case "$1" in
       --from-remote) : ;;
@@ -1072,8 +1072,9 @@ cmd_restore_remote() {
 
   if [[ -d "$stage/out/volumes" ]]; then
     image="$(helper_image)" || die "Could not find the database container, which is needed to write the volumes."
-    while IFS= read -r name; do
-      [[ -n "$name" ]] || continue
+    for path in "$stage/out/volumes"/*; do
+      [[ -d "$path" ]] || continue
+      name="${path##*/}"
       if ! [[ "$name" =~ ^[a-z0-9_]{1,40}$ ]]; then
         warn "Skipped \"$name\" in the backup: not a volume name."
         continue
@@ -1091,7 +1092,7 @@ cmd_restore_remote() {
       step "Restoring $name"
       dir_to_volume "$stage/out/volumes/$name" "$vol" "$image" || die "Restoring $name failed. Rexo has been left stopped; run the restore again."
       restored="$restored $name"
-    done < <(ls -1 "$stage/out/volumes" 2>/dev/null || true)
+    done
   fi
   if [[ -n "$restored" ]]; then ok "Restored:$restored"; fi
 

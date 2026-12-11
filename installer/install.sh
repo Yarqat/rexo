@@ -2429,7 +2429,8 @@ release_fetch_sums() {
   esac
 }
 
-# Checks SHA256SUMS against SHA256SUMS.sig with the release public key.
+# Checks SHA256SUMS against SHA256SUMS.sig with the release public key
+# (REXO_RELEASE_PUBKEY_OVERRIDE replaces it, for the installer tests only).
 # Returns 0 good, 1 bad signature, 2 cannot check (no key or no openssl).
 release_verify_signature() {
   local dir="$1" key="${REXO_RELEASE_PUBKEY_OVERRIDE:-$REXO_RELEASE_PUBKEY}"
