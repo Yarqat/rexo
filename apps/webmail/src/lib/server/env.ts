@@ -84,6 +84,11 @@ export function secretKeyHex(): string {
   return v;
 }
 
+/** This server's own name, which its mail checks use as the authserv-id in Authentication-Results. */
+export function serverHostname(): string {
+  return str("REXO_HOSTNAME", "").trim().toLowerCase();
+}
+
 /** Public hostname of this server, shown in the mail-app setup card. */
 export function publicHostname(): string {
   return str("WEBMAIL_PUBLIC_MAIL_HOST", str("REXO_HOSTNAME", ""));

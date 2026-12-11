@@ -177,6 +177,23 @@ export async function indexAge(address: string, now = Date.now()): Promise<numbe
   return s ? Math.max(0, now - s.at) : null;
 }
 
+/**
+ * Whether this is the first mail from an address: the mailbox has never
+ * written to it, and it has written at most once (this message). Null when
+ * the index was never built, so nothing can be said.
+ */
+export async function isFirstTimeSender(address: string, email: string): Promise<boolean | null> {
+  const [state, raw] = await Promise.all([readState(address), redis().hget(indexKey(address), email.trim().toLowerCase())]);
+  if (!state) return null;
+  if (!raw) return true;
+  try {
+    const e = JSON.parse(raw) as Stored;
+    return (e.s ?? 0) === 0 && (e.r ?? 0) <= 1;
+  } catch {
+    return null;
+  }
+}
+
 export async function suggestContacts(address: string, query: string, limit = 8, now = Date.now()): Promise<ContactSuggestion[]> {
   return rankContacts(await loadContacts(address), query, now, limit);
 }
