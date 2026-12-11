@@ -13,7 +13,7 @@ import { makeRequest, send } from "./helpers/routes";
 const state = vi.hoisted(() => ({
   cookie: "",
   fake: null as unknown as { runner: <R>(fn: (c: ImapFlow) => Promise<R>) => Promise<R> },
-  sent: [] as Array<{ password: string; recipients: string[] }>,
+  sent: [] as Array<{ address?: string; password: string; recipients: string[]; from?: string }>,
 }));
 vi.mock("next/headers", () => ({
   cookies: async () => ({ get: (name: string) => (name === "rexo_mail_session" && state.cookie ? { name, value: state.cookie } : undefined), set: () => {} }),
@@ -26,8 +26,8 @@ vi.mock("@/lib/server/compose", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/server/compose")>();
   return {
     ...real,
-    sendMessage: async (session: { password: string }, built: BuiltMessage) => {
-      state.sent.push({ password: session.password, recipients: built.recipients });
+    sendMessage: async (session: { address: string; password: string }, built: BuiltMessage) => {
+      state.sent.push({ address: session.address, password: session.password, recipients: built.recipients, from: built.from });
     },
   };
 });
@@ -110,10 +110,48 @@ describe("send later", () => {
     await refreshCredential({ address: ADDRESS, password: "new-password" });
     const counts = await Promise.all([runDue(mailDelivery, at), runDue(mailDelivery, at)]);
     expect(counts.reduce((a, b) => a + b, 0)).toBe(1);
-    expect(state.sent).toEqual([{ password: "new-password", recipients: ["lukas@example.com"] }]);
+    expect(state.sent).toMatchObject([{ address: ADDRESS, password: "new-password", recipients: ["lukas@example.com"] }]);
     expect(fake.folder("Sent").messages).toHaveLength(1);
     const { listOutbox } = await import("@/lib/server/outbox/store");
     expect((await listOutbox(ADDRESS)).find((i) => i.id === res.body.scheduled.id)?.state).toBe("sent");
+  });
+
+  it("sends each mailbox's message as that mailbox, with its own password, when two are due at once", async () => {
+    const { scheduleAt } = await import("@/lib/server/outbox/store");
+    const { rememberCredential } = await import("@/lib/server/background-credential");
+    const at = Date.now() + DAY;
+    const amara = { address: "amara@example.org", password: "amara-password" };
+    const hana = { address: ADDRESS, password: "hana-password" };
+    for (const who of [hana, amara]) {
+      await rememberCredential(who, at);
+      await scheduleAt(who, payload({ subject: `From ${who.address}` }) as never, at);
+    }
+    const { runDue } = await import("@/lib/server/outbox/worker");
+    const { mailDelivery } = await import("@/lib/server/outbox/deliver");
+    await Promise.all([runDue(mailDelivery, at), runDue(mailDelivery, at)]);
+    expect(state.sent.map((s) => [s.address, s.password, s.from]).sort()).toEqual([
+      ["amara@example.org", "amara-password", "amara@example.org"],
+      ["hana@example.org", "hana-password", "hana@example.org"],
+    ]);
+  });
+
+  it("watches a message sent with a reminder for a reply", async () => {
+    const res = await send<{ ok: boolean }>((await routes.send()).POST, makeRequest("POST", "/mailapi/send", payload({ remindIfNoReplyDays: 3 }), csrf));
+    expect(res.status).toBe(200);
+    const { listFollowUps } = await import("@/lib/server/followups");
+    const items = await listFollowUps(ADDRESS);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ subject: "Monday", to: ["lukas@example.com"], status: "waiting" });
+    expect(items[0]!.dueAt - items[0]!.sentAt).toBe(3 * DAY);
+    expect((await send((await routes.send()).POST, makeRequest("POST", "/mailapi/send", payload({ remindIfNoReplyDays: 4 }), csrf))).status).toBe(400);
+
+    // Sent later with a reminder: the watch starts when it actually goes.
+    const at = Date.now() + DAY;
+    await schedule(at, { remindIfNoReplyDays: 2, subject: "Later" });
+    const { runDue } = await import("@/lib/server/outbox/worker");
+    const { mailDelivery } = await import("@/lib/server/outbox/deliver");
+    await runDue(mailDelivery, at);
+    expect((await listFollowUps(ADDRESS)).map((f) => f.subject).sort()).toEqual(["Later", "Monday"]);
   });
 
   it("can be cancelled with DELETE /mailapi/outbox/:id, handing back the draft state", async () => {

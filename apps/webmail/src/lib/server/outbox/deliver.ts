@@ -2,6 +2,7 @@ import type { ImapFlow } from "imapflow";
 import type { ComposePayload } from "@/lib/shared/types";
 import { sendMessage, type BuiltMessage } from "../compose";
 import { loadCredential } from "../background-credential";
+import { createFollowUp } from "../followups";
 import { refreshContactIndex } from "../contacts/index";
 import { HttpError } from "../errors";
 import { addFlags, appendMessage, deleteMessages, folderForRole, withImap } from "../imap";
@@ -87,9 +88,17 @@ export const mailDelivery: Delivery = {
     return built;
   },
   async finish(job, built) {
-    return finishSent(jobImap(job, await passwordFor(job)), job.address, job.payload, built).catch(() => false);
+    const saved = await finishSent(jobImap(job, await passwordFor(job)), job.address, job.payload, built).catch(() => false);
+    if (job.followUpDays) await startFollowUp(job.address, built, String(job.payload.subject ?? ""), job.followUpDays).catch(() => {});
+    return saved;
   },
 };
+
+/** Starts watching a message that was just sent for a reply (follow-up reminder). Never throws for the caller to see. */
+export async function startFollowUp(address: string, built: BuiltMessage, subject: string, days: number, now = Date.now()): Promise<void> {
+  const dueAt = now + days * 24 * 60 * 60 * 1000;
+  await createFollowUp(address, { messageId: built.messageId, subject, to: built.recipients, sentAt: now, dueAt }, now);
+}
 
 /** The sentence shown when a held message could not be sent. */
 export function failureMessage(err: unknown): string {

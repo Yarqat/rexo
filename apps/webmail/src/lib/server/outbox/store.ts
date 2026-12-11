@@ -23,6 +23,8 @@ export interface OutboxJob {
   payload: ComposePayload;
   createdAt: number;
   sendAt: number;
+  /** Watch for a reply after sending, and remind after this many days without one. */
+  followUpDays?: number;
 }
 
 interface Status {
@@ -90,10 +92,18 @@ if ttl == -1 or ttl < tonumber(ARGV[1]) then return redis.call('EXPIRE', KEYS[1]
 return 0
 `;
 
-export async function scheduleSend(session: { address: string; password: string }, payload: ComposePayload, delaySeconds: number, now = Date.now()): Promise<OutboxItem> {
+export type JobExtras = Pick<OutboxJob, "followUpDays">;
+
+export async function scheduleSend(
+  session: { address: string; password: string },
+  payload: ComposePayload,
+  delaySeconds: number,
+  now = Date.now(),
+  extras: JobExtras = {},
+): Promise<OutboxItem> {
   const id = randomToken(16);
   const sendAt = now + delaySeconds * 1000;
-  const job: OutboxJob = { id, address: session.address, password: session.password, payload, createdAt: now, sendAt };
+  const job: OutboxJob = { id, address: session.address, password: session.password, payload, createdAt: now, sendAt, ...extras };
   const status: Status = { owner: session.address.toLowerCase(), state: "scheduled", sendAt, at: now, ...summaryOf(payload) };
   const ttl = KEEP_SECONDS + delaySeconds;
   const sealed = seal(jobSealKey(id), Buffer.from(JSON.stringify(job), "utf8"), jobKey(id));
@@ -138,9 +148,15 @@ return 1
  * held sealed in Redis, listed in the outbox, cancelled the same way, and
  * sent by whichever worker claims it when it is due.
  */
-export async function scheduleAt(session: { address: string; password: string }, payload: ComposePayload, sendAt: number, now = Date.now()): Promise<OutboxItem> {
+export async function scheduleAt(
+  session: { address: string; password: string },
+  payload: ComposePayload,
+  sendAt: number,
+  now = Date.now(),
+  extras: JobExtras = {},
+): Promise<OutboxItem> {
   const id = randomToken(16);
-  const job: OutboxJob = { id, address: session.address, password: session.password, payload, createdAt: now, sendAt };
+  const job: OutboxJob = { id, address: session.address, password: session.password, payload, createdAt: now, sendAt, ...extras };
   const status: Status = { owner: session.address.toLowerCase(), state: "scheduled", sendAt, at: now, ...summaryOf(payload) };
   const ttl = KEEP_SECONDS + Math.ceil((sendAt - now) / 1000);
   const sealed = seal(jobSealKey(id), Buffer.from(JSON.stringify(job), "utf8"), jobKey(id));

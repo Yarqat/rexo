@@ -91,6 +91,42 @@ describe("the snooze worker", () => {
     expect(await runDueSnoozes(workerB, t + 2 * HOUR)).toBe(0);
   });
 
+  it("acts for each record's own mailbox with that mailbox's own password, when two are due at once", async () => {
+    const t = Date.now();
+    const amara = { address: "amara@example.org", password: "amara-password" };
+    const boxes: Record<string, FakeImap> = { [hana.address]: mailbox(), [amara.address]: mailbox() };
+    for (const [who, uid] of [
+      [hana, 1],
+      [amara, 2],
+    ] as const) {
+      const outcome = await snoozeMessages(boxes[who.address]!.client, "INBOX", [uid], t + HOUR);
+      await rememberCredential(who, t + HOUR, t);
+      await saveSnoozed(who.address, outcome.records);
+    }
+    const used: Array<[string, string]> = [];
+    const connect: Connect = (credential) => async (fn) => {
+      used.push([credential.address, credential.password]);
+      return boxes[credential.address]!.runner(fn);
+    };
+    await Promise.all([runDueSnoozes(connect, t + HOUR), runDueSnoozes(connect, t + HOUR)]);
+    expect(used.sort()).toEqual([
+      ["amara@example.org", "amara-password"],
+      ["hana@example.org", "hana-password"],
+    ]);
+    // Both records have UID 1 in their own Snoozed folder; each came back in its own Inbox only.
+    // The one that came back is unread again; the one that stayed keeps its read mark.
+    expect(boxes[hana.address]!.folder("INBOX").messages.map((m) => [m.subject, m.flags?.includes("\\Seen")])).toEqual([
+      ["Message 2", true],
+      ["Message 1", false],
+    ]);
+    expect(boxes[amara.address]!.folder("INBOX").messages.map((m) => [m.subject, m.flags?.includes("\\Seen")])).toEqual([
+      ["Message 1", true],
+      ["Message 2", false],
+    ]);
+    expect(await listSnoozed(hana.address)).toEqual([]);
+    expect(await listSnoozed(amara.address)).toEqual([]);
+  });
+
   it("lets only one of many workers claim each record", async () => {
     const imap = mailbox();
     const t = Date.now();

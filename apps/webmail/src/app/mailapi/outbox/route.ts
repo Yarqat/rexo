@@ -1,5 +1,7 @@
 import { DEFAULT_UNDO_SEND_DELAY, type ComposePayload, type OutboxItem } from "@/lib/shared/types";
+import { rememberCredential } from "@/lib/server/background-credential";
 import { HttpError } from "@/lib/server/errors";
+import { requireFollowUpDays, WATCH_AFTER_DUE_MS } from "@/lib/server/followups";
 import { authed, json, readJson } from "@/lib/server/http";
 import { buildOutgoing } from "@/lib/server/outgoing";
 import { cancelHeld } from "@/lib/server/outbox/restore";
@@ -13,14 +15,16 @@ export const GET = authed(async ({ session }) => {
 
 /** Sends a message after the mailbox's undo-send delay. */
 export const POST = authed(async ({ request, session }) => {
-  const payload = await readJson<ComposePayload>(request, 5 * 1024 * 1024);
+  const { remindIfNoReplyDays, ...payload } = await readJson<ComposePayload & { remindIfNoReplyDays?: unknown }>(request, 5 * 1024 * 1024);
+  const followUpDays = remindIfNoReplyDays === undefined || remindIfNoReplyDays === null ? undefined : requireFollowUpDays(remindIfNoReplyDays, "remindIfNoReplyDays");
   const settings = await loadSettings(session.address);
   const delay = settings.undoSendSeconds ?? DEFAULT_UNDO_SEND_DELAY;
   if (delay === 0) throw new HttpError(409, "undo_send_off", "Undo send is switched off. Reload the page and send again.");
   // Checked now, so a mistyped address, a From address the mailbox may not use or a missing attachment
   // is reported while the window is still open. The "opened" signal is registered only when it goes out.
   await buildOutgoing(session.address, settings, payload, { register: false });
-  const item: OutboxItem = await scheduleSend(session, payload, delay);
+  if (followUpDays) await rememberCredential(session, Date.now() + delay * 1000 + followUpDays * 24 * 60 * 60 * 1000 + WATCH_AFTER_DUE_MS);
+  const item: OutboxItem = await scheduleSend(session, payload, delay, Date.now(), { followUpDays });
   return json(item, 201);
 });
 
