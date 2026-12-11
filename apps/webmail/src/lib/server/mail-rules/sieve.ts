@@ -34,6 +34,42 @@ export interface ScriptData {
   contacts: string[];
   /** Other addresses that reach this mailbox (aliases), for the automatic reply. */
   addresses: string[];
+  /** Reserved section: muted conversations, filed into Archive as read. Left out when empty. */
+  mutes?: MuteEntry[];
+  /** Reserved section: blocked senders (an address or "@domain"), filed into Junk. Left out when empty. */
+  blocks?: BlockEntry[];
+}
+
+export interface MuteEntry {
+  id: string;
+  /** The conversation's root Message-ID, without angle brackets. */
+  messageId: string;
+  subject: string;
+  createdAt: number;
+}
+
+export interface BlockEntry {
+  id: string;
+  /** A lowercase address, or "@domain". */
+  value: string;
+  createdAt: number;
+}
+
+export const MAX_MUTES = 500;
+export const MAX_BLOCKS = 500;
+const MUTE_ID_RE = /^[^\s<>"\\\u0000-\u001f\u007f]{1,250}$/;
+const DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+/** An address or "@domain" to block, lowercased, or null. */
+export function cleanBlockValue(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const v = value.trim().toLowerCase();
+  if (v.startsWith("@")) return v.length <= 254 && DOMAIN_RE.test(v.slice(1)) ? v : null;
+  return isEmail(v) ? v : null;
+}
+
+export function isMuteMessageId(value: string): boolean {
+  return MUTE_ID_RE.test(value);
 }
 
 export const EMPTY_DATA: ScriptData = { v: 1, rules: [], vacation: { ...DEFAULT_VACATION }, includes: [], contacts: [], addresses: [] };
@@ -207,11 +243,35 @@ export function validateData(input: unknown): ScriptData | null {
       includes: list(input.includes, (s) => SCRIPT_NAME_RE.test(s) && s !== MANAGED_SCRIPT, 5),
       contacts: list(input.contacts, isEmail, 1000),
       addresses: list(input.addresses, isEmail, 100),
+      ...reservedFrom(input),
     };
   } catch (err) {
     if (err instanceof HttpError) return null;
     throw err;
   }
+}
+
+function reservedFrom(input: Record<string, unknown>): Pick<ScriptData, "mutes" | "blocks"> {
+  const out: Pick<ScriptData, "mutes" | "blocks"> = {};
+  const ids = new Set<string>();
+  const mutes: MuteEntry[] = [];
+  for (const m of Array.isArray(input.mutes) ? input.mutes : []) {
+    if (!isRecord(m) || typeof m.id !== "string" || !ID_RE.test(m.id) || typeof m.messageId !== "string" || !isMuteMessageId(m.messageId) || typeof m.createdAt !== "number") continue;
+    if (ids.has(m.messageId) || mutes.length >= MAX_MUTES) continue;
+    ids.add(m.messageId);
+    mutes.push({ id: m.id, messageId: m.messageId, subject: typeof m.subject === "string" ? commentText(m.subject).slice(0, 200) : "", createdAt: m.createdAt });
+  }
+  const values = new Set<string>();
+  const blocks: BlockEntry[] = [];
+  for (const b of Array.isArray(input.blocks) ? input.blocks : []) {
+    if (!isRecord(b) || typeof b.id !== "string" || !ID_RE.test(b.id) || typeof b.value !== "string" || cleanBlockValue(b.value) !== b.value || typeof b.createdAt !== "number") continue;
+    if (values.has(b.value) || blocks.length >= MAX_BLOCKS) continue;
+    values.add(b.value);
+    blocks.push({ id: b.id, value: b.value, createdAt: b.createdAt });
+  }
+  if (mutes.length > 0) out.mutes = mutes;
+  if (blocks.length > 0) out.blocks = blocks;
+  return out;
 }
 
 export function isIncludableName(name: string): boolean {
@@ -317,10 +377,39 @@ function vacationCode(data: ScriptData, need: Set<string>): string[] {
   ];
 }
 
+/**
+ * The reserved section, first in the script: blocked senders go to Junk and
+ * muted conversations to Archive (as read), and nothing else runs for them.
+ */
+function reservedCode(data: ScriptData, need: Set<string>): string[] {
+  const out: string[] = [];
+  const blocks = data.blocks ?? [];
+  if (blocks.length > 0) {
+    need.add("fileinto");
+    need.add("mailbox");
+    const addresses = blocks.filter((b) => !b.value.startsWith("@")).map((b) => b.value);
+    const domains = blocks.filter((b) => b.value.startsWith("@")).map((b) => b.value.slice(1));
+    const tests: string[] = [];
+    if (addresses.length > 0) tests.push(`address :is "from" ${sieveList(addresses)}`);
+    if (domains.length > 0) tests.push(`address :domain :is "from" ${sieveList(domains)}`);
+    out.push("# Blocked senders (managed by Rexo webmail)", `if anyof (${tests.join(",\n    ")}) {`, `  fileinto :create "Junk";`, "  stop;", "}", "");
+  }
+  const mutes = data.mutes ?? [];
+  if (mutes.length > 0) {
+    need.add("fileinto");
+    need.add("mailbox");
+    need.add("imap4flags");
+    const ids = sieveList(mutes.map((m) => `<${m.messageId}>`));
+    out.push("# Muted conversations (managed by Rexo webmail)", `if header :contains ["references", "in-reply-to"] ${ids} {`, `  ${actionCode({ type: "markRead" }, need)}`, `  fileinto :create "Archive";`, "  stop;", "}", "");
+  }
+  return out;
+}
+
 /** The whole script, always byte for byte the same for the same data. */
 export function generateScript(data: ScriptData): string {
   const need = new Set<string>();
   const body: string[] = [];
+  body.push(...reservedCode(data, need));
   body.push(...vacationCode(data, need));
   for (const rule of data.rules) {
     if (!rule.enabled) continue;

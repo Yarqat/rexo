@@ -127,6 +127,38 @@ export async function saveMailRules(session: Session, body: unknown, deps: SaveD
   }
 
   return withManageSieve(session, async (ms) => {
+    const after = await persist(ms, org, (loaded, includes) => {
+      let rules = newRules ?? loaded.data.rules;
+      if (!org.allowForwarding) {
+        // Dovecot refuses a filter set with forwarding while the organisation
+        // does not allow it, which would stop every filter. Pause those filters.
+        rules = rules.map((r) => (r.enabled && r.actions.some((a) => a.type === "forward") ? { ...r, enabled: false } : r));
+      }
+      const vacation = newVacation ?? loaded.data.vacation;
+      return {
+        v: 1,
+        rules,
+        vacation,
+        includes,
+        contacts: vacation.enabled && vacation.onlyContacts ? (contacts ?? loaded.data.contacts) : [],
+        addresses: (org.known ? org.aliases : loaded.data.addresses).slice(0, 100),
+        // Muted conversations and blocked senders live in the same script; saving filters keeps them.
+        ...(loaded.data.mutes ? { mutes: loaded.data.mutes } : {}),
+        ...(loaded.data.blocks ? { blocks: loaded.data.blocks } : {}),
+      };
+    });
+    return toState(session.address, after, org);
+  });
+}
+
+/**
+ * Writes webmail's script from data built on what is stored now, makes it
+ * the active one, and returns what was stored. A script with webmail's name
+ * that webmail did not write is kept under another name (and kept running);
+ * one edited elsewhere is kept as "-previous" before it is replaced.
+ */
+async function persist(ms: ManageSieveClient, org: OrgRules, build: (loaded: Loaded, includes: string[]) => ScriptData): Promise<Loaded> {
+  {
     let loaded = await load(ms);
     const extraIncludes: string[] = [];
 
@@ -147,21 +179,12 @@ export async function saveMailRules(session: Session, body: unknown, deps: SaveD
       }
     }
 
-    let rules = newRules ?? loaded.data.rules;
+    const data = build(loaded, includesFor(loaded, extraIncludes));
     if (!org.allowForwarding) {
       // Dovecot refuses a filter set with forwarding while the organisation
       // does not allow it, which would stop every filter. Pause those filters.
-      rules = rules.map((r) => (r.enabled && r.actions.some((a) => a.type === "forward") ? { ...r, enabled: false } : r));
+      data.rules = data.rules.map((r) => (r.enabled && r.actions.some((a) => a.type === "forward") ? { ...r, enabled: false } : r));
     }
-    const vacation = newVacation ?? loaded.data.vacation;
-    const data: ScriptData = {
-      v: 1,
-      rules,
-      vacation,
-      includes: includesFor(loaded, extraIncludes),
-      contacts: vacation.enabled && vacation.onlyContacts ? (contacts ?? loaded.data.contacts) : [],
-      addresses: (org.known ? org.aliases : loaded.data.addresses).slice(0, 100),
-    };
 
     try {
       await ms.putScript(MANAGED_SCRIPT, toWire(generateScript(data)));
@@ -175,6 +198,45 @@ export async function saveMailRules(session: Session, body: unknown, deps: SaveD
       }
       throw err;
     }
-    return toState(session.address, { ...(await load(ms)) }, org);
+    return load(ms);
+  }
+}
+
+/* ------------------- Reserved section: mute and block -------------------- */
+
+/** Muted conversations and blocked senders, as stored in webmail's script. */
+export async function loadReserved(session: Session): Promise<Required<Pick<ScriptData, "mutes" | "blocks">>> {
+  return withManageSieve(session, async (ms) => {
+    const { data } = await load(ms);
+    return { mutes: data.mutes ?? [], blocks: data.blocks ?? [] };
+  });
+}
+
+/**
+ * Changes the reserved section and writes the script again, keeping the
+ * filters and the automatic reply exactly as they are. `change` returns the
+ * new lists from the stored ones.
+ */
+export async function changeReserved(
+  session: Session,
+  change: (current: Required<Pick<ScriptData, "mutes" | "blocks">>) => Pick<ScriptData, "mutes" | "blocks">,
+): Promise<Required<Pick<ScriptData, "mutes" | "blocks">>> {
+  const org = await orgRules(session.address);
+  return withManageSieve(session, async (ms) => {
+    const after = await persist(ms, org, (loaded, includes) => {
+      const next = change({ mutes: loaded.data.mutes ?? [], blocks: loaded.data.blocks ?? [] });
+      // The same key order as a script read back, so it is not taken for one changed elsewhere.
+      return {
+        v: 1,
+        rules: loaded.data.rules,
+        vacation: loaded.data.vacation,
+        includes,
+        contacts: loaded.data.contacts,
+        addresses: (org.known ? org.aliases : loaded.data.addresses).slice(0, 100),
+        ...(next.mutes && next.mutes.length > 0 ? { mutes: next.mutes } : {}),
+        ...(next.blocks && next.blocks.length > 0 ? { blocks: next.blocks } : {}),
+      };
+    });
+    return { mutes: after.data.mutes ?? [], blocks: after.data.blocks ?? [] };
   });
 }
