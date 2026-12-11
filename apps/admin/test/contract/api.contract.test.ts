@@ -155,6 +155,7 @@ const AI_DOMAIN = [
   "canManage",
   "updatedAt",
 ];
+const MAIL_SETTINGS = ["organizationId", "allowExternalForwarding", "updatedAt"];
 
 /** RFC 6238 (SHA-1, 6 digits, 30 seconds), to play the part of an authenticator app. */
 function totp(secret: string, at = Date.now()): string {
@@ -639,13 +640,15 @@ describe("admin panel client against the real API", () => {
       expect(badLocal.fields.localPart).toMatch(/\S/);
     });
 
-    it("only delivers to mailboxes and aliases in the same organisation, and says so against `destinations`", async () => {
-      // Forwarding to other servers is not available yet.
+    it("only delivers inside the organisation while forwarding is off, and says so against `destinations`", async () => {
+      const settings = await owner.api.organizations.mailSettings(firstOrg.id);
+      expectShape(settings, MAIL_SETTINGS);
+      expect(settings).toEqual({ organizationId: firstOrg.id, allowExternalForwarding: false, updatedAt: null });
       const outside = await failure(
         owner.api.aliases.create({ domainId: domain.id, localPart: "outside", destinations: ["someone@elsewhere.example"] }),
       );
       expect(outside.status).toBe(422);
-      expect(outside.code).toBe("destination_not_local");
+      expect(outside.code).toBe("forwarding_disabled");
       expect(outside.fields.destinations).toMatch(/\S/);
 
       // An address on this domain that does not exist yet.
@@ -658,6 +661,30 @@ describe("admin panel client against the real API", () => {
       const chained = await owner.api.aliases.create({ domainId: domain.id, localPart: "team", destinations: ["sales@example.org"] });
       expect(chained.destinations).toEqual(["sales@example.org"]);
       expect(await owner.api.aliases.remove(chained.id)).toEqual({ ok: true });
+    });
+
+    it("forwards to other servers once the organisation allows it, and turns that off again", async () => {
+      const on = await owner.api.organizations.updateMailSettings(firstOrg.id, { allowExternalForwarding: true });
+      expectShape(on, MAIL_SETTINGS);
+      expect(on.allowExternalForwarding).toBe(true);
+      expect(on.updatedAt).toEqual(expect.any(String));
+      const fwd = await owner.api.aliases.create({ domainId: domain.id, localPart: "outside", destinations: ["someone@elsewhere.example"] });
+      expectShape(fwd, ALIAS);
+      expect(fwd.destinations).toEqual(["someone@elsewhere.example"]);
+      // The server's own name carries returned mail, so it is refused.
+      const own = await failure(owner.api.aliases.create({ domainId: domain.id, localPart: "own", destinations: [`x@${stack.hostname}`] }));
+      expect(own.code).toBe("destination_not_allowed");
+      expect(await owner.api.aliases.remove(fwd.id)).toEqual({ ok: true });
+
+      const off = await owner.api.organizations.updateMailSettings(firstOrg.id, { allowExternalForwarding: false });
+      expect(off.allowExternalForwarding).toBe(false);
+      // The API refuses unknown fields, so the panel sends exactly this one.
+      const extra = await failure(owner.api.http.patch(`/organizations/${firstOrg.id}/mail-settings`, { body: { allowExternalForwarding: true, other: 1 } }));
+      expect(extra.status).toBe(400);
+      expect((await owner.api.audit({ action: "organization.forwarding_*" })).items.map((e) => e.action).sort()).toEqual([
+        "organization.forwarding_disable",
+        "organization.forwarding_enable",
+      ]);
     });
 
     it("allows a catch-all only once the domain's settings allow it", async () => {
@@ -1017,6 +1044,13 @@ describe("admin panel client against the real API", () => {
       // Narrowed to their own organisation it is the same; another organisation is not theirs to see.
       expect(await priya.api.overview({ organizationId: firstOrg.id })).toMatchObject({ organizationId: firstOrg.id, mailboxes: 3, storageUsedMb: 1.5, queueSize: null });
       expect((await failure(priya.api.overview({ organizationId: secondOrg.id }))).status).toBe(404);
+
+      // Their own organisation's forwarding switch is theirs to change; another organisation's does not exist for them.
+      expect((await priya.api.organizations.updateMailSettings(firstOrg.id, { allowExternalForwarding: true })).allowExternalForwarding).toBe(true);
+      expect((await priya.api.organizations.updateMailSettings(firstOrg.id, { allowExternalForwarding: false })).allowExternalForwarding).toBe(false);
+      expect((await failure(priya.api.organizations.mailSettings(secondOrg.id))).status).toBe(404);
+      expect((await failure(priya.api.organizations.updateMailSettings(secondOrg.id, { allowExternalForwarding: true }))).status).toBe(404);
+      expect((await owner.api.organizations.mailSettings(secondOrg.id)).allowExternalForwarding).toBe(false);
     });
 
     it("lets an organisation administrator take over a name another organisation left unverified, but not one it verified", async () => {
@@ -1062,6 +1096,10 @@ describe("admin panel client against the real API", () => {
       expect((await failure(dee.api.domains.update(domain.id, { defaultQuotaMb: 1 }))).status).toBe(403);
       expect((await failure(dee.api.admins.list())).status).toBe(403);
       expect((await failure(dee.api.audit())).status).toBe(403);
+      // They may see whether their organisation forwards (the alias form says so), but not change it.
+      expect((await dee.api.organizations.mailSettings(firstOrg.id)).allowExternalForwarding).toBe(false);
+      expect((await failure(dee.api.organizations.updateMailSettings(firstOrg.id, { allowExternalForwarding: true }))).status).toBe(403);
+      expect((await failure(dee.api.organizations.mailSettings(secondOrg.id))).status).toBe(404);
     });
 
     it("removes an administrator", async () => {

@@ -984,3 +984,18 @@ export interface SsoSettingsInput {
   requireSso?: boolean;
   breakGlassAdminIds?: string[];
 }
+
+// --- mail-rules -----------------------------------------------------------------
+
+/** An organisation's mail settings. Domain administrators may read them; owners and organisation administrators may change them. */
+export interface OrganizationMailSettings {
+  organizationId: string;
+  /** Aliases may deliver to addresses on other servers, and people's filters may forward mail. Off by default. */
+  allowExternalForwarding: boolean;
+  /** Null while the settings are the defaults. */
+  updatedAt: string | null;
+}
+
+export interface OrganizationMailSettingsInput {
+  allowExternalForwarding: boolean;
+}

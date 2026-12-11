@@ -7,6 +7,7 @@ import { useMe } from "@/components/auth";
 import { ConfirmDialog } from "@/components/dialog";
 import { DomainList } from "@/components/domain-list";
 import { OrganizationAppPasswordSetting } from "@/components/identity/org-identity";
+import { ForwardingCard } from "@/components/mail-rules/forwarding-card";
 import { OrganizationStatus } from "@/components/org-parts";
 import { useScope } from "@/components/shell";
 import { DeniedState, DetailView } from "@/components/states";
@@ -100,6 +101,9 @@ function OrganizationDetail({ org, reload }: { org: Organization; reload: () => 
         </Card>
 
         <OrganizationAppPasswordSetting organizationId={org.id} />
+
+        {/* mail-rules */}
+        <ForwardingCard organizationId={org.id} organizationName={org.name} canEdit />
 
         <Card>
           <CardHeader title="Suspend or delete" />

@@ -36,6 +36,9 @@ function AliasCreateForm({
   const domain = fixedDomain ?? domains.find((d) => d.id === domainId);
   // A catch-all is only offered where the domain's settings allow one.
   const asCatchAll = catchAll && Boolean(domain?.catchAllEnabled);
+  // mail-rules: whether this domain's organisation allows forwarding to other servers.
+  const forwarding = useQuery(domain ? `mail-settings:${domain.organizationId}` : null, () => api.organizations.mailSettings(domain!.organizationId));
+  const forwardingOn = forwarding.data?.allowExternalForwarding === true;
 
   const submit = async () => {
     const checked = collect<AliasField>({
@@ -110,7 +113,9 @@ function AliasCreateForm({
         hint={
           asCatchAll
             ? "One or more mailboxes in this organisation, one address per line or separated by commas. A catch-all cannot deliver to another alias."
-            : "One or more mailboxes or aliases in this organisation, one address per line or separated by commas. Forwarding to addresses on other servers is not available yet."
+            : forwardingOn
+              ? "One or more addresses, one per line or separated by commas: mailboxes or aliases in this organisation, or addresses on other servers."
+              : "One or more mailboxes or aliases in this organisation, one address per line or separated by commas. Forwarding to addresses on other servers is turned off for this organisation."
         }
       />
       <FormError error={create.error} known={["domainId", "localPart", "source", "destinations"]} />

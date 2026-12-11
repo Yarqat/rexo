@@ -47,6 +47,8 @@ import type {
   Ok,
   Organization,
   OrganizationCreateInput,
+  OrganizationMailSettings,
+  OrganizationMailSettingsInput,
   OrganizationUpdateInput,
   Overview,
   Paged,
@@ -174,6 +176,12 @@ export function createApi(http: Http) {
         http.patch<Organization>(`/organizations/${id(orgId)}`, { body: input }),
       /** Refused with 409 `organization_not_empty` while it still has domains. */
       remove: (orgId: string) => http.delete<Ok>(`/organizations/${id(orgId)}`),
+      // mail-rules
+      /** Whether aliases and filters may forward to other servers. Domain administrators may read it. */
+      mailSettings: (orgId: string) => http.get<OrganizationMailSettings>(`/organizations/${id(orgId)}/mail-settings`),
+      /** Owner or the organisation's administrators. Turning forwarding off stops existing forwards at once. */
+      updateMailSettings: (orgId: string, input: OrganizationMailSettingsInput) =>
+        http.patch<OrganizationMailSettings>(`/organizations/${id(orgId)}/mail-settings`, { body: input }),
     },
 
     domains: {
