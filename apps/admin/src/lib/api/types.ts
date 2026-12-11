@@ -605,3 +605,83 @@ export interface HeldMessage {
   size: number;
   arrivedAt: string | null;
 }
+// --- delivery ----------------------------------------------------------------
+
+/** What happened for one recipient, in plain terms: Postfix's "sent" is "delivered", "expired" is "bounced". */
+export type RecipientState = "delivered" | "deferred" | "bounced";
+
+/** One delivery result for one recipient, from Postfix's log. */
+export interface DeliveryEvent {
+  id: string;
+  /** Postfix's own word: sent, deferred, bounced or expired. */
+  status: string;
+  at: string;
+  /** Delivery status code such as 5.1.1, when Postfix gave one. */
+  dsn: string | null;
+  /** What the receiving server (or Postfix) said, word for word. */
+  detail: string;
+  /** The server the message was handed to, e.g. mx.example.net[203.0.113.25]:25, or "none". */
+  relay: string | null;
+  /** One plain sentence about this result. */
+  reason: string;
+}
+
+export interface TraceRecipientSummary {
+  address: string;
+  /** The address the sender used when an alias led here. */
+  origAddress: string | null;
+  state: RecipientState;
+  at: string;
+  reason: string;
+  /** Delivered to a mailbox on this server. */
+  local: boolean;
+}
+
+export interface TraceRecipient extends TraceRecipientSummary {
+  /** Every result for this recipient, oldest first. */
+  events: DeliveryEvent[];
+}
+
+/** One message as Postfix handled it (one queue id). */
+export interface TraceMessageSummary {
+  id: string;
+  queueId: string;
+  /** The Message-ID header without angle brackets, once known. */
+  messageId: string | null;
+  /** Envelope sender; empty for bounce notices. */
+  sender: string;
+  /** The mailbox that signed in to send it; null for mail from other servers. */
+  login: string | null;
+  organizationId: string | null;
+  domainId: string | null;
+  firstAt: string;
+  lastAt: string;
+  recipients: TraceRecipientSummary[];
+}
+
+export interface TraceMessage extends Omit<TraceMessageSummary, "recipients"> {
+  recipients: TraceRecipient[];
+}
+
+export interface TraceParams extends ListParams {
+  /** Part of the sender address. */
+  sender?: string;
+  /** Part of a recipient address. */
+  recipient?: string;
+  /** The exact Message-ID, with or without angle brackets. */
+  messageId?: string;
+  /** The exact Postfix queue id. */
+  queueId?: string;
+  from?: string;
+  to?: string;
+  organizationId?: string;
+}
+
+export interface DeliverySettings {
+  /** Days delivery results are kept (1 to 365). */
+  retentionDays: number;
+  /** Whether webmail offers "Tell me when it is opened". */
+  readSignalAllowed: boolean;
+}
+
+export type DeliverySettingsInput = Partial<DeliverySettings>;

@@ -33,7 +33,7 @@ const ADMIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".
 export const BOOTSTRAP_TOKEN = "contract-bootstrap-token-0123456789";
 export const HOSTNAME = "mail.example.org";
 export const PUBLIC_IP = "203.0.113.25";
-const QUEUE_AGENT_TOKEN = "contract-queue-agent-token";
+export const QUEUE_AGENT_TOKEN = "contract-queue-agent-token";
 
 /** Where the API's source lives. Override with REXO_API_DIR to test another checkout. */
 export function apiDir() {

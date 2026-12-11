@@ -73,6 +73,12 @@ import type {
   SharedMailboxListParams,
   SharedMailboxMember,
   SharedMailboxUpdateInput,
+  // delivery
+  DeliverySettings,
+  DeliverySettingsInput,
+  TraceMessage,
+  TraceMessageSummary,
+  TraceParams,
 } from "./types";
 
 export * from "./types";
@@ -249,6 +255,16 @@ export function createApi(http: Http) {
      */
     overview: (params: { organizationId?: string } = {}) =>
       http.get<Overview>("/stats/overview", { query: params.organizationId ? { organizationId: params.organizationId } : undefined }),
+
+    // --- delivery ---
+    /** The message trace. Owners see every message; other administrators their organisations' and domains'. */
+    delivery: {
+      messages: (params?: TraceParams) => http.get<Paged<TraceMessageSummary>>("/delivery/messages", { query: params }),
+      message: (messageId: string) => http.get<TraceMessage>(`/delivery/messages/${id(messageId)}`),
+      settings: () => http.get<DeliverySettings>("/delivery/settings"),
+      /** Owner only. */
+      updateSettings: (input: DeliverySettingsInput) => http.patch<DeliverySettings>("/delivery/settings", { body: input }),
+    },
   };
 }
 

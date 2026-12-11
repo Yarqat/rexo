@@ -15,6 +15,7 @@ import {
   KeyRound,
   LayoutDashboard,
   Mails,
+  MailSearch,
   ScrollText,
   Send,
   ShieldCheck,
@@ -54,6 +55,8 @@ export const NAV: NavSection[] = [
       // sharing
       { id: "shared-mailboxes", href: "/shared-mailboxes", label: "Shared mailboxes", icon: Mails, requires: "mail" },
       { id: "groups", href: "/groups", label: "Groups", icon: UsersRound, requires: "mail" },
+      // delivery
+      { id: "delivery", href: "/delivery", label: "Message trace", icon: MailSearch, requires: "mail" },
     ],
   },
   {

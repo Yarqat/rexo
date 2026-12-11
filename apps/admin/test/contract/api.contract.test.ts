@@ -17,7 +17,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApi, type Api } from "../../src/lib/api";
 import { ApiError, createHttp } from "../../src/lib/api/client";
 import type { Admin, Alias, Domain, GroupDetail, Mailbox, Organization, SharedMailboxDetail } from "../../src/lib/api/types";
-import { startStack } from "./stack.mjs";
+import { QUEUE_AGENT_TOKEN, startStack } from "./stack.mjs";
 
 type Stack = Awaited<ReturnType<typeof startStack>>;
 
@@ -1335,6 +1335,76 @@ describe("admin panel client against the real API", () => {
       const second = await owner.api.overview({ organizationId: secondOrg.id });
       expect(second).toMatchObject({ organizationId: secondOrg.id, organizations: 1, domains: 0, mailboxes: 0, queueSize: 1 });
       expect((await failure(owner.api.overview({ organizationId: "not-a-uuid" }))).status).toBe(400);
+    });
+  });
+
+  // --- delivery ---
+  describe("message trace", () => {
+    const TRACE_MESSAGE = ["id", "queueId", "messageId", "sender", "login", "organizationId", "domainId", "firstAt", "lastAt", "recipients"];
+    const TRACE_RECIPIENT = ["address", "origAddress", "state", "at", "reason", "local"];
+    const DELIVERY_EVENT = ["id", "status", "at", "dsn", "detail", "relay", "reason"];
+
+    /** Reports results the way the delivery agent in the Postfix container does. */
+    async function ingest(events: Record<string, unknown>[]): Promise<Response> {
+      return fetch(`${stack.apiUrl}/internal/delivery/ingest`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${QUEUE_AGENT_TOKEN}` },
+        body: JSON.stringify({ events }),
+      });
+    }
+
+    it("lists messages Postfix handled, in the shapes the panel expects, and finds them by every field", async () => {
+      const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+      const common = { queueId: "7C0FFEE123", messageId: "contract-1@example.org", sender: mailbox.address, login: mailbox.address };
+      const res = await ingest([
+        { key: "c".repeat(64), ...common, recipient: "buyer@example.net", status: "deferred", dsn: "4.4.1", detail: "connect to mx.example.net[203.0.113.25]:25: Connection timed out", relay: "none", at: at(20) },
+        { key: "d".repeat(64), ...common, recipient: "buyer@example.net", status: "sent", dsn: "2.0.0", detail: "250 2.0.0 OK", relay: "mx.example.net[203.0.113.25]:25", at: at(5) },
+        { key: "e".repeat(64), ...common, recipient: "nobody@example.net", status: "bounced", dsn: "5.1.1", detail: "550 5.1.1 User unknown", relay: "mx.example.net[203.0.113.25]:25", at: at(5) },
+      ]);
+      expect(res.status).toBe(200);
+
+      const list = await owner.api.delivery.messages({ queueId: "7C0FFEE123" });
+      expectPage(list);
+      expect(list.total).toBe(1);
+      const summary = list.items[0];
+      expectShape(summary, TRACE_MESSAGE);
+      for (const recipient of summary.recipients) expectShape(recipient, TRACE_RECIPIENT);
+      expect(summary).toMatchObject({ messageId: "contract-1@example.org", sender: mailbox.address, organizationId: firstOrg.id, domainId: domain.id });
+      expect(summary.firstAt).toMatch(ISO);
+      expect(summary.recipients.map((r) => [r.address, r.state])).toEqual([
+        ["buyer@example.net", "delivered"],
+        ["nobody@example.net", "bounced"],
+      ]);
+
+      expect((await owner.api.delivery.messages({ messageId: "<contract-1@example.org>" })).total).toBe(1);
+      expect((await owner.api.delivery.messages({ recipient: "nobody@" })).total).toBe(1);
+      expect((await owner.api.delivery.messages({ sender: mailbox.address })).total).toBe(1);
+      expect((await owner.api.delivery.messages({ organizationId: secondOrg.id })).total).toBe(0);
+      expect((await owner.api.delivery.messages({ from: at(1) })).total).toBe(0);
+      const bad = await failure(owner.api.delivery.messages({ queueId: "not hex" }));
+      expect(bad.status).toBe(400);
+      expect(bad.fields.queueId).toMatch(/\S/);
+
+      const detail = await owner.api.delivery.message(summary.id);
+      expectShape(detail, TRACE_MESSAGE);
+      const buyer = detail.recipients.find((r) => r.address === "buyer@example.net");
+      expect(buyer).toBeDefined();
+      expectShape(buyer, [...TRACE_RECIPIENT, "events"]);
+      for (const event of buyer!.events) expectShape(event, DELIVERY_EVENT);
+      expect(buyer!.events.map((e) => e.status)).toEqual(["deferred", "sent"]);
+      expect(buyer!.events[0].reason).toMatch(/could not be reached/);
+      expect((await failure(owner.api.delivery.message("00000000-0000-4000-8000-000000000000"))).status).toBe(404);
+      expect((await failure(browser(stack).api.delivery.messages())).status).toBe(401);
+    });
+
+    it("reads and changes the server-wide delivery settings", async () => {
+      const settings = await owner.api.delivery.settings();
+      expectShape(settings, ["retentionDays", "readSignalAllowed"]);
+      expect(settings).toEqual({ retentionDays: 30, readSignalAllowed: true });
+      expect(await owner.api.delivery.updateSettings({ retentionDays: 14, readSignalAllowed: false })).toEqual({ retentionDays: 14, readSignalAllowed: false });
+      const bad = await failure(owner.api.delivery.updateSettings({ retentionDays: 0 }));
+      expect(bad.fields.retentionDays).toMatch(/\S/);
+      expect(await owner.api.delivery.updateSettings({ retentionDays: 30, readSignalAllowed: true })).toEqual(settings);
     });
   });
 
