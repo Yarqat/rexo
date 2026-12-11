@@ -19,7 +19,7 @@ import { HttpError } from "./errors";
 import { decodeBodyFragment, makePreview, readHeader, summariseStructure, type StructureSummary } from "./mime";
 import { KeyedPool } from "./pool";
 import { assignThreads, normaliseMessageId, parseMessageIds } from "./threading";
-import { FLAG_CHANGES, isFlagAction, undoForCopy, undoForFlags, undoForMove, type UndoPlan } from "./undo/plan";
+import { FLAG_CHANGES, isFlagAction, undoForCopy, undoForFlagChange, undoForFlags, undoForMove, type LabelKeyword, type UndoPlan } from "./undo/plan";
 
 /* ------------------------------ Connections ------------------------------ */
 
@@ -338,7 +338,7 @@ export const SUMMARY_QUERY: FetchQueryObject = {
   internalDate: true,
   size: true,
   bodyStructure: true,
-  headers: ["references"],
+  headers: ["references", "list-id", "list-unsubscribe", "list-unsubscribe-post"],
 };
 const PREVIEW_BYTES = 3000;
 
@@ -363,17 +363,41 @@ export interface FetchedSummary {
   references: string[];
   bcc: Address[];
   replyTo: Address[];
+  /** Raw List-Unsubscribe and List-Unsubscribe-Post headers (RFC 2369, RFC 8058). Unchecked. */
+  listUnsubscribe: string;
+  listUnsubscribePost: string;
 }
+
+/** The keyword that carries a label on a message. */
+export function labelKeyword(id: string): LabelKeyword {
+  return `$rexo_${id}`;
+}
+
+/** Label ids found among a message's keywords (IMAP keywords are case-insensitive). */
+export function labelsFromFlags(flags: Iterable<string> | undefined): string[] {
+  const ids = new Set<string>();
+  for (const flag of flags ?? []) {
+    const match = /^\$rexo_([a-z0-9]{8})$/i.exec(flag);
+    if (match) ids.add(match[1]!.toLowerCase());
+  }
+  return [...ids].sort();
+}
+
+/** Set on a message that came back from snooze, so the list can say so. */
+export const SNOOZED_KEYWORD = "$RexoSnoozed";
 
 export function toFetched(folder: string, msg: FetchMessageObject): FetchedSummary {
   const env = msg.envelope ?? {};
   const structure = summariseStructure(msg.bodyStructure);
+  const listUnsubscribe = readHeader(msg.headers, "list-unsubscribe");
   return {
     structure,
     inReplyTo: normaliseMessageId(env.inReplyTo),
     references: parseMessageIds(readHeader(msg.headers, "references")),
     bcc: toAddresses(env.bcc),
     replyTo: toAddresses(env.replyTo),
+    listUnsubscribe,
+    listUnsubscribePost: readHeader(msg.headers, "list-unsubscribe-post"),
     summary: {
       folder,
       uid: msg.uid,
@@ -388,6 +412,8 @@ export function toFetched(folder: string, msg: FetchMessageObject): FetchedSumma
       flags: toFlags(msg.flags),
       preview: "",
       hasAttachments: structure.attachments.length > 0,
+      labels: labelsFromFlags(msg.flags),
+      isNewsletter: listUnsubscribe !== "" || readHeader(msg.headers, "list-id") !== "",
     },
   };
 }
@@ -465,15 +491,71 @@ export function buildSearch(q: SearchQuery): SearchObject {
   return s;
 }
 
-export async function listMessages(client: ImapFlow, folder: string, page: number, pageSize: number, query?: SearchQuery): Promise<MessageList> {
+/** The quick filters above the message list. */
+export type MessageFilter = { kind: "unread" | "flagged" | "attachments" | "newsletters" } | { kind: "label"; id: string };
+
+/** Reads `unread | flagged | attachments | newsletters | labels:<id>`; null for none, throws for anything else. */
+export function parseFilter(value: string | null): MessageFilter | null {
+  if (value === null || value === "") return null;
+  if (value === "unread" || value === "flagged" || value === "attachments" || value === "newsletters") return { kind: value };
+  const label = /^labels?:([a-z0-9]{8})$/.exec(value);
+  if (label) return { kind: "label", id: label[1]! };
+  throw new HttpError(400, "invalid_filter", "That filter is not known.");
+}
+
+/** IMAP SEARCH keys for a filter. Attachments are narrowed here and decided from the body structure afterwards. */
+export function filterSearch(filter: MessageFilter): SearchObject {
+  switch (filter.kind) {
+    case "unread":
+      return { seen: false };
+    case "flagged":
+      return { flagged: true };
+    case "newsletters":
+      return { or: [{ header: { "list-unsubscribe": true } }, { header: { "list-id": true } }] };
+    case "label":
+      return { keyword: labelKeyword(filter.id) };
+    case "attachments":
+      // There is no SEARCH key for attachments. Nearly every message with one is multipart/mixed;
+      // the few others are a lone file or a multipart/related with a part that is not a picture.
+      return {
+        or: [{ header: { "content-type": "multipart/mixed" } }, { header: { "content-type": "application/" } }, { header: { "content-type": "multipart/related" } }],
+      };
+  }
+}
+
+/** How many candidates of the attachment filter have their structure checked: the newest ones. */
+export const ATTACHMENT_FILTER_SCAN = 1000;
+
+/** Keeps the UIDs (newest first) whose structure shows a real attachment, not just pictures in the body. The mailbox must be locked. */
+async function withAttachments(client: ImapFlow, uids: number[]): Promise<number[]> {
+  const scan = uids.slice(0, ATTACHMENT_FILTER_SCAN);
+  const keep = new Set<number>();
+  for (let i = 0; i < scan.length; i += 200) {
+    const rows = await client.fetchAll(scan.slice(i, i + 200), { uid: true, bodyStructure: true }, { uid: true });
+    for (const row of rows) if (summariseStructure(row.bodyStructure).attachments.length > 0) keep.add(row.uid);
+  }
+  return scan.filter((uid) => keep.has(uid));
+}
+
+export async function listMessages(
+  client: ImapFlow,
+  folder: string,
+  page: number,
+  pageSize: number,
+  query?: SearchQuery,
+  filter?: MessageFilter | null,
+): Promise<MessageList> {
   return locked(client, folder, async () => {
     const exists = client.mailbox ? client.mailbox.exists : 0;
     let rows: FetchMessageObject[] = [];
     let total = exists;
 
-    if (hasSearch(query)) {
-      const found = (await client.search(buildSearch(query!), { uid: true })) || [];
-      const uids = [...found].sort((a, b) => b - a);
+    if (hasSearch(query) || filter) {
+      // The search form never uses OR, so the filter's keys can simply be added: both must hold.
+      const criteria: SearchObject = { ...(hasSearch(query) ? buildSearch(query!) : {}), ...(filter ? filterSearch(filter) : {}) };
+      const found = (await client.search(Object.keys(criteria).length > 0 ? criteria : { all: true }, { uid: true })) || [];
+      let uids = [...found].sort((a, b) => b - a);
+      if (filter?.kind === "attachments") uids = await withAttachments(client, uids);
       total = uids.length;
       const slice = uids.slice((page - 1) * pageSize, page * pageSize);
       if (slice.length > 0) rows = await client.fetchAll(slice, SUMMARY_QUERY, { uid: true });
@@ -596,11 +678,16 @@ export async function getAttachment(client: ImapFlow, folder: string, uid: numbe
 
 /* --------------------------------- Actions -------------------------------- */
 
+/** The list's actions, plus labelling for the label menu. */
+export type ServerAction = MessageAction | "label" | "unlabel";
+
 export interface ActionRequest {
   folder: string;
   uids: number[];
-  action: MessageAction;
+  action: ServerAction;
   target?: string;
+  /** For label and unlabel: the label's id, already checked to exist. */
+  labelId?: string;
 }
 
 export interface ActionOutcome {
@@ -616,7 +703,17 @@ async function messageIdsOf(client: ImapFlow, uids: number[]): Promise<Map<numbe
   return new Map(rows.filter((r) => r.envelope?.messageId).map((r) => [r.uid, r.envelope!.messageId!]));
 }
 
-async function uidsByMessageId(client: ImapFlow, folder: string, ids: Map<number, string>): Promise<Map<number, number>> {
+/**
+ * Refuses a change in the selected folder when the server opened it read-only
+ * (Dovecot does so when the ACL gives no right to change anything there).
+ */
+export function assertWritable(client: ImapFlow): void {
+  if (client.mailbox && client.mailbox.readOnly) {
+    throw new HttpError(403, "read_only", "You can only read this folder, so its messages cannot be changed.");
+  }
+}
+
+export async function uidsByMessageId(client: ImapFlow, folder: string, ids: Map<number, string>): Promise<Map<number, number>> {
   const map = new Map<number, number>();
   await locked(client, folder, async () => {
     for (const [oldUid, id] of ids) {
@@ -643,6 +740,20 @@ export async function performAction(client: ImapFlow, req: ActionRequest): Promi
     const uidMap = moved.uidMap ?? (ids ? await uidsByMessageId(client, destination, ids) : undefined);
     return { affected, destination, undo: undoForMove(folder, destination, uids, uidMap) ?? undefined };
   };
+
+  if (action === "label" || action === "unlabel") {
+    if (!req.labelId || !/^[a-z0-9]{8}$/.test(req.labelId)) throw new HttpError(400, "invalid_label", "Choose a label.");
+    const keyword = labelKeyword(req.labelId);
+    const add = action === "label";
+    return locked(client, folder, async () => {
+      assertWritable(client);
+      // As for flags: undo only touches the messages this really changed.
+      const before = await client.fetchAll(uids, { uid: true, flags: true }, { uid: true });
+      if (add) await client.messageFlagsAdd(uids, [keyword], opts);
+      else await client.messageFlagsRemove(uids, [keyword], opts);
+      return { affected, undo: undoForFlagChange(keyword, add, folder, before) ?? undefined };
+    });
+  }
 
   if (isFlagAction(action)) {
     const { flag, add } = FLAG_CHANGES[action];
@@ -704,7 +815,8 @@ export async function applyUndo(client: ImapFlow, plan: UndoPlan): Promise<numbe
     case "flags":
       await locked(client, plan.folder, () => (plan.add ? client.messageFlagsAdd(plan.uids, [plan.flag], opts) : client.messageFlagsRemove(plan.uids, [plan.flag], opts)));
       return plan.uids.length;
-    case "move": {
+    case "move":
+    case "unsnooze": {
       const moved = await locked(client, plan.folder, () => client.messageMove(plan.uids, plan.target, opts));
       if (!moved) throw new HttpError(409, "undo_failed", "That could not be undone. The messages may have been moved or deleted since.");
       // Messages deleted from the folder in the meantime are simply not there to move back:

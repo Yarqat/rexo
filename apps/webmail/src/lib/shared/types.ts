@@ -56,6 +56,8 @@ export interface MessageSummary {
   hasNote?: boolean;
 }
 
+export type LabelColor = "blue" | "violet" | "mint" | "sun" | "sky" | "pink" | "orange" | "slate";
+
 export interface MessageList {
   folder: string;
   items: MessageSummary[];
@@ -262,10 +264,6 @@ export interface ContactSuggestion {
   /** Higher is more likely; only comparable within one response. */
   score?: number;
 }
-
-/* -------------------------------- Labels -------------------------------- */
-
-export type LabelColor = "blue" | "violet" | "mint" | "sun" | "sky" | "pink" | "orange" | "slate";
 
 export interface ApiErrorBody {
   error: { code: string; message: string; fields?: Record<string, string> };

@@ -24,6 +24,10 @@ export interface FakeMessage {
   flags?: string[];
   messageId?: string;
   text?: string;
+  /** Extra header fields, by name (any case), e.g. { "List-Id": "<news.example.com>" }. */
+  headers?: Record<string, string>;
+  /** A BODYSTRUCTURE to report instead of a single text/plain part. */
+  structure?: Record<string, unknown>;
 }
 
 export interface FakeFolder {
@@ -33,6 +37,8 @@ export interface FakeFolder {
   noselect?: boolean;
   /** Opening this folder fails as if it had just been deleted. */
   broken?: boolean;
+  /** The server opens it read-only (SELECT answers [READ-ONLY]), as Dovecot does without write rights. */
+  readOnly?: boolean;
   uidValidity?: bigint;
   uidNext?: number;
   messages: FakeMessage[];
@@ -42,7 +48,9 @@ type Range = number[] | string;
 
 export class FakeImap {
   readonly folders = new Map<string, FakeFolder>();
-  mailbox: { path: string; exists: number; uidValidity: bigint; uidNext: number } | false = false;
+  mailbox: { path: string; exists: number; uidValidity: bigint; uidNext: number; readOnly: boolean } | false = false;
+  /** Set to announce namespaces, e.g. the shared "Shared/" namespace. */
+  namespaces?: { personal: Array<{ prefix: string; delimiter: string }>; other: Array<{ prefix: string; delimiter: string }> | false; shared: false };
   capabilities = new Set(["IMAP4rev1", "UIDPLUS", "MOVE"]);
   usable = true;
   readonly log: string[] = [];
@@ -102,7 +110,7 @@ export class FakeImap {
       throw Object.assign(new Error("Mailbox doesn't exist"), { responseStatus: "NO" });
     }
     this.log.push(`SELECT ${path}`);
-    this.mailbox = { path, exists: f.messages.length, uidValidity: f.uidValidity!, uidNext: f.uidNext! };
+    this.mailbox = { path, exists: f.messages.length, uidValidity: f.uidValidity!, uidNext: f.uidNext!, readOnly: f.readOnly === true };
     return { path, release: () => {} };
   }
 
@@ -123,20 +131,57 @@ export class FakeImap {
     return msgs.slice(start - 1, end);
   }
 
+  /** Whether one message matches a SEARCH object (the subset of keys the webmail uses). */
+  private matches(m: FakeMessage, query: Record<string, unknown>): boolean {
+    const flags = (m.flags ?? []).map((f) => f.toLowerCase());
+    const text = typeof query.text === "string" ? query.text.toLowerCase() : null;
+    if (text && !`${m.subject ?? ""} ${m.text ?? ""} ${(m.from ?? []).map((a) => a.address).join(" ")}`.toLowerCase().includes(text)) return false;
+    if (typeof query.subject === "string" && !(m.subject ?? "").toLowerCase().includes(query.subject.toLowerCase())) return false;
+    if (typeof query.body === "string" && !(m.text ?? "").toLowerCase().includes(query.body.toLowerCase())) return false;
+    const inAddresses = (list: FakeAddress[] | undefined, value: unknown) =>
+      typeof value !== "string" || (list ?? []).some((a) => `${a.name ?? ""} ${a.address}`.toLowerCase().includes(value.toLowerCase()));
+    if (!inAddresses(m.from, query.from) || !inAddresses(m.to, query.to) || !inAddresses(m.cc, query.cc)) return false;
+    if (query.seen === false && flags.includes("\\seen")) return false;
+    if (query.seen === true && !flags.includes("\\seen")) return false;
+    if (query.flagged === true && !flags.includes("\\flagged")) return false;
+    if (query.answered === false && flags.includes("\\answered")) return false;
+    if (typeof query.keyword === "string" && !flags.includes(query.keyword.toLowerCase())) return false;
+    if (typeof query.unKeyword === "string" && flags.includes(query.unKeyword.toLowerCase())) return false;
+    if (typeof query.larger === "number" && (m.text ?? "").length <= query.larger) return false;
+    if (query.since instanceof Date && m.date < query.since) return false;
+    if (query.before instanceof Date && m.date >= query.before) return false;
+    const header = query.header as Record<string, string | boolean> | undefined;
+    for (const [name, value] of Object.entries(header ?? {})) {
+      const lower = name.toLowerCase();
+      if (lower === "message-id") {
+        if (m.messageId !== value) return false;
+        continue;
+      }
+      const found = Object.entries(m.headers ?? {}).find(([k]) => k.toLowerCase() === lower)?.[1];
+      if (found === undefined) return false;
+      if (typeof value === "string" && value !== "" && !found.toLowerCase().includes(value.toLowerCase())) return false;
+    }
+    if (Array.isArray(query.or) && !query.or.some((q) => this.matches(m, q as Record<string, unknown>))) return false;
+    if (query.not && typeof query.not === "object" && this.matches(m, query.not as Record<string, unknown>)) return false;
+    return true;
+  }
+
   /** Always answers with UIDs, which is how the webmail always asks. */
   async search(query: Record<string, unknown>): Promise<number[]> {
     const msgs = this.selected().messages;
     this.log.push(`SEARCH ${JSON.stringify(query)}`);
-    return msgs
-      .filter((m) => {
-        const text = typeof query.text === "string" ? query.text.toLowerCase() : null;
-        if (text && !`${m.subject ?? ""} ${m.text ?? ""} ${(m.from ?? []).map((a) => a.address).join(" ")}`.toLowerCase().includes(text)) return false;
-        if (query.seen === false && m.flags?.includes("\\Seen")) return false;
-        const header = query.header as Record<string, string> | undefined;
-        if (header?.["message-id"] && m.messageId !== header["message-id"]) return false;
-        return true;
-      })
-      .map((m) => m.uid);
+    return msgs.filter((m) => this.matches(m, query)).map((m) => m.uid);
+  }
+
+  async fetchOne(range: string, query: Record<string, unknown>, opts?: { uid?: boolean }) {
+    const rows = await this.fetchAll(/^\d+$/.test(range) ? [Number(range)] : range, query, opts);
+    return rows[0] ?? false;
+  }
+
+  async mailboxSubscribe(path: string) {
+    const f = this.folders.get(path);
+    if (f) f.subscribed = true;
+    return true;
   }
 
   async fetchAll(range: Range, query: Record<string, unknown>, opts?: { uid?: boolean }) {
@@ -150,8 +195,11 @@ export class FakeImap {
       if (query.envelope) {
         row.envelope = { date: m.date, subject: m.subject ?? "", from: m.from ?? [], to: m.to ?? [], cc: m.cc ?? [], bcc: m.bcc ?? [], messageId: m.messageId ?? "" };
       }
-      if (query.bodyStructure) row.bodyStructure = { type: "text/plain", encoding: "7bit", size: (m.text ?? "").length, parameters: { charset: "utf-8" } };
-      if (query.headers) row.headers = Buffer.from("References: \r\n\r\n");
+      if (query.bodyStructure) row.bodyStructure = m.structure ?? { type: "text/plain", encoding: "7bit", size: (m.text ?? "").length, parameters: { charset: "utf-8" } };
+      if (query.headers) {
+        const extra = Object.entries(m.headers ?? {}).map(([k, v]) => `${k}: ${v}\r\n`).join("");
+        row.headers = Buffer.from(`References: \r\n${extra}\r\n`);
+      }
       if (query.bodyParts) row.bodyParts = new Map([["1", Buffer.from(m.text ?? "")]]);
       return row;
     });
@@ -206,6 +254,20 @@ export class FakeImap {
     const f = this.selected();
     f.messages = f.messages.filter((m) => !picked.includes(m));
     return true;
+  }
+
+  /** Stores a message; the subject is read from the raw text so tests can tell copies apart. */
+  async append(path: string, raw: Buffer | string, flags: string[] = [], date = new Date()) {
+    const f = this.folders.get(path);
+    if (!f) throw Object.assign(new Error("Mailbox doesn't exist"), { responseStatus: "NO" });
+    const text = raw.toString();
+    const uid = f.uidNext!;
+    f.uidNext = uid + 1;
+    const subject = /^Subject: (.*)$/im.exec(text)?.[1]?.trim();
+    const messageId = /^Message-ID: (.*)$/im.exec(text)?.[1]?.trim();
+    f.messages.push({ uid, date, subject, flags: [...flags], messageId, text });
+    this.log.push(`APPEND ${path}`);
+    return { destination: path, uid, uidValidity: f.uidValidity };
   }
 
   async mailboxCreate(path: string) {

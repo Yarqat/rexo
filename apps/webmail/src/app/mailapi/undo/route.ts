@@ -1,6 +1,7 @@
 import { HttpError } from "@/lib/server/errors";
 import { authed, json, readJson } from "@/lib/server/http";
 import { applyUndo } from "@/lib/server/imap";
+import { takeSnoozed } from "@/lib/server/snooze/store";
 import { takeUndo } from "@/lib/server/undo/store";
 
 /** Reverses one action (or one action done in several folders at once) from the undo ids it returned. */
@@ -13,7 +14,11 @@ export const POST = authed(async ({ request, session, imap }) => {
   if (plans.length === 0) throw new HttpError(410, "undo_expired", "It is too late to undo that.");
 
   let restored = 0;
-  for (const plan of plans) restored += await imap((client) => applyUndo(client, plan));
+  for (const plan of plans) {
+    // A snooze is forgotten first, so the worker cannot bring the messages back while they are being moved.
+    if (plan.kind === "unsnooze") await takeSnoozed(session.address, plan.uids);
+    restored += await imap((client) => applyUndo(client, plan));
+  }
   if (restored === 0) throw new HttpError(409, "undo_nothing", "There was nothing left to undo: those messages were moved or deleted since.");
   return json({ ok: true, restored });
 });

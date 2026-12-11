@@ -8,11 +8,18 @@ import type { MessageAction } from "@/lib/shared/types";
  */
 export type UndoPlan =
   /** Set (`add`) or clear a flag on these messages again. */
-  | { kind: "flags"; folder: string; uids: number[]; flag: "\\Seen" | "\\Flagged"; add: boolean }
+  | { kind: "flags"; folder: string; uids: number[]; flag: UndoFlag; add: boolean }
   /** Move these messages from `folder` back to `target`. */
   | { kind: "move"; folder: string; uids: number[]; target: string }
+  /** Move snoozed messages from the Snoozed `folder` back to `target`, and forget their snooze. */
+  | { kind: "unsnooze"; folder: string; uids: number[]; target: string }
   /** Remove these copies. */
   | { kind: "delete"; folder: string; uids: number[] };
+
+/** A label keyword: `$rexo_` and the label's id. */
+export type LabelKeyword = `$rexo_${string}`;
+export type UndoFlag = "\\Seen" | "\\Flagged" | LabelKeyword;
+export const LABEL_KEYWORD = /^\$rexo_[a-z0-9]{8}$/;
 
 export const FLAG_CHANGES = {
   read: { flag: "\\Seen", add: true },
@@ -39,6 +46,11 @@ function has(flags: Iterable<string> | undefined, flag: string): boolean {
  */
 export function undoForFlags(action: FlagAction, folder: string, before: Array<{ uid: number; flags?: Iterable<string> }>): UndoPlan | null {
   const { flag, add } = FLAG_CHANGES[action];
+  return undoForFlagChange(flag, add, folder, before);
+}
+
+/** The same for any flag or label keyword that was set (`add`) or cleared. */
+export function undoForFlagChange(flag: UndoFlag, add: boolean, folder: string, before: Array<{ uid: number; flags?: Iterable<string> }>): UndoPlan | null {
   const changed = before.filter((m) => has(m.flags, flag) !== add).map((m) => m.uid);
   if (changed.length === 0) return null;
   return { kind: "flags", folder, uids: [...new Set(changed)].sort((a, b) => a - b), flag, add: !add };
@@ -68,7 +80,7 @@ export function isUndoPlan(value: unknown): value is UndoPlan {
   const uidsOk =
     Array.isArray(p.uids) && p.uids.length > 0 && p.uids.length <= MAX_UIDS && p.uids.every((u) => typeof u === "number" && Number.isInteger(u) && u > 0 && u <= 0xffffffff);
   if (!folderOk(p.folder) || !uidsOk) return false;
-  if (p.kind === "flags") return (p.flag === "\\Seen" || p.flag === "\\Flagged") && typeof p.add === "boolean";
-  if (p.kind === "move") return folderOk(p.target) && p.target !== p.folder;
+  if (p.kind === "flags") return (p.flag === "\\Seen" || p.flag === "\\Flagged" || (typeof p.flag === "string" && LABEL_KEYWORD.test(p.flag))) && typeof p.add === "boolean";
+  if (p.kind === "move" || p.kind === "unsnooze") return folderOk(p.target) && p.target !== p.folder;
   return p.kind === "delete";
 }

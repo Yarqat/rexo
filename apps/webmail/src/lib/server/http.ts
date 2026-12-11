@@ -168,6 +168,27 @@ export function requireFolder(value: unknown): string {
   return folder;
 }
 
+/** A list of 1 to `max` message UIDs, without duplicates. */
+export function requireUids(value: unknown, max = 1000): number[] {
+  if (!Array.isArray(value) || value.length === 0 || value.length > max) {
+    throw new HttpError(400, "invalid_request", `Select between 1 and ${max.toLocaleString("en")} messages.`);
+  }
+  return [...new Set(value.map(requireUid))];
+}
+
+/**
+ * A time in the future, as ISO text, between `minMs` and `maxMs` from now.
+ * A few seconds of slack allow for the clock and the trip from the browser.
+ */
+export function requireFutureTime(value: unknown, field: string, minMs: number, maxMs: number, now = Date.now()): number {
+  const at = typeof value === "string" && value.length <= 40 && /^\d{4}-\d{2}-\d{2}T/.test(value) ? Date.parse(value) : NaN;
+  if (!Number.isFinite(at)) throw new HttpError(400, "invalid_time", "Choose a date and time.", { [field]: "Choose a date and time." });
+  if (at < now + minMs - 5_000 || at > now + maxMs) {
+    throw new HttpError(400, "invalid_time", "Choose a time between one minute and one year from now.", { [field]: "Choose a time between one minute and one year from now." });
+  }
+  return at;
+}
+
 export function requireUid(value: unknown): number {
   const n = typeof value === "string" ? Number(value) : value;
   if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 0xffffffff) {

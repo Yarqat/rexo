@@ -172,6 +172,8 @@ describe("showing pictures from a message's own parts", () => {
       references: [],
       bcc: [],
       replyTo: [],
+      listUnsubscribe: "",
+      listUnsubscribePost: "",
       rawHtml: html,
       text: "",
     };

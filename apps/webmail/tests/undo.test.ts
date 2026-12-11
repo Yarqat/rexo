@@ -51,6 +51,12 @@ describe("working out how to undo", () => {
     expect(isUndoPlan({ kind: "delete", folder: "A", uids: [1.5] })).toBe(false);
     expect(isUndoPlan({ kind: "rm", folder: "A", uids: [1] })).toBe(false);
     expect(isUndoPlan(null)).toBe(false);
+    // Labels and snooze.
+    expect(isUndoPlan({ kind: "flags", folder: "INBOX", uids: [1], flag: "$rexo_ab12cd34", add: false })).toBe(true);
+    expect(isUndoPlan({ kind: "flags", folder: "INBOX", uids: [1], flag: "$rexo_AB12", add: false })).toBe(false);
+    expect(isUndoPlan({ kind: "flags", folder: "INBOX", uids: [1], flag: "$Junk", add: true })).toBe(false);
+    expect(isUndoPlan({ kind: "unsnooze", folder: "Snoozed", uids: [3], target: "INBOX" })).toBe(true);
+    expect(isUndoPlan({ kind: "unsnooze", folder: "Snoozed", uids: [3], target: "Snoozed" })).toBe(false);
   });
 });
 
