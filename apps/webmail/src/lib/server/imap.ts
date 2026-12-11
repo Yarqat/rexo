@@ -805,6 +805,23 @@ async function messageIdsOf(client: ImapFlow, uids: number[]): Promise<Map<numbe
   return new Map(rows.filter((r) => r.envelope?.messageId).map((r) => [r.uid, r.envelope!.messageId!]));
 }
 
+/** The messages (of these UIDs, still in the selected folder) that do not carry `keyword`. The mailbox must be locked. */
+export async function missingKeyword(client: ImapFlow, uids: number[], keyword: string): Promise<number[]> {
+  const rows = await client.fetchAll(uids, { uid: true, flags: true }, { uid: true });
+  const wanted = keyword.toLowerCase();
+  return rows.filter((r) => ![...(r.flags ?? [])].some((f) => f.toLowerCase() === wanted)).map((r) => r.uid);
+}
+
+/**
+ * Checks that a keyword really stuck. Dovecot's Maildir keeps at most 26
+ * keywords per folder and quietly drops a new one beyond that, answering OK,
+ * so the flags are read back instead of trusting the answer.
+ */
+export async function assertKeywordStored(client: ImapFlow, uids: number[], keyword: string): Promise<void> {
+  if ((await missingKeyword(client, uids, keyword)).length === 0) return;
+  throw new HttpError(409, "label_not_stored", "This folder can't hold more labels. Remove a label you no longer use from messages in it.");
+}
+
 /**
  * Refuses a change in the selected folder when the server opened it read-only
  * (Dovecot does so when the ACL gives no right to change anything there).
@@ -852,8 +869,12 @@ export async function performAction(client: ImapFlow, req: ActionRequest): Promi
       assertWritable(client);
       // As for flags: undo only touches the messages this really changed.
       const before = await client.fetchAll(uids, { uid: true, flags: true }, { uid: true });
-      if (add) await client.messageFlagsAdd(uids, [keyword], opts);
-      else await client.messageFlagsRemove(uids, [keyword], opts);
+      if (add) {
+        await client.messageFlagsAdd(uids, [keyword], opts);
+        await assertKeywordStored(client, uids, keyword);
+      } else {
+        await client.messageFlagsRemove(uids, [keyword], opts);
+      }
       return { affected, undo: undoForFlagChange(keyword, add, folder, before) ?? undefined };
     });
   }

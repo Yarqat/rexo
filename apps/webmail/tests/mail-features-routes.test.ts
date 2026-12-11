@@ -137,7 +137,7 @@ describe("labels", () => {
     expect((await call<{ items: unknown[] }>((await routes.labels()).GET, "GET", "/mailapi/labels")).body.items).toHaveLength(1);
   });
 
-  it("checks names, colours, duplicates and the limit of 50", async () => {
+  it("checks names, colours, duplicates and the limit of 20", async () => {
     const post = (await routes.labels()).POST;
     expect((await call(post, "POST", "/mailapi/labels", { name: "", color: "mint" })).status).toBe(400);
     expect((await call(post, "POST", "/mailapi/labels", { name: "x".repeat(41), color: "mint" })).status).toBe(400);
@@ -145,7 +145,7 @@ describe("labels", () => {
     expect((await call(post, "POST", "/mailapi/labels", { name: "Ok", color: "red" })).status).toBe(400);
     expect((await call(post, "POST", "/mailapi/labels", { name: "Ok", color: "mint" })).status).toBe(201);
     expect((await call(post, "POST", "/mailapi/labels", { name: " ok ", color: "sky" })).status).toBe(409);
-    for (let i = 1; i < 50; i += 1) expect((await call(post, "POST", "/mailapi/labels", { name: `L${i}`, color: "sky" })).status).toBe(201);
+    for (let i = 1; i < 20; i += 1) expect((await call(post, "POST", "/mailapi/labels", { name: `L${i}`, color: "sky" })).status).toBe(201);
     const over = await call(post, "POST", "/mailapi/labels", { name: "One more", color: "sky" });
     expect(over.status).toBe(409);
     expect(over.body.error?.code).toBe("too_many_labels");
@@ -155,8 +155,36 @@ describe("labels", () => {
     const s = await createSession(ADDRESS, "hana-password");
     state.cookie = s.id;
     csrf = s.csrf;
-    const results = await Promise.all(Array.from({ length: 60 }, (_v, i) => call(post, "POST", "/mailapi/labels", { name: `P${i}`, color: "blue" })));
-    expect(results.filter((r) => r.status === 201)).toHaveLength(50);
+    const results = await Promise.all(Array.from({ length: 30 }, (_v, i) => call(post, "POST", "/mailapi/labels", { name: `P${i}`, color: "blue" })));
+    expect(results.filter((r) => r.status === 201)).toHaveLength(20);
+  });
+
+  it("never reports a label as added when the folder refused a 27th keyword", async () => {
+    // A Maildir folder already holding 26 keywords, as Dovecot allows.
+    const inbox = fake.folder("INBOX");
+    inbox.keywordLimit = 26;
+    inbox.messages[0]!.flags = ["\\Seen", ...Array.from({ length: 26 }, (_v, i) => `$other${i}`)];
+    const label = await newLabel();
+    const res = await call(
+      (await routes.action()).POST,
+      "POST",
+      "/mailapi/messages/action",
+      { folder: "INBOX", uids: [2], action: "label", labelId: label.id },
+    );
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatchObject({
+      code: "label_not_stored",
+      message: "This folder can't hold more labels. Remove a label you no longer use from messages in it.",
+    });
+    expect(inbox.messages[1]!.flags ?? []).not.toContain(`$rexo_${label.id}`);
+    // Pinning needs a keyword too, and is refused the same way.
+    const pin = await call((await routes.action()).POST, "POST", "/mailapi/messages/action", { folder: "INBOX", uids: [2], action: "pin" });
+    expect([pin.status, pin.body.error?.code]).toEqual([409, "label_not_stored"]);
+    // A keyword the folder already knows still works.
+    inbox.messages[0]!.flags!.push(`$rexo_${label.id}`);
+    inbox.keywords = undefined;
+    inbox.keywordLimit = 27;
+    expect((await call((await routes.action()).POST, "POST", "/mailapi/messages/action", { folder: "INBOX", uids: [2], action: "label", labelId: label.id })).status).toBe(200);
   });
 
   it("refuses changes without the CSRF token or from another site, and when signed out", async () => {

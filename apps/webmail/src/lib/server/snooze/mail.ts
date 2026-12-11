@@ -1,6 +1,6 @@
 import type { FetchMessageObject, ImapFlow } from "imapflow";
 import { HttpError } from "../errors";
-import { assertWritable, folderForRole, locked, SNOOZED_KEYWORD, uidsByMessageId } from "../imap";
+import { assertWritable, folderForRole, locked, missingKeyword, SNOOZED_KEYWORD, uidsByMessageId } from "../imap";
 import { normaliseMessageId } from "../threading";
 import type { UndoPlan } from "../undo/plan";
 import type { SnoozeRecord } from "./store";
@@ -142,6 +142,10 @@ export async function returnFromSnooze(client: ImapFlow, records: SnoozeRecord[]
       if (uids.length > 0) {
         await client.messageFlagsRemove(uids, ["\\Seen"], { uid: true });
         await client.messageFlagsAdd(uids, [SNOOZED_KEYWORD], { uid: true });
+        // Bringing the mail back matters more than the "back from snooze" mark, so a folder that
+        // cannot hold another keyword still gets its messages back, unread; the gap is logged, not hidden.
+        const unmarked = await missingKeyword(client, uids, SNOOZED_KEYWORD);
+        if (unmarked.length > 0) console.warn(`[webmail] snooze: Snoozed folder could not hold ${SNOOZED_KEYWORD} on ${unmarked.length} message(s); returned without the mark.`);
         await client.messageMove(uids, inbox, { uid: true });
       }
       return { returned: records.filter((r) => found.has(r)), gone: records.filter((r) => !found.has(r)) };

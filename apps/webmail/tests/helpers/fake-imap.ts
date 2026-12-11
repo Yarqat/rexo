@@ -40,6 +40,13 @@ export interface FakeFolder {
   broken?: boolean;
   /** The server opens it read-only (SELECT answers [READ-ONLY]), as Dovecot does without write rights. */
   readOnly?: boolean;
+  /**
+   * At most this many distinct keywords in the folder, like Dovecot's Maildir
+   * (26): a new keyword beyond that is silently dropped and STORE still says OK.
+   */
+  keywordLimit?: number;
+  /** Keywords the folder has learned, in the order they were first used. */
+  keywords?: string[];
   uidValidity?: bigint;
   uidNext?: number;
   messages: FakeMessage[];
@@ -249,7 +256,19 @@ export class FakeImap {
 
   async messageFlagsAdd(range: Range, flags: string[]) {
     this.log.push(`STORE +${flags.join(",")} ${JSON.stringify(range)}`);
-    for (const m of this.resolve(range, true)) m.flags = [...new Set([...(m.flags ?? []), ...flags])];
+    const folder = this.selected();
+    let allowed = flags;
+    if (folder.keywordLimit !== undefined) {
+      const known = folder.keywords ?? [...new Set(folder.messages.flatMap((m) => m.flags ?? []).filter((f) => !f.startsWith("\\")).map((f) => f.toLowerCase()))];
+      allowed = flags.filter((f) => {
+        if (f.startsWith("\\") || known.includes(f.toLowerCase())) return true;
+        if (known.length >= folder.keywordLimit!) return false;
+        known.push(f.toLowerCase());
+        return true;
+      });
+      folder.keywords = known;
+    }
+    for (const m of this.resolve(range, true)) m.flags = [...new Set([...(m.flags ?? []), ...allowed])];
     return true;
   }
 

@@ -1,5 +1,5 @@
 import Redis from "ioredis";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadCredential, refreshCredential, rememberCredential } from "@/lib/server/background-credential";
 import { closeRedis } from "@/lib/server/redis";
 import { snoozeMessages } from "@/lib/server/snooze/mail";
@@ -125,6 +125,26 @@ describe("the snooze worker", () => {
     ]);
     expect(await listSnoozed(hana.address)).toEqual([]);
     expect(await listSnoozed(amara.address)).toEqual([]);
+  });
+
+  it("still brings a message back, unread, when the Snoozed folder cannot hold the mark, and says so", async () => {
+    const imap = mailbox();
+    const t = Date.now();
+    await snooze(imap, [1], t + HOUR);
+    const snoozed = imap.folder("Snoozed");
+    snoozed.keywordLimit = 26;
+    snoozed.keywords = Array.from({ length: 26 }, (_v, i) => `$k${i}`);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await runDueSnoozes(connectTo(imap), t + HOUR);
+      const back = imap.folder("INBOX").messages.find((m) => m.subject === "Message 1")!;
+      expect(back.flags).not.toContain("\\Seen");
+      expect(back.flags).not.toContain("$RexoSnoozed");
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(await listSnoozed(hana.address)).toEqual([]);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it("lets only one of many workers claim each record", async () => {

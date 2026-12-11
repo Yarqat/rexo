@@ -22,7 +22,12 @@ interface StoredLabel extends Label {
 }
 
 export const LABEL_COLORS: readonly LabelColor[] = ["blue", "violet", "mint", "sun", "sky", "pink", "orange", "slate"];
-export const MAX_LABELS = 50;
+/**
+ * Dovecot's Maildir keeps at most 26 keywords per folder. Twenty labels leave
+ * room for $RexoPinned, $RexoSnoozed and the keywords other mail apps set
+ * ($Forwarded, $MDNSent, Junk, NonJunk, $Junk, $NotJunk, $label1 to 5).
+ */
+export const MAX_LABELS = 20;
 export const MAX_LABEL_NAME = 40;
 const ID_PATTERN = /^[a-z0-9]{8}$/;
 const ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
