@@ -91,6 +91,11 @@ pids+=("$!")
 /usr/local/bin/rexo-tls-sync watch postfix reload &
 pids+=("$!")
 
+# sharing: decides who may send to groups and which messages wait for a
+# moderator (check_policy_service on 127.0.0.1:10041, see main.cf).
+/usr/local/bin/rexo-group-policy &
+pids+=("$!")
+
 # `start-fg` checks the configuration and the queue directories first, then
 # keeps the master process in the foreground with logging on standard output.
 postfix start-fg &

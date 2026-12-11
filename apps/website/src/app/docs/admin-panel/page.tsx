@@ -4,7 +4,7 @@ import { pageMeta } from "@/lib/seo";
 export const metadata = pageMeta({
   title: "Managing your server: the admin panel",
   description:
-    "A tour of the Rexo.email admin panel: organisations, domains, DNS checks, mailboxes, aliases, administrators and roles, API tokens, the mail queue, services and the audit log.",
+    "A tour of the Rexo.email admin panel: organisations, domains, DNS checks, mailboxes, aliases, shared mailboxes, groups, administrators and roles, API tokens, the mail queue, services and the audit log.",
   path: "/docs/admin-panel",
 });
 
@@ -21,7 +21,7 @@ export default function AdminPanel() {
         head={["Group", "Screens"]}
         rows={[
           ["Home", "Overview"],
-          ["Mail", "Domains, Mailboxes, Aliases"],
+          ["Mail", "Domains, Mailboxes, Aliases, Shared mailboxes, Groups"],
           ["Server", "Organisations, Mail queue, Services (server owners only)"],
           ["Access", "Administrators, API tokens, Audit log"],
           ["You", "Account security"],
@@ -113,6 +113,7 @@ export default function AdminPanel() {
         items={[
           <><strong>New mailbox</strong>: domain, the part of the address before the @, the person&apos;s name, a password of at least 12 characters (Suggest makes one), and its space in MB, which defaults to the domain&apos;s setting. The password is shown once.</>,
           <><strong>Manage</strong> opens the mailbox: storage used, name and space, two switches (Can sign in, Can send mail), Set new password, and Delete.</>,
+          <><strong>Delegates</strong>, on the mailbox&apos;s page, lets another mailbox in the same organisation read this one or send on its behalf. See <A href="/docs/sharing#delegation">Delegation</A>.</>,
         ]}
       />
       <Table
@@ -145,6 +146,25 @@ export default function AdminPanel() {
           "Delivering to addresses at other providers works, but such forwarded mail is more likely to be filtered as spam there. Proper forwarding with sender rewriting comes in a later release.",
         ]}
       />
+
+      {/* sharing */}
+      <H2 id="shared-mailboxes">Shared mailboxes</H2>
+      <P>
+        A shared mailbox, such as <Mono>support@example.org</Mono>, is one nobody signs in to directly. The list shows
+        each one with its members and storage. Create one with the domain and the part before the @, then open it and
+        add members: each member is a mailbox in the same organisation with any of the rights Read, Write, Send as and
+        Send on behalf. Changes reach the mail server within about a minute. See{" "}
+        <A href="/docs/sharing#shared-mailboxes">Shared mailboxes</A> for what each right allows.
+      </P>
+
+      <H2 id="groups">Groups</H2>
+      <P>
+        A group, such as <Mono>team@example.org</Mono>, delivers to every member: mailboxes and other groups in the
+        same organisation. On a group&apos;s page you choose its members, who may send to it (anyone, members only,
+        anyone in your organisation, or only listed senders), and whether messages wait for a moderator. Messages
+        waiting for a moderator are listed there too, with Release and Decline. See{" "}
+        <A href="/docs/sharing#groups">Groups</A>.
+      </P>
 
       <H2 id="administrators">Administrators</H2>
       <P>
@@ -211,8 +231,7 @@ export default function AdminPanel() {
 
       <H2 id="not-yet">Not in this release</H2>
       <P>
-        Scheduled and remote backups, group addresses, shared mailboxes, address verification, campaigns and webhooks
-        are planned for later releases. Backups are made from the terminal today: see{" "}
+        Scheduled and remote backups, address verification, campaigns and webhooks are planned for later releases. Backups are made from the terminal today: see{" "}
         <A href="/docs/backups">Backups and updates</A>.
       </P>
     </DocPage>

@@ -2,8 +2,10 @@
 
 import { Bold, ChevronDown, ChevronUp, Italic, Link as LinkIcon, List, ListOrdered, Paperclip, RemoveFormatting, Send, TextQuote, Trash2, Type, Underline, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError, messageOf, uploadFile } from "@/lib/client/api";
+import useSWR from "swr";
+import { api, ApiError, fetcher, messageOf, uploadFile } from "@/lib/client/api";
 import { escapeHtml, fileSize, startDraft, textToHtml, type ComposeKind } from "@/lib/client/format";
+import { identityLabel, type Identity } from "@/lib/shared/sharing";
 import type { ComposePayload, DraftState, MessageDetail, SessionInfo, UploadInfo } from "@/lib/shared/types";
 import { Button, ConfirmDialog, cx, ErrorState, IconButton, InlineError, Spinner } from "./ui";
 
@@ -14,6 +16,8 @@ export interface ComposeRequest {
   original?: { folder: string; uid: number };
   /** A saved draft to continue. */
   draft?: { folder: string; uid: number };
+  /** Answering mail in a shared mailbox: send from it when this mailbox may. */
+  suggestedFrom?: string;
 }
 
 export type ComposeResult = "sent" | "sent-not-saved" | "saved" | "discarded" | "closed";
@@ -25,6 +29,8 @@ interface Fields {
   subject: string;
   format: "html" | "text";
   text: string;
+  /** The chosen From address; empty for the mailbox's own. */
+  from: string;
 }
 
 interface UploadItem {
@@ -62,6 +68,8 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
   const [version, setVersion] = useState(0);
   const [editor0, setEditor0] = useState({ seed: 0, html: "" });
   const [hasDraft, setHasDraft] = useState(request.draft !== undefined);
+  // Addresses this mailbox may send from. The server checks the choice again when sending.
+  const identities = useSWR<{ items: Identity[] }, ApiError>("/mailapi/sharing/identities", fetcher, { revalidateOnFocus: false, shouldRetryOnError: false });
 
   // The values asynchronous work (autosave, send) needs at the moment it runs, not when it was scheduled.
   const html = useRef("");
@@ -114,7 +122,7 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
         setUploads(state.uploads.map((info) => ({ localId: info.id, name: info.filename, size: info.size, progress: 1, status: "done", info })));
         setShowCopies(!!state.cc || !!state.bcc);
         setNotice(warning);
-        setFields({ to: state.to, cc: state.cc, bcc: state.bcc, subject: state.subject, format: state.format, text: state.text });
+        setFields({ to: state.to, cc: state.cc, bcc: state.bcc, subject: state.subject, format: state.format, text: state.text, from: state.from ?? "" });
       } catch (err) {
         if (!cancelled) setLoadError(messageOf(err));
       }
@@ -147,6 +155,7 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
       html: f.format === "html" ? html.current : "",
       text: f.format === "text" ? f.text : "",
       uploads: latest.current.uploads.flatMap((u) => (u.info ? [u.info.id] : [])),
+      from: f.from || undefined,
       inReplyTo: threading.current.inReplyTo || undefined,
       references: threading.current.references,
       draft: draft.current,
@@ -202,6 +211,16 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
     setFieldErrors({});
     touch();
   };
+
+  // A reply from a shared mailbox's folder goes out from that mailbox, if allowed and nothing else was chosen.
+  const suggested = request.suggestedFrom?.toLowerCase();
+  const suggestionAllowed = !!suggested && !!identities.data?.items.some((i) => i.address === suggested && i.kind !== "own");
+  const suggestionApplied = useRef(false);
+  useEffect(() => {
+    if (!ready || suggestionApplied.current || !suggestionAllowed || request.draft) return;
+    suggestionApplied.current = true;
+    setFields((f) => (f && !f.from ? { ...f, from: suggested ?? "" } : f));
+  }, [ready, suggestionAllowed, suggested, request.draft]);
 
   /* ------------------------------ Attachments ----------------------------- */
 
@@ -412,6 +431,14 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
         </div>
       ) : (
         <>
+          <FromLine
+            identities={identities.data?.items}
+            own={session.address}
+            value={fields.from}
+            error={fieldErrors.from}
+            onChange={(from) => update({ from })}
+            lineClass={lineClass}
+          />
           <div className={lineClass}>
             <label htmlFor="compose-to" className="w-12 shrink-0 text-sm text-muted">
               To
@@ -635,6 +662,47 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
         <p>What you have written will be deleted, including the copy in Drafts.</p>
       </ConfirmDialog>
     </div>
+  );
+}
+
+/**
+ * The From choice. Shown only when there is a choice: the mailbox's own
+ * address plus aliases and the mailboxes it may send as or on behalf of.
+ */
+function FromLine({ identities, own, value, error, onChange, lineClass }: { identities: Identity[] | undefined; own: string; value: string; error?: string; onChange: (from: string) => void; lineClass: string }) {
+  const options = identities ?? [];
+  const chosen = value.toLowerCase();
+  const known = !chosen || chosen === own || options.some((i) => i.address === chosen);
+  if (options.length <= 1 && !chosen) return null;
+  return (
+    <>
+      <div className={lineClass}>
+        <label htmlFor="compose-from" className="w-12 shrink-0 text-sm text-muted">
+          From
+        </label>
+        <select
+          id="compose-from"
+          value={chosen && chosen !== own ? chosen : ""}
+          onChange={(e) => onChange(e.target.value)}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? "compose-from-error" : undefined}
+          className="h-10 min-w-0 flex-1 truncate bg-transparent text-sm outline-none"
+        >
+          {options.length === 0 && <option value="">{own}</option>}
+          {options.map((i) => (
+            <option key={i.address} value={i.kind === "own" ? "" : i.address}>
+              {i.kind === "own" ? own : identityLabel(i)}
+            </option>
+          ))}
+          {!known && <option value={chosen}>{chosen} (you may no longer send from this address)</option>}
+        </select>
+      </div>
+      {error && (
+        <div className="border-b border-line px-4 py-1.5">
+          <InlineError id="compose-from-error">{error}</InlineError>
+        </div>
+      )}
+    </>
   );
 }
 

@@ -73,7 +73,18 @@ describe('the four mail views', () => {
       ORDER BY table_name, ordinal_position`;
     const views = await t.db.$queryRaw<Array<{ table_name: string }>>`
       SELECT table_name FROM information_schema.views WHERE table_schema = 'public' ORDER BY table_name`;
-    expect(views.map((v) => v.table_name)).toEqual(['mail_aliases', 'mail_domains', 'mail_mailboxes', 'mail_sender_logins']);
+    expect(views.map((v) => v.table_name)).toEqual([
+      // sharing: Dovecot ACL sync and shared-mailbox list, Postfix group policy
+      'mail_acl',
+      'mail_aliases',
+      'mail_domains',
+      'mail_group_policies',
+      'mail_group_senders',
+      'mail_mailboxes',
+      'mail_sender_logins',
+      'mail_shared_anyone',
+      'mail_shared_boxes',
+    ]);
     const shape: Record<string, string[]> = {};
     for (const c of columns) (shape[c.table_name] ??= []).push(`${c.column_name}:${c.data_type}`);
     expect(shape).toEqual({
@@ -99,10 +110,15 @@ describe('the four mail views', () => {
     const grants = await t.db.$queryRaw<Array<{ table_name: string; privilege_type: string }>>`
       SELECT table_name, privilege_type FROM information_schema.role_table_grants WHERE grantee = 'rexo_mail' ORDER BY table_name`;
     expect(grants.map((g) => `${g.table_name}:${g.privilege_type}`)).toEqual([
+      'mail_acl:SELECT',
       'mail_aliases:SELECT',
       'mail_domains:SELECT',
+      'mail_group_policies:SELECT',
+      'mail_group_senders:SELECT',
       'mail_mailboxes:SELECT',
       'mail_sender_logins:SELECT',
+      'mail_shared_anyone:SELECT',
+      'mail_shared_boxes:SELECT',
     ]);
   });
 

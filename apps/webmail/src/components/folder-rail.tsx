@@ -1,12 +1,14 @@
 "use client";
 
-import { Archive, FileText, Folder as FolderIcon, FolderPlus, Inbox, Keyboard, LogOut, MoreHorizontal, OctagonAlert, Pencil, PenLine, Send, Settings as SettingsIcon, Trash2, X } from "lucide-react";
+import { Archive, FileText, Folder as FolderIcon, FolderPlus, Inbox, Keyboard, LogOut, MoreHorizontal, OctagonAlert, Pencil, PenLine, Send, Settings as SettingsIcon, ShieldCheck, Trash2, Users, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { api, ApiError, fetcher } from "@/lib/client/api";
 import { folderDepth, storageLabel } from "@/lib/client/format";
+import { groupFolders, type AccessibleMailbox } from "@/lib/shared/sharing";
 import type { Folder, FolderRole, SessionInfo, StorageQuota } from "@/lib/shared/types";
 import { AreaSwitcher } from "./area-switcher";
+import { ModerationDialog, useModeration } from "./sharing/moderation-dialog";
 import { Avatar, Button, ConfirmDialog, cx, ErrorState, Field, IconButton, InlineError, inputClass, Menu, Modal } from "./ui";
 
 const ROLE_ICONS: Record<Exclude<FolderRole, null>, typeof Inbox> = {
@@ -25,6 +27,8 @@ export function folderIcon(folder: Pick<Folder, "role">) {
 interface Props {
   session: SessionInfo;
   folders: Folder[];
+  /** Shared and delegated mailboxes, for their names and rights; empty when the API could not say. */
+  sharedMailboxes: AccessibleMailbox[];
   loading: boolean;
   error: string | null;
   onRetry: () => void;
@@ -81,6 +85,10 @@ function StorageMeter() {
 export function FolderRail(props: Props) {
   const { session, folders, current, open } = props;
   const [editing, setEditing] = useState<Editing>(null);
+  const [moderating, setModerating] = useState(false);
+  const moderation = useModeration();
+  const moderates = (moderation.data?.groups.length ?? 0) > 0;
+  const waiting = moderation.data?.items.length ?? 0;
   const panel = useRef<HTMLElement>(null);
 
   // On a phone the rail is a drawer: move focus into it and let Escape close it.
@@ -98,11 +106,12 @@ export function FolderRail(props: Props) {
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
 
-  const system = folders.filter((f) => f.role);
-  const custom = folders.filter((f) => !f.role);
+  const { own, shared } = groupFolders(folders, props.sharedMailboxes);
+  const system = own.filter((f) => f.role);
+  const custom = own.filter((f) => !f.role);
   const name = session.settings.displayName || session.address;
 
-  const row = (folder: Folder) => {
+  const row = (folder: Folder, canEdit = true) => {
     const Icon = folderIcon(folder);
     const active = folder.path === current;
     return (
@@ -121,14 +130,14 @@ export function FolderRail(props: Props) {
           <Icon className="size-4 shrink-0" aria-hidden />
           <span className="truncate">{folder.name}</span>
           {folder.unread > 0 && (
-            <span className={cx("ml-auto text-xs tabular-nums text-brand-text", !folder.role && "group-hover/row:invisible group-focus-within/row:invisible")}>
+            <span className={cx("ml-auto text-xs tabular-nums text-brand-text", !folder.role && canEdit && "group-hover/row:invisible group-focus-within/row:invisible")}>
               <span className="sr-only">, </span>
               {folder.unread}
               <span className="sr-only"> unread</span>
             </span>
           )}
         </button>
-        {!folder.role && (
+        {!folder.role && canEdit && (
           <div className="absolute right-0.5 top-0.5 hidden group-focus-within/row:block group-hover/row:block">
             <Menu
               label={`Options for ${folder.name}`}
@@ -187,7 +196,7 @@ export function FolderRail(props: Props) {
             </div>
           )}
           {props.error && folders.length === 0 && <ErrorState message={props.error} onRetry={props.onRetry} />}
-          <ul className="grid gap-0.5">{system.map(row)}</ul>
+          <ul className="grid gap-0.5">{system.map((f) => row(f))}</ul>
           {folders.length > 0 && (
             <>
               <div className="mt-4 flex items-center px-2.5">
@@ -199,10 +208,20 @@ export function FolderRail(props: Props) {
               {custom.length === 0 ? (
                 <p className="px-2.5 py-1 text-xs text-muted">No folders of your own yet.</p>
               ) : (
-                <ul className="grid gap-0.5">{custom.map(row)}</ul>
+                <ul className="grid gap-0.5">{custom.map((f) => row(f))}</ul>
               )}
             </>
           )}
+          {shared.map((group) => (
+            <section key={group.owner} aria-label={`${group.label} (${group.shared ? "shared mailbox" : "shared with you"})`} className="mt-4">
+              <div className="flex items-center gap-1.5 px-2.5" title={group.owner}>
+                <Users className="size-3.5 shrink-0 text-muted" aria-hidden />
+                <p className="label truncate text-[0.65rem] text-muted">{group.label}</p>
+                {group.rights && !group.rights.write && <span className="ml-auto shrink-0 rounded-full bg-[var(--line)] px-1.5 py-0.5 text-[0.6rem] font-semibold text-muted">Read only</span>}
+              </div>
+              <ul className="mt-0.5 grid gap-0.5">{group.folders.map((f) => row(f, group.rights?.write ?? false))}</ul>
+            </section>
+          ))}
         </nav>
 
         <StorageMeter />
@@ -220,6 +239,9 @@ export function FolderRail(props: Props) {
             icon={<SettingsIcon className="size-4" aria-hidden />}
             items={[
               { label: "Settings", icon: <SettingsIcon className="size-4" aria-hidden />, onSelect: props.onSettings },
+              ...(moderates
+                ? [{ label: waiting > 0 ? `Moderation (${waiting} waiting)` : "Moderation", icon: <ShieldCheck className="size-4" aria-hidden />, onSelect: () => setModerating(true) }]
+                : []),
               { label: "Keyboard shortcuts", icon: <Keyboard className="size-4" aria-hidden />, onSelect: props.onHelp },
               { label: "Sign out", icon: <LogOut className="size-4" aria-hidden />, onSelect: props.onSignOut },
             ]}
@@ -229,6 +251,8 @@ export function FolderRail(props: Props) {
           />
         </div>
       </aside>
+
+      {moderates && <ModerationDialog open={moderating} onClose={() => setModerating(false)} />}
 
       <FolderForm
         key={editing?.mode === "rename" ? `rename:${editing.folder.path}` : (editing?.mode ?? "closed")}
@@ -319,7 +343,7 @@ function FolderForm({ editing, folders, onClose, onDone }: { editing: Editing; f
               <select {...p} value={parent} onChange={(e) => setParent(e.target.value)} className={inputClass}>
                 <option value="">At the top</option>
                 {folders
-                  .filter((f) => !f.role || f.role === "inbox" || f.role === "archive")
+                  .filter((f) => f.owner === null && (!f.role || f.role === "inbox" || f.role === "archive"))
                   .map((f) => (
                     <option key={f.path} value={f.path}>
                       Inside {f.name}

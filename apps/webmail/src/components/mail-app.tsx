@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import { api, ApiError, fetcher, messageOf, setCsrfToken } from "@/lib/client/api";
 import { groupThreads, messageCount, permanentDeleteCount, type ComposeKind } from "@/lib/client/format";
+import { canChangeFolder, SHARED_MAILBOXES_KEY, type AccessibleMailbox } from "@/lib/shared/sharing";
 import type { Folder, MessageAction, MessageList as MessageListData, MessageSummary, SearchQuery, SessionInfo, Settings } from "@/lib/shared/types";
 import { ComposeWindow, type ComposeRequest } from "./compose";
 import { FolderRail } from "./folder-rail";
@@ -156,6 +157,9 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
 
   const folderList = useMemo(() => folders.data?.items ?? [], [folders.data]);
   const currentFolder = folderList.find((f) => f.path === loc.folder);
+  // Names and rights of shared and delegated mailboxes. Mail still works when the API cannot say.
+  const sharedMailboxes = useSWR<{ items: AccessibleMailbox[] }, ApiError>(SHARED_MAILBOXES_KEY, fetcher, { refreshInterval: 5 * 60_000, shouldRetryOnError: false, revalidateOnFocus: false });
+  const readOnly = !canChangeFolder(currentFolder, sharedMailboxes.data?.items);
   const rows = useMemo(() => groupThreads(list.data?.folder === loc.folder ? list.data.items : []), [list.data, loc.folder]);
 
   // Selection belongs to one page of one folder: tying it to the list's key clears it on any move.
@@ -260,6 +264,10 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
   const [confirmDelete, setConfirmDelete] = useState<{ messages: MessageSummary[]; permanent: number } | null>(null);
   const act = useCallback(
     async (action: MessageAction, messages: MessageSummary[], target?: string) => {
+      if (readOnly && ["archive", "delete", "junk", "notjunk", "move"].includes(action)) {
+        toast("You can read this mailbox, but not move or delete its messages. Ask your administrator if you need to.", "error");
+        return;
+      }
       if (action === "delete") {
         const permanent = permanentDeleteCount(messages, folderList);
         if (permanent > 0) {
@@ -269,15 +277,18 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
       }
       await perform(action, messages, target);
     },
-    [folderList, perform],
+    [folderList, perform, readOnly, toast],
   );
 
   const startCompose = useCallback(
     (kind: ComposeKind, original?: MessageSummary) => {
       if (compose) toast("Finish or close the message you are writing first.", "error");
-      else setCompose({ key: Date.now(), kind, original: original ? { folder: original.folder, uid: original.uid } : undefined });
+      else {
+        const owner = original ? folderList.find((f) => f.path === original.folder)?.owner : null;
+        setCompose({ key: Date.now(), kind, original: original ? { folder: original.folder, uid: original.uid } : undefined, suggestedFrom: owner ?? undefined });
+      }
     },
-    [compose, toast],
+    [compose, folderList, toast],
   );
 
   const signOut = useCallback(async () => {
@@ -317,7 +328,7 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
       if (Date.now() - pendingG.current < 1200) {
         pendingG.current = 0;
         const role = ({ i: "inbox", d: "drafts", s: "sent", a: "archive", t: "trash" } as const)[e.key as "i"];
-        const folder = role && folderList.find((f) => f.role === role);
+        const folder = role && folderList.find((f) => f.role === role && f.owner === null);
         if (folder) {
           e.preventDefault();
           go({ folder: folder.path, uid: null, page: 1, search: {} });
@@ -420,6 +431,7 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
       <FolderRail
         session={session}
         folders={folderList}
+        sharedMailboxes={sharedMailboxes.data?.items ?? []}
         loading={folders.isLoading}
         error={folders.error && !folders.data ? folders.error.message : null}
         onRetry={() => void folders.mutate()}
@@ -479,6 +491,7 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
         onMenu={() => setRailOpen(true)}
         onCompose={() => startCompose("new")}
         onEmptied={refresh}
+        readOnly={readOnly}
       />
 
       <Reader
@@ -493,6 +506,7 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
         onBack={closeReader}
         onAct={act}
         onCompose={startCompose}
+        readOnly={readOnly}
       />
 
       {compose && (

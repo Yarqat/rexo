@@ -10,6 +10,7 @@ import { useAction, useListControls, useQuery } from "@/lib/hooks";
 import { checkLocalPart, checkPassword, checkQuotaMb, collect } from "@/lib/validate";
 import { ConfirmDialog, Dialog } from "./dialog";
 import { useScope } from "./shell";
+import { DelegatesPanel } from "./sharing/delegates";
 import { EmptyState } from "./states";
 import { FilterSelect, ListCard, type Column } from "./table";
 import { useToast } from "./toast";
@@ -391,6 +392,11 @@ function MailboxManager({
             </Button>
           </div>
         </form>
+      </Section>
+
+      {/* sharing */}
+      <Section title="Delegates">
+        <DelegatesPanel mailbox={mailbox} />
       </Section>
 
       <Section title="Delete">

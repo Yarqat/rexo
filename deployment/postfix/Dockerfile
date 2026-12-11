@@ -16,17 +16,21 @@ RUN set -eux; \
         postfix-pgsql \
         ca-certificates \
         openssl \
-        python3; \
+        python3 \
+        # sharing: the group policy service reads the mail views with it
+        python3-psycopg2; \
     rm -rf /var/lib/apt/lists/*
 
 COPY main.cf master.cf /etc/postfix/
 COPY entrypoint.sh /usr/local/bin/rexo-postfix-entrypoint
 COPY tls-sync.sh /usr/local/bin/rexo-tls-sync
 COPY queue-agent.py /usr/local/bin/rexo-queue-agent
+# sharing: who may send to groups, and moderation
+COPY group-policy.py /usr/local/bin/rexo-group-policy
 
 RUN set -eux; \
     chmod 644 /etc/postfix/main.cf /etc/postfix/master.cf; \
-    chmod 755 /usr/local/bin/rexo-postfix-entrypoint /usr/local/bin/rexo-tls-sync /usr/local/bin/rexo-queue-agent; \
+    chmod 755 /usr/local/bin/rexo-postfix-entrypoint /usr/local/bin/rexo-tls-sync /usr/local/bin/rexo-queue-agent /usr/local/bin/rexo-group-policy; \
     mkdir -p /etc/rexo/tls
 
 # 25 server-to-server, 465 and 587 for mail clients, 8025 queue agent (internal).

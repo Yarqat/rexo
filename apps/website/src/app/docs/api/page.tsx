@@ -4,7 +4,7 @@ import { pageMeta } from "@/lib/seo";
 export const metadata = pageMeta({
   title: "API reference",
   description:
-    "The Rexo.email REST API: base URL, API tokens and browser sessions, errors, pagination, rate limits, and every endpoint for organisations, domains, mailboxes, aliases, administrators, tokens, the queue and the audit log.",
+    "The Rexo.email REST API: base URL, API tokens and browser sessions, errors, pagination, rate limits, and every endpoint for organisations, domains, mailboxes, aliases, shared mailboxes, delegates, groups, administrators, tokens, the queue and the audit log.",
   path: "/docs/api",
 });
 
@@ -164,6 +164,91 @@ curl https://mail.example.org/api/v1/domains/<id>/dns \\
   -H "Content-Type: application/json" \\
   -d '{"domainId": "<domain id>", "source": "sales", "destinations": ["hana@example.org", "tomas@example.org"]}'` },
   },
+  // --- sharing ---
+  {
+    id: "shared-mailboxes",
+    title: "Shared mailboxes",
+    intro: "Mailboxes such as support@ that nobody signs in to directly. Members reach them with their own sign-in, with the rights given here. Changes reach the mail server within about a minute. Members must be personal mailboxes in the same organisation; any other address answers 422 mailbox_not_found.",
+    object: {
+      name: "Shared mailbox",
+      fields: [
+        ["id", "uuid", ""], ["domainId", "uuid", ""], ["organizationId", "uuid", ""], ["address", "string", "Full lowercase address"], ["localPart", "string", "The part before the @"],
+        ["displayName", "string", ""], ["quotaMb", "integer", "Space limit; 0 is unlimited"], ["usedMb", "number | null", "Mail stored, in MB. Null when not known"],
+        ["canSend", "boolean", "False stops every member sending from it. Mail still arrives"], ["memberCount", "integer", ""], ["createdAt", "date-time", ""],
+        ["members", "array", "Single shared mailbox only: [{ mailboxId, address, displayName, rights: { read, write, sendAs, sendOnBehalf }, createdAt, updatedAt }]"],
+      ],
+    },
+    endpoints: [
+      { method: "GET", path: "/shared-mailboxes", who: ANY, does: "Shared mailboxes the caller can see.", query: [...PAGING, ["domainId", "uuid", "Only this domain"], ["organizationId", "uuid", "Only this organisation"]], returns: "A page of shared mailboxes (without members)." },
+      { method: "POST", path: "/shared-mailboxes", who: ANY, does: "Create a shared mailbox.", body: [["domainId", "uuid", "Required"], ["localPart", "string", "Required. The part before the @"], ["displayName", "string", "Up to 120 characters"], ["quotaMb", "integer", "0 to 1048576. Defaults to the domain's default"]], returns: "The shared mailbox with members. 409 address_taken if the address is already a mailbox, alias or group." },
+      { method: "GET", path: "/shared-mailboxes/{id}", who: ANY, does: "One shared mailbox with its members.", returns: "The shared mailbox." },
+      { method: "PATCH", path: "/shared-mailboxes/{id}", who: ANY, does: "Change name, space or sending.", body: [["displayName", "string", ""], ["quotaMb", "integer", "0 to 1048576"], ["canSend", "boolean", ""]], returns: "The shared mailbox." },
+      { method: "DELETE", path: "/shared-mailboxes/{id}", who: ANY, does: "Delete the shared mailbox and everyone's access to it. Stored mail stays on the server's disk.", returns: "{ ok, mailKeptOnDisk, maildir, message }" },
+      { method: "POST", path: "/shared-mailboxes/{id}/members", who: ANY, does: "Add a member.", body: [["address", "string", "Required. A mailbox in the same organisation"], ["read", "boolean", "Open, read, mark and flag"], ["write", "boolean", "Move, delete and manage folders. Needs read"], ["sendAs", "boolean", "Send with the shared address in From"], ["sendOnBehalf", "boolean", "Send with the shared address in From and the member's in Sender"]], returns: "The member. At least one right is required. 409 already_member." },
+      { method: "PATCH", path: "/shared-mailboxes/{id}/members/{mailboxId}", who: ANY, does: "Change a member's rights. mailboxId is the member's own mailbox.", body: [["read", "boolean", ""], ["write", "boolean", ""], ["sendAs", "boolean", ""], ["sendOnBehalf", "boolean", ""]], returns: "The member. Taking every right away is refused; remove the member instead." },
+      { method: "DELETE", path: "/shared-mailboxes/{id}/members/{mailboxId}", who: ANY, does: "Remove a member.", returns: "{ ok: true }" },
+    ],
+    example: { label: "Create support@ and give Hana full access", code: `curl -X POST https://mail.example.org/api/v1/shared-mailboxes \\
+  -H "Authorization: Bearer $REXO_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"domainId": "<domain id>", "localPart": "support", "displayName": "Customer support"}'
+
+curl -X POST https://mail.example.org/api/v1/shared-mailboxes/<id>/members \\
+  -H "Authorization: Bearer $REXO_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"address": "hana@example.org", "read": true, "write": true, "sendAs": true}'` },
+  },
+  {
+    id: "delegates",
+    title: "Delegates",
+    intro: "Colleagues in the same organisation who may read a personal mailbox or send on its behalf. Mailbox owners can manage their own delegates in webmail; these endpoints are for administrators.",
+    object: { name: "Delegate", fields: [["mailboxId", "uuid", "The delegate's own mailbox"], ["address", "string", ""], ["displayName", "string", ""], ["read", "boolean", "May open and read the mailbox, mark and flag messages"], ["sendOnBehalf", "boolean", "May send with the mailbox's address in From and their own in Sender"], ["createdAt", "date-time", ""], ["updatedAt", "date-time", ""]] },
+    endpoints: [
+      { method: "GET", path: "/mailboxes/{id}/delegates", who: ANY, does: "The mailbox's delegates.", returns: "{ items: [delegate] }" },
+      { method: "POST", path: "/mailboxes/{id}/delegates", who: ANY, does: "Add a delegate.", body: [["address", "string", "Required. Another mailbox in the same organisation"], ["read", "boolean", ""], ["sendOnBehalf", "boolean", ""]], returns: "The delegate. At least one right is required. 422 mailbox_not_found unless the address is a personal mailbox in the same organisation; 409 already_delegate." },
+      { method: "PATCH", path: "/mailboxes/{id}/delegates/{mailboxId}", who: ANY, does: "Change a delegate's rights.", body: [["read", "boolean", ""], ["sendOnBehalf", "boolean", ""]], returns: "The delegate." },
+      { method: "DELETE", path: "/mailboxes/{id}/delegates/{mailboxId}", who: ANY, does: "Remove a delegate.", returns: "{ ok: true }" },
+    ],
+    example: { label: "Let Tomas read Hana's mailbox", code: `curl -X POST https://mail.example.org/api/v1/mailboxes/<hana's id>/delegates \\
+  -H "Authorization: Bearer $REXO_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"address": "tomas@example.org", "read": true}'` },
+  },
+  {
+    id: "groups",
+    title: "Groups",
+    intro: "Addresses that deliver to member mailboxes and nested groups in the same organisation. Who may send is enforced by the mail server while it receives the message. Members that would make the group contain itself are refused with 400 group_loop.",
+    object: {
+      name: "Group",
+      fields: [
+        ["id", "uuid", ""], ["domainId", "uuid", ""], ["organizationId", "uuid", ""], ["address", "string", ""], ["localPart", "string", ""], ["name", "string", ""],
+        ["senderPolicy", "string", "anyone, members, organization or list"], ["moderated", "boolean", "Messages from anyone but a moderator wait for release"], ["memberCount", "integer", ""],
+        ["createdAt", "date-time", ""], ["updatedAt", "date-time", ""],
+        ["members", "array", "Single group only: [{ kind (mailbox or group), id, address, name }]"], ["allowedSenders", "string[]", "Single group only. Full addresses or @domain"], ["moderators", "array", "Single group only: [{ mailboxId, address, displayName }]"],
+      ],
+    },
+    endpoints: [
+      { method: "GET", path: "/groups", who: ANY, does: "Groups the caller can see.", query: [...PAGING, ["domainId", "uuid", "Only this domain"], ["organizationId", "uuid", "Only this organisation"]], returns: "A page of groups (without member lists)." },
+      { method: "POST", path: "/groups", who: ANY, does: "Create a group.", body: [["domainId", "uuid", "Required"], ["localPart", "string", "Required. The part before the @"], ["name", "string", "Up to 120 characters"], ["senderPolicy", "string", "anyone, members, organization (default) or list. Moderators may always send"], ["moderated", "boolean", "Needs at least one moderator"], ["members", "string[]", "Addresses of mailboxes or groups in the same organisation, up to 500"], ["allowedSenders", "string[]", "For list: full addresses or @example.com, up to 200"], ["moderators", "string[]", "Addresses of personal mailboxes in the same organisation, up to 50"]], returns: "The group with its lists. 409 address_taken; 422 member_not_found." },
+      { method: "GET", path: "/groups/{id}", who: ANY, does: "One group with members, allowed senders and moderators.", returns: "The group." },
+      { method: "PATCH", path: "/groups/{id}", who: ANY, does: "Change a group. Each list sent replaces the old one.", body: [["name", "string", ""], ["senderPolicy", "string", ""], ["moderated", "boolean", ""], ["members", "string[]", ""], ["allowedSenders", "string[]", ""], ["moderators", "string[]", ""]], returns: "The group." },
+      { method: "DELETE", path: "/groups/{id}", who: ANY, does: "Delete a group. It stops receiving mail at once.", returns: "{ ok: true }" },
+      { method: "GET", path: "/groups/{id}/held", who: ANY, does: "Messages waiting for a moderator.", returns: "{ items: [{ id, groupId, groupAddress, sender, from, subject, size, arrivedAt }] }. id is the mail queue id. 502 queue_unavailable when the mail service cannot be reached." },
+      { method: "POST", path: "/groups/{id}/held/{queueId}/release", who: ANY, does: "Release a waiting message to the group's members.", returns: "{ ok: true }. 404 when it is no longer waiting." },
+      { method: "DELETE", path: "/groups/{id}/held/{queueId}", who: ANY, does: "Decline a waiting message. It is deleted and the sender is not told.", returns: "{ ok: true }" },
+    ],
+    example: { label: "A team address only colleagues can write to", code: `curl -X POST https://mail.example.org/api/v1/groups \\
+  -H "Authorization: Bearer $REXO_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "domainId": "<domain id>",
+    "localPart": "team",
+    "name": "Everyone",
+    "senderPolicy": "organization",
+    "members": ["hana@example.org", "tomas@example.org", "sales@example.org"]
+  }'` },
+  },
+  // --- end sharing ---
   {
     id: "admins",
     title: "Administrators",
@@ -398,6 +483,20 @@ X-Request-Id: 3f2b6c1e-…
           <Code label={`Example: ${g.example.label}`}>{g.example.code}</Code>
         </div>
       ))}
+
+      <H2 id="sharing-events">Events for shared mailboxes, delegates and groups</H2>
+      <P>
+        Besides the audit log entry, each change to shared mailboxes, delegates and groups is recorded as an event
+        on the server, ready for webhooks when they arrive:
+      </P>
+      <Table
+        head={["Area", "Event types"]}
+        rows={[
+          ["Shared mailboxes", <><Mono key="a">shared_mailbox.created</Mono>, <Mono key="b">shared_mailbox.updated</Mono>, <Mono key="c">shared_mailbox.deleted</Mono>, <Mono key="d">shared_mailbox.member_added</Mono>, <Mono key="e">shared_mailbox.member_updated</Mono>, <Mono key="f">shared_mailbox.member_removed</Mono></>],
+          ["Delegates", <><Mono key="a">delegation.granted</Mono>, <Mono key="b">delegation.updated</Mono>, <Mono key="c">delegation.revoked</Mono></>],
+          ["Groups", <><Mono key="a">group.created</Mono>, <Mono key="b">group.updated</Mono>, <Mono key="c">group.deleted</Mono>, <Mono key="d">group.message_released</Mono>, <Mono key="e">group.message_declined</Mono></>],
+        ]}
+      />
 
       <H2 id="sending">Sending mail from your application</H2>
       <P>

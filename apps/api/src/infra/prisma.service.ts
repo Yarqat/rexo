@@ -32,6 +32,11 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
              AND to_regclass('public.mail_domains') IS NOT NULL THEN
             GRANT SELECT ON "mail_domains", "mail_mailboxes", "mail_aliases", "mail_sender_logins" TO rexo_mail;
           END IF;
+          -- sharing: Dovecot ACL sync, Dovecot's shared-mailbox list, Postfix group policy
+          IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rexo_mail')
+             AND to_regclass('public.mail_group_senders') IS NOT NULL THEN
+            GRANT SELECT ON "mail_acl", "mail_shared_boxes", "mail_shared_anyone", "mail_group_policies", "mail_group_senders" TO rexo_mail;
+          END IF;
         END
         $$;`);
     } catch (err) {

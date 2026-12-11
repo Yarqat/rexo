@@ -14,10 +14,12 @@ import {
   Inbox,
   KeyRound,
   LayoutDashboard,
+  Mails,
   ScrollText,
   Send,
   ShieldCheck,
   Users,
+  UsersRound,
   type LucideIcon,
 } from "lucide-react";
 import type { RoleGrant } from "./api/types";
@@ -49,6 +51,9 @@ export const NAV: NavSection[] = [
       { id: "domains", href: "/domains", label: "Domains", icon: Globe, requires: "mail" },
       { id: "mailboxes", href: "/mailboxes", label: "Mailboxes", icon: Inbox, requires: "mail" },
       { id: "aliases", href: "/aliases", label: "Aliases", icon: AtSign, requires: "mail" },
+      // sharing
+      { id: "shared-mailboxes", href: "/shared-mailboxes", label: "Shared mailboxes", icon: Mails, requires: "mail" },
+      { id: "groups", href: "/groups", label: "Groups", icon: UsersRound, requires: "mail" },
     ],
   },
   {

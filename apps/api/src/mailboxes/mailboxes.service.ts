@@ -73,7 +73,8 @@ export class MailboxesService {
 
   async list(actor: Actor, query: MailboxListQueryDto): Promise<MailboxListDto> {
     const p = paging(query);
-    const filters: Prisma.MailboxWhereInput[] = [actor.mailboxWhere()];
+    // Shared mailboxes have their own endpoints (/shared-mailboxes).
+    const filters: Prisma.MailboxWhereInput[] = [actor.mailboxWhere(), { shared: false }];
     if (query.domainId) filters.push({ domainId: query.domainId });
     if (query.organizationId) filters.push({ domain: { organizationId: query.organizationId } });
     if (p.q) {
@@ -96,7 +97,7 @@ export class MailboxesService {
 
   private async find(actor: Actor, id: string): Promise<MailboxWithOrg> {
     const row = await this.prisma.mailbox.findFirst({
-      where: { AND: [actor.mailboxWhere(), { id }] },
+      where: { AND: [actor.mailboxWhere(), { id, shared: false }] },
       include: { domain: { select: { name: true, organizationId: true } } },
     });
     if (!row) throw notFound('This mailbox');
@@ -118,9 +119,10 @@ export class MailboxesService {
     this.passwords.checkPolicy(dto.password, 'mailbox');
 
     const address = `${local.value}@${domain.name}`;
-    const [mailboxTaken, aliasTaken] = await Promise.all([
+    const [mailboxTaken, aliasTaken, groupTaken] = await Promise.all([
       this.prisma.mailbox.count({ where: { address } }),
       this.prisma.alias.count({ where: { source: address } }),
+      this.prisma.distributionGroup.count({ where: { address } }),
     ]);
     if (mailboxTaken > 0) {
       throw conflict('address_taken', `${address} already exists.`, { localPart: 'This address is already a mailbox.' });
@@ -128,6 +130,11 @@ export class MailboxesService {
     if (aliasTaken > 0) {
       throw conflict('address_taken', `${address} is already an alias. Delete the alias first if it should become a mailbox.`, {
         localPart: 'This address is already an alias.',
+      });
+    }
+    if (groupTaken > 0) {
+      throw conflict('address_taken', `${address} is already a group. Delete the group first if it should become a mailbox.`, {
+        localPart: 'This address is already a group.',
       });
     }
 

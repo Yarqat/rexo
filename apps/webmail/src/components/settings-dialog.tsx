@@ -5,6 +5,7 @@ import { useState } from "react";
 import { api, ApiError } from "@/lib/client/api";
 import type { Density, SessionInfo, Settings, Theme } from "@/lib/shared/types";
 import { Button, cx, Field, InlineError, inputClass, Modal } from "./ui";
+import { DelegationSection } from "./sharing/delegation-section";
 
 const THEMES: Array<{ value: Theme; label: string; icon: typeof Sun }> = [
   { value: "system", label: "Match my device", icon: Monitor },
@@ -110,6 +111,10 @@ function SettingsForm({ session, onClose, onSaved }: { session: SessionInfo; onC
 
         <MailAppCard session={session} />
       </form>
+      {/* Outside the form: each change here is saved on its own, straight away. */}
+      <div className="mt-7 border-t border-line pt-6">
+        <DelegationSection address={session.address} />
+      </div>
     </Modal>
   );
 }

@@ -24,6 +24,10 @@ const ACTION_GROUPS = [
   { value: "api_token.*", label: "API tokens" },
   { value: "queue.*", label: "Mail queue" },
   { value: "setup.*", label: "First-run setup" },
+  // sharing
+  { value: "shared_mailbox.*", label: "Shared mailboxes" },
+  { value: "delegation.*", label: "Delegation" },
+  { value: "group.*", label: "Groups" },
 ];
 
 const FILTER_INPUT =

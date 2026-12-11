@@ -135,6 +135,14 @@ write_usage() {
 ) &
 pids+=("$!")
 
+# --- sharing: Dovecot ACL files from the mail_acl view --------------------------
+
+# Members of shared mailboxes and delegates get their access from dovecot-acl
+# files that this loop keeps in step with the database. If it stops, the
+# container restarts like for any other helper.
+/usr/local/bin/rexo-sharing-sync watch &
+pids+=("$!")
+
 # After a restart of the same container the old pid file is still there, and
 # its number may now belong to another process, which Dovecot would take for
 # a running copy of itself.

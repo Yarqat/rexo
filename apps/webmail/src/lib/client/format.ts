@@ -60,10 +60,18 @@ export function messageCount(n: number): string {
  * server's rule in performAction.
  */
 export function permanentDeleteCount(messages: Pick<MessageSummary, "folder">[], folders: Folder[]): number {
-  const trash = folders.find((f) => f.role === "trash" && f.selectable) ?? folders.find((f) => f.role === "trash");
-  if (!trash) return 0;
-  const inside = (path: string) => path === trash.path || (trash.delimiter !== "" && path.startsWith(`${trash.path}${trash.delimiter}`));
-  return messages.filter((m) => inside(m.folder)).length;
+  // Each mailbox has its own Trash: the person's, or a shared mailbox's. A
+  // shared mailbox without one deletes for good straight away.
+  const trashOf = (owner: string | null) => {
+    const own = folders.filter((f) => f.role === "trash" && (f.owner ?? null) === owner);
+    return own.find((f) => f.selectable) ?? own[0];
+  };
+  return messages.filter((m) => {
+    const owner = folders.find((f) => f.path === m.folder)?.owner ?? null;
+    const trash = trashOf(owner);
+    if (!trash) return owner !== null;
+    return m.folder === trash.path || (trash.delimiter !== "" && m.folder.startsWith(`${trash.path}${trash.delimiter}`));
+  }).length;
 }
 
 export function escapeHtml(text: string): string {
@@ -74,8 +82,19 @@ export function textToHtml(text: string): string {
   return escapeHtml(text).replace(/\r?\n/g, "<br>");
 }
 
+/** A folder's name in a list that mixes mailboxes: "Inbox (support@example.org)" for another mailbox's. */
+export function folderLabel(folder: Pick<Folder, "name" | "owner">): string {
+  return folder.owner ? `${folder.name} (${folder.owner})` : folder.name;
+}
+
 /** Indented folder label: "Projects / 2026" shows as "2026" one level in. */
 export function folderDepth(folder: Folder): number {
+  // Another mailbox's folders are indented from that mailbox's heading, not from "Shared".
+  if (folder.ownerRoot && folder.delimiter) {
+    if (!folder.parentPath || folder.parentPath === folder.ownerRoot) return 0;
+    const inside = folder.parentPath.startsWith(`${folder.ownerRoot}${folder.delimiter}`) ? folder.parentPath.slice(folder.ownerRoot.length + folder.delimiter.length) : folder.parentPath;
+    return inside.split(folder.delimiter).length;
+  }
   return folder.parentPath ? folder.parentPath.split(folder.delimiter).length : 0;
 }
 

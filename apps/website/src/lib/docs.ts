@@ -19,6 +19,8 @@ export const docs: { group: string; pages: DocLink[] }[] = [
       { href: "/docs/rexo-command", title: "The rexo command", blurb: "Status, logs, updates, backups and checks from the terminal." },
       { href: "/docs/backups", title: "Backups and updates", blurb: "What a backup holds, moving to a new server, going back." },
       { href: "/docs/troubleshooting", title: "Troubleshooting", blurb: "Concrete problems and how to fix them." },
+      // sharing
+      { href: "/docs/sharing", title: "Shared mailboxes and groups", blurb: "Team inboxes, delegation, and group addresses with moderation." },
     ],
   },
   {

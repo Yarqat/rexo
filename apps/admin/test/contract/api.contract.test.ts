@@ -16,7 +16,7 @@ import { createHmac } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApi, type Api } from "../../src/lib/api";
 import { ApiError, createHttp } from "../../src/lib/api/client";
-import type { Admin, Alias, Domain, Mailbox, Organization } from "../../src/lib/api/types";
+import type { Admin, Alias, Domain, GroupDetail, Mailbox, Organization, SharedMailboxDetail } from "../../src/lib/api/types";
 import { startStack } from "./stack.mjs";
 
 type Stack = Awaited<ReturnType<typeof startStack>>;
@@ -128,6 +128,13 @@ const MAILBOX = [
 ];
 const ALIAS = ["id", "domainId", "source", "destinations", "catchAll", "createdAt"];
 const API_TOKEN = ["id", "name", "prefix", "createdAt", "lastUsedAt", "expiresAt"];
+// sharing
+const SHARED_MAILBOX = ["id", "domainId", "organizationId", "address", "localPart", "displayName", "quotaMb", "usedMb", "canSend", "memberCount", "createdAt"];
+const RIGHTS = ["read", "write", "sendAs", "sendOnBehalf"];
+const MEMBER = ["mailboxId", "address", "displayName", "rights", "createdAt", "updatedAt"];
+const DELEGATE = ["mailboxId", "address", "displayName", "read", "sendOnBehalf", "createdAt", "updatedAt"];
+const GROUP = ["id", "domainId", "organizationId", "address", "localPart", "name", "senderPolicy", "moderated", "memberCount", "createdAt", "updatedAt"];
+const GROUP_DETAIL = [...GROUP, "members", "allowedSenders", "moderators"];
 
 /** RFC 6238 (SHA-1, 6 digits, 30 seconds), to play the part of an authenticator app. */
 function totp(secret: string, at = Date.now()): string {
@@ -652,6 +659,181 @@ describe("admin panel client against the real API", () => {
       expect((await failure(owner.api.aliases.remove(catchAll.id))).status).toBe(404);
     });
   });
+
+  // --- sharing ---
+  describe("shared mailboxes, delegation and groups", () => {
+    let shared: SharedMailboxDetail;
+    let crew: GroupDetail;
+    let leads: GroupDetail;
+
+    it("creates a shared mailbox, which is kept out of the mailbox list", async () => {
+      shared = await owner.api.sharedMailboxes.create({ domainId: domain.id, localPart: "Support", displayName: "Customer support" });
+      expectShape(shared, [...SHARED_MAILBOX, "members"]);
+      expect(shared).toMatchObject({
+        domainId: domain.id,
+        organizationId: firstOrg.id,
+        address: "support@example.org",
+        localPart: "support",
+        displayName: "Customer support",
+        quotaMb: 1024,
+        canSend: true,
+        memberCount: 0,
+        members: [],
+      });
+      expect(shared.createdAt).toMatch(ISO);
+
+      const list = await owner.api.sharedMailboxes.list({ domainId: domain.id, page: 1, pageSize: 10 });
+      expectPage(list);
+      for (const item of list.items) expectShape(item, SHARED_MAILBOX);
+      expect(list.items.map((s) => s.address)).toEqual(["support@example.org"]);
+      expect((await owner.api.sharedMailboxes.list({ organizationId: secondOrg.id })).total).toBe(0);
+      expect((await owner.api.mailboxes.list({ domainId: domain.id })).total).toBe(3);
+
+      const taken = await failure(owner.api.sharedMailboxes.create({ domainId: domain.id, localPart: "hana" }));
+      expect(taken.status).toBe(409);
+      expect(taken.code).toBe("address_taken");
+      expect(taken.fields.localPart).toMatch(/\S/);
+
+      const updated = await owner.api.sharedMailboxes.update(shared.id, { displayName: "Support team", quotaMb: 2048, canSend: false });
+      expect(updated).toMatchObject({ displayName: "Support team", quotaMb: 2048, canSend: false });
+      shared = await owner.api.sharedMailboxes.update(shared.id, { canSend: true });
+    });
+
+    it("adds members with rights, and explains what is wrong against the right field", async () => {
+      const member = await owner.api.sharedMailboxes.addMember(shared.id, { address: "Hana@example.org", read: true, sendAs: true });
+      expectShape(member, MEMBER);
+      expectShape(member.rights, RIGHTS);
+      expect(member).toMatchObject({
+        mailboxId: mailbox.id,
+        address: "hana@example.org",
+        rights: { read: true, write: false, sendAs: true, sendOnBehalf: false },
+      });
+
+      const again = await failure(owner.api.sharedMailboxes.addMember(shared.id, { address: "hana@example.org", read: true }));
+      expect(again.status).toBe(409);
+      expect(again.code).toBe("already_member");
+      const writeOnly = await failure(owner.api.sharedMailboxes.addMember(shared.id, { address: "omar@example.org", write: true }));
+      expect(writeOnly.status).toBe(400);
+      expect(writeOnly.fields.write).toMatch(/\S/);
+      const nothing = await failure(owner.api.sharedMailboxes.addMember(shared.id, { address: "omar@example.org" }));
+      expect(nothing.status).toBe(400);
+      const nobody = await failure(owner.api.sharedMailboxes.addMember(shared.id, { address: "nobody@example.org", read: true }));
+      expect(nobody.status).toBe(422);
+      expect(nobody.fields.address).toMatch(/\S/);
+
+      const omar = await owner.api.sharedMailboxes.addMember(shared.id, { address: "omar@example.org", sendOnBehalf: true });
+      const changed = await owner.api.sharedMailboxes.updateMember(shared.id, omar.mailboxId, { write: true, read: true });
+      expect(changed.rights).toEqual({ read: true, write: true, sendAs: false, sendOnBehalf: true });
+
+      const members = await owner.api.sharedMailboxes.members(shared.id);
+      expectShape(members, ["items"]);
+      expect(members.items.map((m) => m.address)).toEqual(["hana@example.org", "omar@example.org"]);
+      expect((await owner.api.sharedMailboxes.get(shared.id)).memberCount).toBe(2);
+
+      expect(await owner.api.sharedMailboxes.removeMember(shared.id, omar.mailboxId)).toEqual({ ok: true });
+      expect((await failure(owner.api.sharedMailboxes.removeMember(shared.id, omar.mailboxId))).status).toBe(404);
+      shared = await owner.api.sharedMailboxes.get(shared.id);
+      expect(shared.members.map((m) => m.address)).toEqual(["hana@example.org"]);
+    });
+
+    it("lets a personal mailbox be read or sent from on its owner's behalf", async () => {
+      expect((await owner.api.delegates.list(mailbox.id)).items).toEqual([]);
+      const delegate = await owner.api.delegates.add(mailbox.id, { address: "omar@example.org", read: true });
+      expectShape(delegate, DELEGATE);
+      expect(delegate).toMatchObject({ address: "omar@example.org", read: true, sendOnBehalf: false });
+
+      const updated = await owner.api.delegates.update(mailbox.id, delegate.mailboxId, { sendOnBehalf: true });
+      expect(updated).toMatchObject({ read: true, sendOnBehalf: true });
+      expect((await owner.api.delegates.list(mailbox.id)).items.map((d) => d.address)).toEqual(["omar@example.org"]);
+
+      // Only people with their own mailbox can be given access; a shared mailbox is not a person.
+      const toShared = await failure(owner.api.delegates.add(mailbox.id, { address: "support@example.org", read: true }));
+      expect(toShared.status).toBe(422);
+      expect(toShared.fields.address).toMatch(/\S/);
+      // A shared mailbox is not managed as a personal mailbox.
+      expect((await failure(owner.api.delegates.list(shared.id))).status).toBe(404);
+
+      expect(await owner.api.delegates.remove(mailbox.id, delegate.mailboxId)).toEqual({ ok: true });
+      expect((await owner.api.delegates.list(mailbox.id)).items).toEqual([]);
+    });
+
+    it("creates groups with members, sender rules and moderation, and refuses loops", async () => {
+      crew = await owner.api.groups.create({
+        domainId: domain.id,
+        localPart: "Crew",
+        name: "Crew",
+        senderPolicy: "members",
+        members: ["hana@example.org", "OMAR@example.org"],
+      });
+      expectShape(crew, GROUP_DETAIL);
+      expect(crew).toMatchObject({
+        address: "crew@example.org",
+        localPart: "crew",
+        organizationId: firstOrg.id,
+        senderPolicy: "members",
+        moderated: false,
+        memberCount: 2,
+        allowedSenders: [],
+        moderators: [],
+      });
+      for (const member of crew.members) expectShape(member, ["kind", "id", "address", "name"]);
+      expect(crew.members.map((m) => [m.kind, m.address])).toEqual([
+        ["mailbox", "hana@example.org"],
+        ["mailbox", "omar@example.org"],
+      ]);
+
+      const taken = await failure(owner.api.groups.create({ domainId: domain.id, localPart: "sales" }));
+      expect(taken.status).toBe(409);
+      expect(taken.code).toBe("address_taken");
+      const missing = await failure(owner.api.groups.create({ domainId: domain.id, localPart: "nobodies", members: ["nobody@example.org"] }));
+      expect(missing.status).toBe(422);
+      expect(missing.code).toBe("member_not_found");
+      const unmoderated = await failure(owner.api.groups.update(crew.id, { moderated: true }));
+      expect(unmoderated.status).toBe(400);
+      expect(unmoderated.fields.moderators).toMatch(/\S/);
+
+      crew = await owner.api.groups.update(crew.id, {
+        senderPolicy: "list",
+        allowedSenders: ["Boss@partner.example", "@partner.example"],
+        moderated: true,
+        moderators: ["hana@example.org"],
+      });
+      expect(crew).toMatchObject({ senderPolicy: "list", moderated: true });
+      expect([...crew.allowedSenders].sort()).toEqual(["@partner.example", "boss@partner.example"]);
+      for (const moderator of crew.moderators) expectShape(moderator, ["mailboxId", "address", "displayName"]);
+      expect(crew.moderators.map((m) => m.address)).toEqual(["hana@example.org"]);
+
+      leads = await owner.api.groups.create({ domainId: domain.id, localPart: "leads", members: ["crew@example.org"] });
+      expect(leads.members.map((m) => [m.kind, m.address])).toEqual([["group", "crew@example.org"]]);
+      const loop = await failure(owner.api.groups.update(crew.id, { members: ["hana@example.org", "leads@example.org"] }));
+      expect(loop.status).toBe(400);
+      expect(loop.code).toBe("group_loop");
+
+      const list = await owner.api.groups.list({ domainId: domain.id, page: 1, pageSize: 10 });
+      expectPage(list);
+      for (const item of list.items) expectShape(item, GROUP);
+      expect(list.items.map((g) => g.address)).toEqual(["crew@example.org", "leads@example.org"]);
+      expect((await owner.api.groups.list({ q: "lead" })).total).toBe(1);
+      expect((await owner.api.groups.list({ organizationId: secondOrg.id })).total).toBe(0);
+      expect((await owner.api.groups.get(crew.id)).address).toBe("crew@example.org");
+    });
+
+    it("records every change in the audit log and cleans up", async () => {
+      for (const group of ["shared_mailbox", "delegation", "group"]) {
+        expect((await owner.api.audit({ action: `${group}.*` })).total, `events in ${group}.*`).toBeGreaterThan(0);
+      }
+      expect(await owner.api.groups.remove(leads.id)).toEqual({ ok: true });
+      expect(await owner.api.groups.remove(crew.id)).toEqual({ ok: true });
+      expect((await failure(owner.api.groups.get(crew.id))).status).toBe(404);
+
+      const deleted = await owner.api.sharedMailboxes.remove(shared.id);
+      expectShape(deleted, ["ok", "mailKeptOnDisk", "maildir", "message"]);
+      expect(deleted).toMatchObject({ ok: true, mailKeptOnDisk: true, maildir: `${domain.id}/${shared.id}/` });
+      expect((await failure(owner.api.sharedMailboxes.get(shared.id))).status).toBe(404);
+      expect((await owner.api.sharedMailboxes.list()).total).toBe(0);
+    });
+  });
+  // --- end sharing ---
 
   describe("administrators and roles", () => {
     it("adds an organisation administrator and a domain administrator", async () => {

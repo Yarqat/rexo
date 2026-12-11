@@ -12,6 +12,7 @@ import type {
   SearchQuery,
   StorageQuota,
 } from "@/lib/shared/types";
+import { parseSharedPath } from "@/lib/shared/sharing";
 import { imapEndpoint, imapIdleMs, imapPoolSize } from "./env";
 import { HttpError } from "./errors";
 import { decodeBodyFragment, makePreview, readHeader, summariseStructure, type StructureSummary } from "./mime";
@@ -147,8 +148,40 @@ const ROLES: Record<string, FolderRole> = {
 };
 const ROLE_ORDER: FolderRole[] = ["inbox", "drafts", "sent", "archive", "junk", "trash"];
 
-function toFolder(entry: ListResponse): Folder {
-  const role = entry.path.toUpperCase() === "INBOX" ? "inbox" : (ROLES[entry.specialUse ?? ""] ?? null);
+const ROLE_NAMES: Record<string, FolderRole> = {
+  INBOX: "inbox",
+  DRAFTS: "drafts",
+  SENT: "sent",
+  ARCHIVE: "archive",
+  JUNK: "junk",
+  TRASH: "trash",
+};
+
+/**
+ * The "other users" namespace prefixes the server announced (Rexo's Dovecot
+ * puts shared and delegated mailboxes under "Shared/<address>/").
+ */
+export function sharedPrefixes(client: Pick<ImapFlow, "namespaces">): string[] {
+  const other = client.namespaces?.other;
+  return Array.isArray(other) ? other.map((n) => n.prefix).filter((p): p is string => typeof p === "string" && p.length > 0) : [];
+}
+
+/**
+ * Turns one LIST entry into a folder. Folders of another mailbox keep the role
+ * their name or flag gives them inside that mailbox (for the icon and for
+ * actions taken there), and carry the mailbox's address in `owner`, so they
+ * are never mistaken for the person's own Sent, Trash or Drafts.
+ */
+export function toFolder(entry: ListResponse, prefixes: string[] = []): Folder {
+  const delimiter = entry.delimiter || "/";
+  const shared = parseSharedPath(entry.path, prefixes, delimiter);
+  let role: FolderRole;
+  if (shared) {
+    const top = shared.rest && !shared.rest.includes(delimiter) ? shared.rest.toUpperCase() : "";
+    role = top === "INBOX" ? "inbox" : (ROLES[entry.specialUse ?? ""] ?? (top ? (ROLE_NAMES[top] ?? null) : null));
+  } else {
+    role = entry.path.toUpperCase() === "INBOX" ? "inbox" : (ROLES[entry.specialUse ?? ""] ?? null);
+  }
   return {
     path: entry.path,
     name: role === "inbox" ? "Inbox" : entry.name,
@@ -158,24 +191,48 @@ function toFolder(entry: ListResponse): Folder {
     selectable: !entry.flags.has("\\Noselect") && !entry.flags.has("\\NonExistent"),
     total: entry.status?.messages ?? 0,
     unread: entry.status?.unseen ?? 0,
+    owner: shared ? shared.owner || null : null,
+    ownerRoot: shared ? shared.ownerRoot : null,
   };
 }
 
-export async function listFolders(client: ImapFlow): Promise<Folder[]> {
-  const entries = await client.list({ statusQuery: { messages: true, unseen: true } });
-  const folders = entries.map(toFolder);
-  const rank = (f: Folder) => (f.role ? ROLE_ORDER.indexOf(f.role) : ROLE_ORDER.length);
-  return folders.sort((a, b) => rank(a) - rank(b) || a.path.localeCompare(b.path, undefined, { sensitivity: "base" }));
+/** Every folder the person can see: their own and other mailboxes' they have been given. */
+async function allFolders(client: ImapFlow, options?: Parameters<ImapFlow["list"]>[0]): Promise<Folder[]> {
+  const prefixes = sharedPrefixes(client);
+  return (await client.list(options)).map((entry) => toFolder(entry, prefixes));
 }
 
-/** Finds the folder with a role, creating it under its usual name if the mailbox has none. */
+export async function listFolders(client: ImapFlow): Promise<Folder[]> {
+  const folders = await allFolders(client, { statusQuery: { messages: true, unseen: true } });
+  const rank = (f: Folder) => (f.role ? ROLE_ORDER.indexOf(f.role) : ROLE_ORDER.length);
+  return folders.sort(
+    (a, b) =>
+      Number(a.owner !== null) - Number(b.owner !== null) ||
+      (a.owner ?? "").localeCompare(b.owner ?? "") ||
+      rank(a) - rank(b) ||
+      a.path.localeCompare(b.path, undefined, { sensitivity: "base" }),
+  );
+}
+
+/** Finds the person's own folder with a role, creating it under its usual name if the mailbox has none. */
 export async function folderForRole(client: ImapFlow, role: Exclude<FolderRole, null>): Promise<string> {
-  const entries = await client.list();
-  const found = entries.map(toFolder).find((f) => f.role === role && f.selectable);
+  const found = (await allFolders(client)).find((f) => f.role === role && f.selectable && f.owner === null);
   if (found) return found.path;
   const name = { inbox: "INBOX", drafts: "Drafts", sent: "Sent", archive: "Archive", junk: "Junk", trash: "Trash" }[role];
   await client.mailboxCreate(name);
   return name;
+}
+
+/**
+ * The folder with a role in the same mailbox as `folder`: the person's own,
+ * or the other mailbox's when `folder` belongs to one. Null when that mailbox
+ * has no such folder; webmail never creates folders in someone else's
+ * mailbox on its own.
+ */
+async function siblingForRole(client: ImapFlow, folders: Folder[], folder: string, role: Exclude<FolderRole, null>): Promise<string | null> {
+  const here = folders.find((f) => f.path === folder);
+  if (!here?.owner) return folderForRole(client, role);
+  return folders.find((f) => f.owner === here.owner && f.role === role && f.selectable)?.path ?? null;
 }
 
 function checkFolderName(name: string, delimiter: string): string {
@@ -193,7 +250,7 @@ function checkFolderName(name: string, delimiter: string): string {
 }
 
 async function findFolder(client: ImapFlow, path: string): Promise<Folder> {
-  const folder = (await client.list()).map(toFolder).find((f) => f.path === path);
+  const folder = (await allFolders(client)).find((f) => f.path === path);
   if (!folder) throw new HttpError(404, "folder_not_found", "That folder no longer exists.");
   return folder;
 }
@@ -227,7 +284,7 @@ export async function renameFolder(client: ImapFlow, path: string, name: string)
 export async function deleteFolder(client: ImapFlow, path: string): Promise<void> {
   const folder = await findFolder(client, path);
   if (folder.role) throw new HttpError(400, "protected_folder", `${folder.name} is a built-in folder and cannot be deleted.`);
-  const all = (await client.list()).map(toFolder);
+  const all = await allFolders(client);
   if (all.some((f) => f.parentPath === path)) {
     throw new HttpError(400, "folder_not_empty", "This folder contains other folders. Delete or move those first.");
   }
@@ -479,11 +536,13 @@ export async function getThread(client: ImapFlow, folder: string, uid: number): 
     or: wanted.flatMap((id): SearchObject[] => [{ header: { "message-id": `<${id}>` } }, { header: { references: `<${id}>` } }, { header: { "in-reply-to": `<${id}>` } }]),
   };
 
-  const folders = (await client.list()).map(toFolder);
-  const sent = folders.find((f) => f.role === "sent")?.path;
-  const inbox = folders.find((f) => f.role === "inbox")?.path ?? "INBOX";
+  const folders = await allFolders(client);
+  // In another mailbox the other side of a conversation is that mailbox's Sent or Inbox.
+  const owner = folders.find((f) => f.path === folder)?.owner ?? null;
+  const sent = folders.find((f) => f.role === "sent" && f.owner === owner)?.path;
+  const inbox = folders.find((f) => f.role === "inbox" && f.owner === owner)?.path ?? (owner ? undefined : "INBOX");
   // Replies you wrote live in Sent; when reading Sent, the answers live in the inbox.
-  const others = folder === sent ? [inbox] : sent ? [sent] : [];
+  const others = folder === sent ? (inbox ? [inbox] : []) : sent ? [sent] : [];
   const all: FetchedSummary[] = [];
 
   for (const path of [folder, ...others.filter((p) => p !== folder)]) {
@@ -569,19 +628,26 @@ export async function performAction(client: ImapFlow, req: ActionRequest): Promi
       await locked(client, folder, () => client.messageFlagsRemove(uids, ["\\Flagged"], opts));
       return { affected };
     case "archive":
-      return move(await folderForRole(client, "archive"));
     case "junk":
+    case "notjunk": {
+      // In another mailbox these use that mailbox's own folders, never the person's.
+      const role = action === "notjunk" ? "inbox" : action;
+      const folders = await allFolders(client);
+      const destination = await siblingForRole(client, folders, folder, role);
+      if (!destination) {
+        const names = { archive: "an Archive", junk: "a Junk", inbox: "an Inbox" } as const;
+        throw new HttpError(400, "folder_missing", `This mailbox has no ${names[role]} folder. Move the messages to a folder instead.`);
+      }
       // Dovecot trains the spam filter when a message enters or leaves Junk.
-      return move(await folderForRole(client, "junk"));
-    case "notjunk":
-      return move("INBOX");
+      return move(destination);
+    }
     case "delete": {
-      const trash = await folderForRole(client, "trash");
-      const folders = (await client.list()).map(toFolder);
+      const folders = await allFolders(client);
+      const trash = await siblingForRole(client, folders, folder, "trash");
       const here = folders.find((f) => f.path === folder);
-      const insideTrash = folder === trash || (here ? folder.startsWith(`${trash}${here.delimiter}`) : false);
-      if (insideTrash) {
-        // Already in Trash: this is the permanent delete.
+      const insideTrash = trash !== null && (folder === trash || (here ? folder.startsWith(`${trash}${here.delimiter}`) : false));
+      if (insideTrash || trash === null) {
+        // Already in Trash, or another mailbox without one: this is the permanent delete.
         await locked(client, folder, () => client.messageDelete(uids, opts));
         return { affected };
       }

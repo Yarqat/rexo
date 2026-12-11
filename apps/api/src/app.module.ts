@@ -39,6 +39,8 @@ import { ServicesController, ServicesService } from './services/services.control
 import { StatsController } from './services/stats.controller';
 import { SetupController } from './setup/setup.controller';
 import { SetupService } from './setup/setup.service';
+// sharing
+import { SharingModule } from './sharing/sharing.module';
 
 @Module({})
 export class AppModule {
@@ -49,7 +51,14 @@ export class AppModule {
       // Global: configuration, database, Redis, audit log, jobs, events and
       // the internal-API guard are injectable in every module. Feature
       // modules go at the end of this list.
-      imports: [CoreModule.forRoot(config), JobsModule, EventsModule, InternalModule],
+      imports: [
+        CoreModule.forRoot(config),
+        JobsModule,
+        EventsModule,
+        InternalModule,
+        // sharing
+        SharingModule,
+      ],
       controllers: [
         ServicesController,
         OpenApiController,

@@ -28,7 +28,9 @@ RUN set -eux; \
         dovecot-managesieved \
         rspamd \
         ca-certificates \
-        openssl; \
+        openssl \
+        # sharing: psql for the ACL sync loop (reads the mail_acl view)
+        postgresql-client; \
     rm -rf /var/lib/apt/lists/*; \
     rm -rf /etc/dovecot/conf.d /etc/dovecot/dovecot.conf
 
@@ -39,12 +41,14 @@ COPY sieve/ /etc/dovecot/sieve/
 COPY sieve-pipe/ /usr/local/lib/rexo/sieve-pipe/
 COPY entrypoint.sh /usr/local/bin/rexo-dovecot-entrypoint
 COPY tls-sync.sh /usr/local/bin/rexo-tls-sync
+# sharing: writes dovecot-acl files from the mail_acl view
+COPY sharing-sync.sh /usr/local/bin/rexo-sharing-sync
 
 RUN set -eux; \
     chmod 644 /etc/dovecot/dovecot.conf /etc/dovecot/sieve/*.sieve /etc/dovecot/conf.d/*.conf; \
     chmod 755 /etc/dovecot/conf.d; \
     chmod 755 /etc/dovecot/sieve /usr/local/lib/rexo/sieve-pipe /usr/local/lib/rexo/sieve-pipe/rspamd-learn; \
-    chmod 755 /usr/local/bin/rexo-dovecot-entrypoint /usr/local/bin/rexo-tls-sync; \
+    chmod 755 /usr/local/bin/rexo-dovecot-entrypoint /usr/local/bin/rexo-tls-sync /usr/local/bin/rexo-sharing-sync; \
     mkdir -p /etc/rexo/tls /var/vmail; \
     chown vmail:vmail /var/vmail; \
     chmod 770 /var/vmail

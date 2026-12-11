@@ -42,6 +42,7 @@ export default function DocsHome() {
           "Mail for any number of domains and organisations, with spam filtering, DKIM signing and optional virus scanning",
           "Webmail in the browser, and standard IMAP and SMTP for phone and desktop mail apps",
           "An admin panel for organisations, domains, mailboxes, aliases, administrators, DNS checks, the mail queue and the audit log",
+          "Shared mailboxes such as support@, delegation of a mailbox to a colleague, and group addresses with moderation",
           "Two-step sign-in for administrators",
           "A REST API with tokens, so your own software can manage domains and mailboxes",
           "A rexo command on the server for status, logs, updates, backups and restores",

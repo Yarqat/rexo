@@ -173,9 +173,10 @@ export class AliasesService {
       throw validationFailed({ destinations: 'An alias cannot forward to itself.' });
     }
 
-    const [aliasTaken, mailboxTaken] = await Promise.all([
+    const [aliasTaken, mailboxTaken, groupTaken] = await Promise.all([
       this.prisma.alias.count({ where: { source } }),
       parsed.catchAll ? Promise.resolve(0) : this.prisma.mailbox.count({ where: { address: source } }),
+      parsed.catchAll ? Promise.resolve(0) : this.prisma.distributionGroup.count({ where: { address: source } }),
     ]);
     if (aliasTaken > 0) {
       throw conflict(
@@ -187,6 +188,11 @@ export class AliasesService {
     if (mailboxTaken > 0) {
       throw conflict('address_taken', `${source} is already a mailbox, so it cannot also be an alias.`, {
         source: 'This address is already a mailbox.',
+      });
+    }
+    if (groupTaken > 0) {
+      throw conflict('address_taken', `${source} is already a group, so it cannot also be an alias.`, {
+        source: 'This address is already a group.',
       });
     }
 

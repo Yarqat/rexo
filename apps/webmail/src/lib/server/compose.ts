@@ -6,6 +6,7 @@ import { randomToken } from "./crypto";
 import { maxAttachmentBytes, smtpEndpoint } from "./env";
 import { HttpError } from "./errors";
 import { htmlToText, sanitizeComposeHtml } from "./sanitize";
+import type { SendIdentity } from "./sharing";
 import { readUpload } from "./uploads";
 
 export const DRAFT_HEADER = "X-Rexo-Draft";
@@ -16,6 +17,7 @@ export interface BuiltMessage {
   stored: Buffer;
   /** The message as handed to the mail server: identical, without Bcc. */
   wire: Buffer;
+  /** The envelope sender: the From address. */
   from: string;
   recipients: string[];
   messageId: string;
@@ -34,11 +36,17 @@ function cleanMessageId(value: string): string | null {
 export interface BuildOptions {
   /** Drafts may be half finished: missing or mistyped recipients are kept, not refused. */
   draft: boolean;
+  /**
+   * Another address to send from, already checked by resolveIdentity. Left
+   * out, the message is from the signed-in mailbox.
+   */
+  identity?: SendIdentity;
 }
 
 /**
  * Validates what the compose window sent and turns it into a MIME message.
- * The From address is always the signed-in mailbox; nothing from the browser can change it.
+ * The From address is the signed-in mailbox unless the caller passes an
+ * identity the server has checked; nothing from the browser can change it directly.
  */
 export async function buildMessage(
   session: { address: string },
@@ -87,8 +95,12 @@ export async function buildMessage(
   const html = isHtml ? sanitizeComposeHtml(String(payload.html ?? "").slice(0, 2_000_000)) : "";
   const text = isHtml ? htmlToText(html) : String(payload.text ?? "").slice(0, 2_000_000);
 
-  const from: Address = { name: settings.displayName, address: session.address };
-  const domain = session.address.slice(session.address.lastIndexOf("@") + 1);
+  const identity = options.identity;
+  const me: Address = { name: settings.displayName, address: session.address };
+  const from: Address = identity ? { name: identity.displayName || settings.displayName, address: identity.address } : me;
+  // On behalf: the mailbox is the author, the person who actually sent it is named in Sender (RFC 5322 3.6.2).
+  const sender: Address | undefined = identity?.onBehalf ? me : undefined;
+  const domain = from.address.slice(from.address.lastIndexOf("@") + 1);
   const messageId = `<${randomToken(18)}@${domain}>`;
   const inReplyTo = payload.inReplyTo ? cleanMessageId(String(payload.inReplyTo)) : null;
   const references = (Array.isArray(payload.references) ? payload.references : [])
@@ -103,6 +115,7 @@ export async function buildMessage(
           cc: cleanHeaderText(String(payload.cc ?? ""), 4000),
           bcc: cleanHeaderText(String(payload.bcc ?? ""), 4000),
           format: isHtml ? "html" : "text",
+          from: cleanHeaderText(String(payload.from ?? ""), 320),
         }),
         "utf8",
       ).toString("base64")
@@ -113,6 +126,7 @@ export async function buildMessage(
   const compile = (keepBcc: boolean) => {
     const composer = new MailComposer({
       from,
+      sender,
       to: parsed.to.valid,
       cc: parsed.cc.valid,
       bcc: parsed.bcc.valid,
@@ -146,7 +160,7 @@ export async function buildMessage(
   return {
     stored,
     wire,
-    from: session.address,
+    from: from.address,
     recipients: [...parsed.to.valid, ...parsed.cc.valid, ...parsed.bcc.valid].map((a) => a.address),
     messageId,
     uploads: attachments.map((a) => a.info),
@@ -154,11 +168,11 @@ export async function buildMessage(
 }
 
 /** Reads the exact text of the recipient fields back out of a saved draft. */
-export function parseDraftHeader(value: string): { to: string; cc: string; bcc: string; format: "html" | "text" } | null {
+export function parseDraftHeader(value: string): { to: string; cc: string; bcc: string; format: "html" | "text"; from: string } | null {
   try {
     const parsed = JSON.parse(Buffer.from(value.replace(/\s+/g, ""), "base64").toString("utf8")) as Record<string, unknown>;
     const s = (v: unknown) => (typeof v === "string" ? v : "");
-    return { to: s(parsed.to), cc: s(parsed.cc), bcc: s(parsed.bcc), format: parsed.format === "text" ? "text" : "html" };
+    return { to: s(parsed.to), cc: s(parsed.cc), bcc: s(parsed.bcc), format: parsed.format === "text" ? "text" : "html", from: s(parsed.from) };
   } catch {
     return null;
   }
@@ -171,7 +185,11 @@ interface SmtpError {
   rejected?: string[];
 }
 
-/** Hands a built message to Postfix, signed in as the mailbox owner. */
+/**
+ * Hands a built message to Postfix, signed in as the mailbox owner. The
+ * envelope sender is the From address; Postfix accepts it only if the
+ * mailbox may send as it (mail_sender_logins).
+ */
 export async function sendMessage(session: { address: string; password: string }, message: BuiltMessage): Promise<void> {
   const endpoint = smtpEndpoint();
   const transport = nodemailer.createTransport({

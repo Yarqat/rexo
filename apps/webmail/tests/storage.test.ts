@@ -67,6 +67,8 @@ describe("permanentDeleteCount", () => {
     selectable: true,
     total: 0,
     unread: 0,
+    owner: null,
+    ownerRoot: null,
   });
   const folders = [folder("INBOX", "inbox"), folder("Trash", "trash"), folder("Trash/Old", null), folder("Trashy", null)];
 

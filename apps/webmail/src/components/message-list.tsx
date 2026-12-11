@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { api, messageOf } from "@/lib/client/api";
-import { displayName, messageCount, shortDate, type ThreadRow } from "@/lib/client/format";
+import { displayName, folderLabel, messageCount, shortDate, type ThreadRow } from "@/lib/client/format";
 import type { Folder, MessageAction, MessageSummary, SearchQuery } from "@/lib/shared/types";
 import { folderIcon } from "./folder-rail";
 import { Avatar, Button, ConfirmDialog, cx, EmptyState, ErrorState, IconButton, InlineError, inputClass, Menu, useToast } from "./ui";
@@ -53,6 +53,8 @@ interface Props {
   onMenu: () => void;
   onCompose: () => void;
   onEmptied: () => void;
+  /** Another mailbox opened with read rights only: messages can be read and flagged, not moved or deleted. */
+  readOnly?: boolean;
 }
 
 function isSearching(search: SearchQuery): boolean {
@@ -200,10 +202,10 @@ export function MessageList({ searchInput, ...props }: Props) {
             <p className="mr-auto truncate text-sm font-semibold" aria-live="polite">
               {selectedRows.length} selected
             </p>
-            <IconButton label="Archive" shortcut="E" onClick={() => void props.onAct("archive", selectedMessages)} disabled={folder?.role === "archive"}>
+            <IconButton label="Archive" shortcut="E" onClick={() => void props.onAct("archive", selectedMessages)} disabled={folder?.role === "archive" || props.readOnly}>
               <Archive className="size-4" aria-hidden />
             </IconButton>
-            <IconButton label={folder?.role === "trash" ? "Delete for good" : "Delete"} shortcut="#" onClick={() => void props.onAct("delete", selectedMessages)}>
+            <IconButton label={folder?.role === "trash" ? "Delete for good" : "Delete"} shortcut="#" onClick={() => void props.onAct("delete", selectedMessages)} disabled={props.readOnly}>
               <Trash2 className="size-4" aria-hidden />
             </IconButton>
             {selectedRows.some((r) => r.unread) ? (
@@ -228,7 +230,7 @@ export function MessageList({ searchInput, ...props }: Props) {
               icon={<FolderInput className="size-4" aria-hidden />}
               items={moveTargets.map((f) => {
                 const Icon = folderIcon(f);
-                return { label: f.name, icon: <Icon className="size-4" aria-hidden />, onSelect: () => void props.onAct("move", selectedMessages, f.path) };
+                return { label: folderLabel(f), icon: <Icon className="size-4" aria-hidden />, onSelect: () => void props.onAct("move", selectedMessages, f.path), disabled: props.readOnly };
               })}
             />
             <IconButton label="Clear selection" onClick={() => props.onSelect(new Set())}>

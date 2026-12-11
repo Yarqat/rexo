@@ -54,6 +54,25 @@ import type {
   RecoveryCodesInput,
   ServiceStatus,
   SetupStatus,
+  // sharing
+  Delegate,
+  DelegateAddInput,
+  DelegateUpdateInput,
+  DeletedSharedMailbox,
+  Group,
+  GroupCreateInput,
+  GroupDetail,
+  GroupListParams,
+  GroupUpdateInput,
+  HeldMessage,
+  MemberAddInput,
+  MemberUpdateInput,
+  SharedMailbox,
+  SharedMailboxCreateInput,
+  SharedMailboxDetail,
+  SharedMailboxListParams,
+  SharedMailboxMember,
+  SharedMailboxUpdateInput,
 } from "./types";
 
 export * from "./types";
@@ -162,6 +181,53 @@ export function createApi(http: Http) {
       create: (input: ApiTokenCreateInput) => http.post<CreatedApiToken>("/api-tokens", { body: input }),
       remove: (tokenId: string) => http.delete<Ok>(`/api-tokens/${id(tokenId)}`),
     },
+
+    // --- sharing ---
+    /** Mailboxes nobody signs in to, reached by their members. Not listed under `mailboxes`. */
+    sharedMailboxes: {
+      list: (params?: SharedMailboxListParams) => http.get<Paged<SharedMailbox>>("/shared-mailboxes", { query: params }),
+      get: (sharedId: string) => http.get<SharedMailboxDetail>(`/shared-mailboxes/${id(sharedId)}`),
+      create: (input: SharedMailboxCreateInput) => http.post<SharedMailboxDetail>("/shared-mailboxes", { body: input }),
+      update: (sharedId: string, input: SharedMailboxUpdateInput) =>
+        http.patch<SharedMailboxDetail>(`/shared-mailboxes/${id(sharedId)}`, { body: input }),
+      /** The address goes; its mail stays on the server's disk, and the answer says where. */
+      remove: (sharedId: string) => http.delete<DeletedSharedMailbox>(`/shared-mailboxes/${id(sharedId)}`),
+      members: (sharedId: string) => http.get<{ items: SharedMailboxMember[] }>(`/shared-mailboxes/${id(sharedId)}/members`),
+      /** 409 `already_member` when the mailbox is already a member. */
+      addMember: (sharedId: string, input: MemberAddInput) =>
+        http.post<SharedMailboxMember>(`/shared-mailboxes/${id(sharedId)}/members`, { body: input }),
+      updateMember: (sharedId: string, mailboxId: string, input: MemberUpdateInput) =>
+        http.patch<SharedMailboxMember>(`/shared-mailboxes/${id(sharedId)}/members/${id(mailboxId)}`, { body: input }),
+      removeMember: (sharedId: string, mailboxId: string) =>
+        http.delete<Ok>(`/shared-mailboxes/${id(sharedId)}/members/${id(mailboxId)}`),
+    },
+
+    /** People who may read or send on behalf of a personal mailbox. */
+    delegates: {
+      list: (mailboxId: string) => http.get<{ items: Delegate[] }>(`/mailboxes/${id(mailboxId)}/delegates`),
+      add: (mailboxId: string, input: DelegateAddInput) =>
+        http.post<Delegate>(`/mailboxes/${id(mailboxId)}/delegates`, { body: input }),
+      update: (mailboxId: string, delegateId: string, input: DelegateUpdateInput) =>
+        http.patch<Delegate>(`/mailboxes/${id(mailboxId)}/delegates/${id(delegateId)}`, { body: input }),
+      remove: (mailboxId: string, delegateId: string) =>
+        http.delete<Ok>(`/mailboxes/${id(mailboxId)}/delegates/${id(delegateId)}`),
+    },
+
+    /** Group addresses (distribution lists) with sender rules and moderation. */
+    groups: {
+      list: (params?: GroupListParams) => http.get<Paged<Group>>("/groups", { query: params }),
+      get: (groupId: string) => http.get<GroupDetail>(`/groups/${id(groupId)}`),
+      create: (input: GroupCreateInput) => http.post<GroupDetail>("/groups", { body: input }),
+      /** Each list sent replaces the whole list. */
+      update: (groupId: string, input: GroupUpdateInput) => http.patch<GroupDetail>(`/groups/${id(groupId)}`, { body: input }),
+      remove: (groupId: string) => http.delete<Ok>(`/groups/${id(groupId)}`),
+      /** Messages waiting for a moderator. 502 `queue_unavailable` when Postfix cannot be reached. */
+      held: (groupId: string) => http.get<{ items: HeldMessage[] }>(`/groups/${id(groupId)}/held`),
+      release: (groupId: string, queueId: string) => http.post<Ok>(`/groups/${id(groupId)}/held/${id(queueId)}/release`),
+      /** Deletes the message. The sender is not told. */
+      decline: (groupId: string, queueId: string) => http.delete<Ok>(`/groups/${id(groupId)}/held/${id(queueId)}`),
+    },
+    // --- end sharing ---
 
     /** Owner only. Answers 502 `queue_unavailable` when Postfix cannot be reached. */
     queue: {

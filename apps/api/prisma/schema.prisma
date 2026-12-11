@@ -53,6 +53,8 @@ model Domain {
   dkimKeys     DkimKey[]
   dnsChecks    DnsCheck[]
   roles        AdminRole[]
+  // sharing
+  groups       DistributionGroup[]
 
   @@index([organizationId])
   @@map("domains")
@@ -79,6 +81,16 @@ model Mailbox {
   updatedAt     DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  // --- sharing ---
+  /// A shared mailbox (support@): nobody signs in to it; people reach it
+  /// through MailboxGrant rows.
+  shared           Boolean                      @default(false)
+  grantsGiven      MailboxGrant[]               @relation("GrantOwner")
+  grantsReceived   MailboxGrant[]               @relation("GrantGrantee")
+  groupMemberships DistributionGroupMember[]
+  groupModeratorOf DistributionGroupModerator[]
+  // --- end sharing ---
 
   @@unique([domainId, localPart])
   @@index([domainId])
@@ -274,4 +286,105 @@ model Event {
   @@index([createdAt])
   @@index([type])
   @@map("events")
+}
+
+// --- sharing: shared mailboxes, delegation, groups --------------------------
+
+/// Rights one mailbox has on another: a member of a shared mailbox, or a
+/// delegate of a personal one. Writing implies reading.
+model MailboxGrant {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  mailboxId       String   @map("mailbox_id") @db.Uuid
+  granteeId       String   @map("grantee_id") @db.Uuid
+  canRead         Boolean  @default(false) @map("can_read")
+  canWrite        Boolean  @default(false) @map("can_write")
+  canSendAs       Boolean  @default(false) @map("can_send_as")
+  canSendOnBehalf Boolean  @default(false) @map("can_send_on_behalf")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  mailbox Mailbox @relation("GrantOwner", fields: [mailboxId], references: [id], onDelete: Cascade)
+  grantee Mailbox @relation("GrantGrantee", fields: [granteeId], references: [id], onDelete: Cascade)
+
+  @@unique([mailboxId, granteeId])
+  @@index([granteeId])
+  @@map("mailbox_grants")
+}
+
+enum GroupSenderPolicy {
+  anyone
+  members
+  organization
+  list
+
+  @@map("group_sender_policy")
+}
+
+/// A group address (team@) that delivers to member mailboxes and nested groups.
+model DistributionGroup {
+  id           String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId     String            @map("domain_id") @db.Uuid
+  localPart    String            @map("local_part")
+  address      String            @unique
+  name         String            @default("")
+  senderPolicy GroupSenderPolicy @default(organization) @map("sender_policy")
+  moderated    Boolean           @default(false)
+  createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  domain     Domain                       @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  members    DistributionGroupMember[]    @relation("GroupMembers")
+  memberOf   DistributionGroupMember[]    @relation("NestedGroup")
+  senders    DistributionGroupSender[]
+  moderators DistributionGroupModerator[]
+
+  @@unique([domainId, localPart])
+  @@index([domainId])
+  @@map("distribution_groups")
+}
+
+/// Exactly one of memberMailboxId and memberGroupId is set.
+model DistributionGroupMember {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  groupId         String   @map("group_id") @db.Uuid
+  memberMailboxId String?  @map("member_mailbox_id") @db.Uuid
+  memberGroupId   String?  @map("member_group_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  group         DistributionGroup  @relation("GroupMembers", fields: [groupId], references: [id], onDelete: Cascade)
+  memberMailbox Mailbox?           @relation(fields: [memberMailboxId], references: [id], onDelete: Cascade)
+  memberGroup   DistributionGroup? @relation("NestedGroup", fields: [memberGroupId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, memberMailboxId])
+  @@unique([groupId, memberGroupId])
+  @@index([memberMailboxId])
+  @@index([memberGroupId])
+  @@map("distribution_group_members")
+}
+
+/// Allowed senders for policy `list`: a full address or "@domain".
+model DistributionGroupSender {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  groupId   String   @map("group_id") @db.Uuid
+  address   String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  group DistributionGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, address])
+  @@map("distribution_group_senders")
+}
+
+model DistributionGroupModerator {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  groupId   String   @map("group_id") @db.Uuid
+  mailboxId String   @map("mailbox_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  group   DistributionGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  mailbox Mailbox           @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, mailboxId])
+  @@index([mailboxId])
+  @@map("distribution_group_moderators")
 }

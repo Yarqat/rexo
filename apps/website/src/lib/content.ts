@@ -61,7 +61,7 @@ export const az: { letter: string; items: Feature[] }[] = [
   {
     letter: "G",
     items: [
-      { name: "Groups and distribution lists", body: "Team addresses with membership, moderation and a list of who may send to them.", phase: "v2" },
+      { name: "Groups and distribution lists", body: "Team addresses with membership, moderation and a list of who may send to them.", phase: "v1" },
     ],
   },
   {
@@ -145,7 +145,7 @@ export const az: { letter: string; items: Feature[] }[] = [
   {
     letter: "S",
     items: [
-      { name: "Shared mailboxes", body: "A support@ or sales@ inbox several people work from, with send-as rights and no shared password.", phase: "v2" },
+      { name: "Shared mailboxes", body: "A support@ or sales@ inbox several people work from, with send-as rights and no shared password.", phase: "v1" },
       { name: "Search", body: "Sender, subject, body, dates and attachment names, answered by the server so every device finds the same mail.", phase: "v1" },
       { name: "Snooze and send later", body: "Hide a message until Monday, or write now and deliver at nine. Scheduled mail can be cancelled.", phase: "later" },
     ],

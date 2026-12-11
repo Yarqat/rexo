@@ -22,7 +22,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import useSWR from "swr";
 import { ApiError, fetcher } from "@/lib/client/api";
-import { displayName, fileSize, fullDate, shortDate, type ComposeKind } from "@/lib/client/format";
+import { displayName, fileSize, folderLabel, fullDate, shortDate, type ComposeKind } from "@/lib/client/format";
 import { formatAddress } from "@/lib/shared/format";
 import { buildFrameDocument } from "@/lib/shared/frame";
 import type { Folder, FolderRole, MessageAction, MessageDetail, MessageSummary } from "@/lib/shared/types";
@@ -40,6 +40,8 @@ interface Props {
   onBack: () => void;
   onAct: (action: MessageAction, messages: MessageSummary[], target?: string) => Promise<void>;
   onCompose: (kind: ComposeKind, original?: MessageSummary) => void;
+  /** Another mailbox opened with read rights only: no moving or deleting. */
+  readOnly?: boolean;
 }
 
 export function Reader(props: Props) {
@@ -83,10 +85,10 @@ export function Reader(props: Props) {
         </IconButton>
         <span className="mr-auto truncate pl-1 text-sm text-muted md:hidden">{props.folderName}</span>
         <span className="mr-auto hidden md:block" />
-        <IconButton label="Archive" shortcut="E" disabled={here.length === 0 || props.folderRole === "archive"} onClick={() => void props.onAct("archive", here)}>
+        <IconButton label="Archive" shortcut="E" disabled={here.length === 0 || props.folderRole === "archive" || props.readOnly} onClick={() => void props.onAct("archive", here)}>
           <Archive className="size-4" aria-hidden />
         </IconButton>
-        <IconButton label={props.folderRole === "trash" ? "Delete for good" : "Delete"} shortcut="#" disabled={here.length === 0} onClick={() => void props.onAct("delete", here)}>
+        <IconButton label={props.folderRole === "trash" ? "Delete for good" : "Delete"} shortcut="#" disabled={here.length === 0 || props.readOnly} onClick={() => void props.onAct("delete", here)}>
           <Trash2 className="size-4" aria-hidden />
         </IconButton>
         <IconButton label="Mark as unread" shortcut="Shift+U" disabled={here.length === 0} onClick={() => void props.onAct("unread", last && last.folder === folder ? [last] : here.slice(-1))}>
@@ -96,11 +98,11 @@ export function Reader(props: Props) {
           <Star className={cx("size-4", flagged && "fill-sun text-sun")} aria-hidden />
         </IconButton>
         {props.folderRole === "junk" ? (
-          <IconButton label="Not junk: move to inbox" disabled={here.length === 0} onClick={() => void props.onAct("notjunk", here)}>
+          <IconButton label="Not junk: move to inbox" disabled={here.length === 0 || props.readOnly} onClick={() => void props.onAct("notjunk", here)}>
             <ShieldCheck className="size-4" aria-hidden />
           </IconButton>
         ) : (
-          <IconButton label="Report as junk" disabled={here.length === 0 || props.folderRole === "sent"} onClick={() => void props.onAct("junk", here)}>
+          <IconButton label="Report as junk" disabled={here.length === 0 || props.folderRole === "sent" || props.readOnly} onClick={() => void props.onAct("junk", here)}>
             <OctagonAlert className="size-4" aria-hidden />
           </IconButton>
         )}
@@ -110,7 +112,7 @@ export function Reader(props: Props) {
           icon={<FolderInput className="size-4" aria-hidden />}
           items={moveTargets.map((f) => {
             const Icon = folderIcon(f);
-            return { label: f.name, icon: <Icon className="size-4" aria-hidden />, onSelect: () => void props.onAct("move", here, f.path), disabled: here.length === 0 };
+            return { label: folderLabel(f), icon: <Icon className="size-4" aria-hidden />, onSelect: () => void props.onAct("move", here, f.path), disabled: here.length === 0 || props.readOnly };
           })}
         />
       </div>

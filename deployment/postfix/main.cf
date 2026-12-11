@@ -134,6 +134,7 @@ smtpd_sender_restrictions =
 smtpd_recipient_restrictions =
     reject_non_fqdn_recipient
     check_policy_service inet:dovecot-core:12340
+    $rexo_group_restrictions
 smtpd_data_restrictions =
     reject_unauth_pipelining
 
@@ -163,6 +164,7 @@ mua_relay_restrictions =
     reject
 mua_recipient_restrictions =
     reject_non_fqdn_recipient
+    $rexo_group_restrictions
 
 # --- Spam filtering and DKIM signing (Rspamd) -------------------------------
 
@@ -194,3 +196,17 @@ smtpd_junk_command_limit = 20
 
 # Keeps Postfix well inside the memory limit of a small server.
 default_process_limit = 50
+
+# --- sharing ---
+# Groups (team@example.org): who may send to them, and moderation. The group
+# policy service (group-policy.py, started by the entrypoint, listening on
+# this container's loopback only) answers REJECT for a sender the group does
+# not accept, HOLD for a message to a moderated group from anyone but a
+# moderator (it waits in Postfix's hold queue until a moderator releases or
+# declines it through the queue agent), and DUNNO otherwise. It reads the
+# mail_group_policies and mail_group_senders views. Used on port 25 and on
+# the submission ports (see the two recipient restriction lists above).
+# If the service cannot be asked, the sender is told to try again later
+# rather than the rule being skipped.
+rexo_group_restrictions =
+    check_policy_service { inet:127.0.0.1:10041, timeout=10s, default_action=DEFER_IF_PERMIT }

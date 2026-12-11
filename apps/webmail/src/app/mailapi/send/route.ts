@@ -3,12 +3,15 @@ import { buildMessage, sendMessage } from "@/lib/server/compose";
 import { authed, json, readJson, requireFolder, requireUid } from "@/lib/server/http";
 import { addFlags, appendMessage, deleteMessages, folderForRole } from "@/lib/server/imap";
 import { loadSettings } from "@/lib/server/settings";
+import { resolveIdentity } from "@/lib/server/sharing";
 import { deleteUpload } from "@/lib/server/uploads";
 
 export const POST = authed(async ({ request, session, imap }) => {
   const payload = await readJson<ComposePayload>(request, 5 * 1024 * 1024);
   const settings = await loadSettings(session.address);
-  const built = await buildMessage(session, settings, payload, { draft: false });
+  // Checked here, before anything is sent, against what the API allows this mailbox now.
+  const identity = await resolveIdentity(session.address, payload.from);
+  const built = await buildMessage(session, settings, payload, { draft: false, identity });
 
   await sendMessage(session, built);
 

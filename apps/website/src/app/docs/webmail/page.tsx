@@ -40,7 +40,10 @@ export default function Webmail() {
           ["Organising", "Archive, delete to Trash, move to a folder, star, mark read or unread, on one message or a selection. In Trash, Delete for good removes a message permanently, without asking."],
           ["Spam", "Report as junk moves a message to Junk; Not junk moves it back. Both teach the spam filter."],
           ["Search", "Searches the current folder on the server. More search options: from, to, subject, message text, dates, unread only, starred only."],
-          ["Settings", "Your name as people see it, a plain-text signature, theme (match device, light or dark), comfortable or compact list, and the settings for mail apps."],
+          ["Settings", "Your name as people see it, a plain-text signature, theme (match device, light or dark), comfortable or compact list, delegation, and the settings for mail apps."],
+          ["Shared mailboxes", "Shared mailboxes you are a member of, and colleagues' mailboxes delegated to you, appear in the folder list under their own name."],
+          ["Sending from", "When you may send from another address (an alias, a shared mailbox, or a colleague who made you a delegate), choose it in the From menu when writing. Only addresses you have been given appear there."],
+          ["Moderation", "If you moderate a group, Moderation lists the messages waiting for you, with Release and Decline."],
           ["Keyboard", <>Press <Mono key="k">?</Mono> for the shortcuts: J and K to move, C to write, R to reply, E to archive, / to search, G then I for the inbox, and more.</>],
           ["Phones", "One pane with a folder drawer on a phone, two on a tablet, three on a wide screen."],
         ]}
@@ -49,9 +52,24 @@ export default function Webmail() {
 
       <H3 id="not-yet">Not in webmail yet</H3>
       <P>
-        Changing your own password, choosing a different From address, contact suggestions, storage usage, filters and
+        Changing your own password, contact suggestions, storage usage, filters and
         rules, vacation replies, forwarding, calendar and contacts are not in this release. Vacation replies,
         forwarding, filters, calendar and contacts are planned for a later release.
+      </P>
+
+      {/* sharing */}
+      <H2 id="shared">Shared mailboxes and delegation</H2>
+      <P>
+        A shared mailbox such as <Mono>support@example.org</Mono> appears in your folder list once an administrator
+        makes you a member. What you can do in it depends on your rights: Read lets you open and mark messages, Write
+        also lets you move and delete them, and Send as or Send on behalf adds the address to your From menu. With Send
+        on behalf, recipients see your name as well as the shared address.
+      </P>
+      <P>
+        To let a colleague read your mailbox or send on your behalf, open <strong>Settings</strong>,{" "}
+        <strong>Delegation</strong>, type their address and tick what they may do. Only mailboxes in your
+        organisation can be chosen. See <A href="/docs/sharing">Shared mailboxes and groups</A> for the details,
+        including how these mailboxes appear in phone and desktop mail apps.
       </P>
 
       <H2 id="apps">Mail app settings</H2>
@@ -127,7 +145,7 @@ export default function Webmail() {
         items={[
           "Each mailbox can send a burst of up to 100 messages, then about 200 an hour. A message over the limit is held back with a temporary error, and the mail app tries again later, so nothing is lost.",
           "A message can be up to 25 MB, attachments included after encoding.",
-          "You can send from the mailbox's own address, or from an alias that delivers straight to the mailbox. Other From addresses are refused.",
+          "You can send from the mailbox's own address, from an alias that delivers straight to the mailbox, and from shared or delegated mailboxes you have Send as or Send on behalf for. Other From addresses are refused.",
           "A domain must be verified before its mailboxes can send.",
         ]}
       />

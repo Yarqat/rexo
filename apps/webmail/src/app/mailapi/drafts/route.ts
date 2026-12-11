@@ -32,6 +32,7 @@ export const GET = authed(async ({ url, session, imap }) => {
     uploads,
     inReplyTo: message.inReplyTo,
     references: message.references,
+    from: saved?.from ?? "",
   };
   return json(state);
 });

@@ -9,6 +9,8 @@ import { buildMessage, DRAFT_HEADER, parseDraftHeader, sendMessage } from "@/lib
 import { HttpError } from "@/lib/server/errors";
 import { imageProxyUrl, isValidImageSignature } from "@/lib/server/message-view";
 import { readHeader } from "@/lib/server/mime";
+import { listIdentities, resolveIdentity } from "@/lib/server/sharing";
+import type { Identity } from "@/lib/shared/sharing";
 import { deleteUpload, getUpload, readUpload, saveUploadBuffer, saveUploadStream } from "@/lib/server/uploads";
 import { TEST_SECRET } from "./helpers/redis";
 
@@ -119,7 +121,7 @@ describe("buildMessage", () => {
     const built = await buildMessage(session, settings, payload({ to: "lukas@example.com, mei@", bcc: "", subject: "" }), { draft: true });
     expect(built.recipients).toEqual(["lukas@example.com"]);
     const saved = parseDraftHeader(readHeader(headersOf(built.stored), DRAFT_HEADER));
-    expect(saved).toEqual({ to: "lukas@example.com, mei@", cc: "", bcc: "", format: "text" });
+    expect(saved).toEqual({ to: "lukas@example.com, mei@", cc: "", bcc: "", format: "text", from: "" });
     expect(parseDraftHeader("not base64 json")).toBeNull();
   });
 });
@@ -293,5 +295,95 @@ describe("sendMessage", () => {
     smtp = null;
     const built = await buildMessage(session, settings, payload(), { draft: false });
     await expect(sendMessage(session, built)).rejects.toMatchObject({ status: 503 });
+  });
+});
+
+/* --------------------- Sending from another address (shared mailboxes, delegation) --------------------- */
+
+describe("sending from another address", () => {
+  let smtp: Awaited<ReturnType<typeof startSmtp>> | null = null;
+
+  async function use() {
+    smtp = await startSmtp();
+    process.env.SMTP_HOST = "127.0.0.1";
+    process.env.SMTP_PORT = String(smtp.port);
+    process.env.SMTP_TLS_ALLOW_SELF_SIGNED = "true";
+    return smtp;
+  }
+
+  afterEach(async () => {
+    await smtp?.stop();
+    smtp = null;
+  });
+
+  // What the API answers for hana: her own address, an alias, a shared mailbox she
+  // may send as, and a colleague's mailbox she may send on behalf of.
+  const identities = async (): Promise<Identity[]> => [
+    { address: "hana@example.org", displayName: "", kind: "own" },
+    { address: "sales@example.org", displayName: "", kind: "alias" },
+    { address: "support@example.org", displayName: "Example Support", kind: "send_as" },
+    { address: "boss@example.org", displayName: "Bea Boss", kind: "on_behalf" },
+  ];
+
+  it("sends as a shared mailbox: its address in From and as the envelope sender, no Sender header", async () => {
+    const server = await use();
+    const identity = await resolveIdentity(session.address, "Support@Example.org", identities);
+    expect(identity).toEqual({ address: "support@example.org", displayName: "Example Support", onBehalf: false });
+    const built = await buildMessage(session, settings, payload(), { draft: false, identity });
+    expect(readHeader(headersOf(built.wire), "from")).toBe("Example Support <support@example.org>");
+    expect(readHeader(headersOf(built.wire), "sender")).toBe("");
+
+    await sendMessage(session, built);
+    // Signed in as hana; Postfix accepts the envelope sender only because mail_sender_logins lists it for her.
+    expect(server.received[0]).toMatchObject({ user: "hana@example.org", from: "support@example.org" });
+  });
+
+  it("sends on behalf: the mailbox in From, the person in Sender, the mailbox as envelope sender", async () => {
+    const server = await use();
+    const identity = await resolveIdentity(session.address, "boss@example.org", identities);
+    expect(identity.onBehalf).toBe(true);
+    const built = await buildMessage(session, settings, payload(), { draft: false, identity });
+    const head = headersOf(built.wire);
+    expect(readHeader(head, "from")).toBe("Bea Boss <boss@example.org>");
+    expect(readHeader(head, "sender")).toBe("Hana Novak <hana@example.org>");
+
+    await sendMessage(session, built);
+    expect(server.received[0]).toMatchObject({ user: "hana@example.org", from: "boss@example.org" });
+    expect(server.received[0]!.data).toContain("Sender: Hana Novak <hana@example.org>");
+  });
+
+  it("keeps the person's own name on an alias", async () => {
+    const identity = await resolveIdentity(session.address, "sales@example.org", identities);
+    const built = await buildMessage(session, settings, payload(), { draft: false, identity });
+    expect(readHeader(headersOf(built.wire), "from")).toBe("Hana Novak <sales@example.org>");
+    expect(built.from).toBe("sales@example.org");
+  });
+
+  it("refuses an address the API does not list, whatever the browser sent", async () => {
+    await expect(resolveIdentity(session.address, "ceo@example.org", identities)).rejects.toMatchObject({ status: 403, code: "from_not_allowed", fields: { from: expect.any(String) } });
+    // "own" is never a way to name somebody else.
+    const sneaky = async (): Promise<Identity[]> => [{ address: "ceo@example.org", displayName: "", kind: "own" }];
+    await expect(resolveIdentity(session.address, "ceo@example.org", sneaky)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("sends from the person's own address without asking the API, and says so when it cannot check another", async () => {
+    const down = async (): Promise<Identity[]> => {
+      throw new Error("API down");
+    };
+    await expect(resolveIdentity(session.address, "", down)).resolves.toEqual({ address: "hana@example.org", displayName: "", onBehalf: false });
+    await expect(resolveIdentity(session.address, "HANA@example.org", down)).resolves.toMatchObject({ address: "hana@example.org", onBehalf: false });
+    await expect(resolveIdentity(session.address, "support@example.org", down)).rejects.toMatchObject({ status: 503, code: "identities_unavailable" });
+  });
+
+  it("offers the own address first, once, and only that when the API is away", async () => {
+    const list = await listIdentities(session.address, async () => [...(await identities()), { address: "support@example.org", displayName: "Again", kind: "send_as" }]);
+    expect(list.map((i) => `${i.kind}:${i.address}`)).toEqual(["own:hana@example.org", "alias:sales@example.org", "send_as:support@example.org", "on_behalf:boss@example.org"]);
+    expect(await listIdentities(session.address, async () => Promise.reject(new Error("down")))).toEqual([{ address: "hana@example.org", displayName: "", kind: "own" }]);
+  });
+
+  it("remembers the chosen address in a draft without sending as it", async () => {
+    const built = await buildMessage(session, settings, payload({ from: "support@example.org" }), { draft: true });
+    expect(readHeader(headersOf(built.stored), "from")).toBe("Hana Novak <hana@example.org>");
+    expect(parseDraftHeader(readHeader(headersOf(built.stored), DRAFT_HEADER))?.from).toBe("support@example.org");
   });
 });

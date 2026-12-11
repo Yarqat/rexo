@@ -17,6 +17,13 @@ export interface Folder {
   selectable: boolean;
   total: number;
   unread: number;
+  /**
+   * Set for folders of another mailbox this person can open (a shared
+   * mailbox or a colleague's): that mailbox's address. Null for their own.
+   */
+  owner: string | null;
+  /** For those folders: the container holding that mailbox's folders, e.g. "Shared/support@example.org". */
+  ownerRoot: string | null;
 }
 
 export interface MessageFlags {
@@ -134,6 +141,8 @@ export interface ComposePayload {
   html: string;
   text: string;
   uploads: string[];
+  /** The address to send from. Checked on the server against what the mailbox may use; empty means its own. */
+  from?: string;
   inReplyTo?: string;
   references?: string[];
   /** The draft this message replaces, removed after a save or send. */
@@ -153,6 +162,8 @@ export interface DraftState {
   uploads: UploadInfo[];
   inReplyTo: string;
   references: string[];
+  /** The From address chosen when the draft was saved; empty for the mailbox's own. */
+  from?: string;
 }
 
 export type MessageAction =

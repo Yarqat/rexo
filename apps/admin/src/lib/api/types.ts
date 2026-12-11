@@ -431,3 +431,177 @@ export interface Overview {
   /** The whole server's queue, never limited to an organisation. Null when the caller is not the owner or the queue cannot be reached. */
   queueSize: number | null;
 }
+
+/* --- sharing: shared mailboxes, delegation, groups (apps/api/src/sharing/sharing.dto.ts) --- */
+
+/** What a person may do with a shared mailbox or someone else's mailbox. */
+export interface Rights {
+  /** Open the mailbox, read messages, mark them read or unread and flag them. */
+  read: boolean;
+  /** Move and delete messages, and manage folders. Needs `read`. */
+  write: boolean;
+  /** Send with the mailbox's address in From. */
+  sendAs: boolean;
+  /** Send with the mailbox's address in From and the person's own in Sender. */
+  sendOnBehalf: boolean;
+}
+
+export interface SharedMailbox {
+  id: string;
+  domainId: string;
+  organizationId: string;
+  address: string;
+  localPart: string;
+  displayName: string;
+  /** 0 means no limit. */
+  quotaMb: number;
+  /** Null when not known; never means empty. */
+  usedMb: number | null;
+  /** False stops every member sending from it. Mail still arrives. */
+  canSend: boolean;
+  memberCount: number;
+  createdAt: string;
+}
+
+export interface SharedMailboxMember {
+  /** The member's own mailbox. */
+  mailboxId: string;
+  address: string;
+  displayName: string;
+  rights: Rights;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SharedMailboxDetail extends SharedMailbox {
+  members: SharedMailboxMember[];
+}
+
+export type SharedMailboxListParams = MailboxListParams;
+
+export interface SharedMailboxCreateInput {
+  domainId: string;
+  localPart: string;
+  displayName?: string;
+  /** Defaults to the domain's default. */
+  quotaMb?: number;
+}
+
+export interface SharedMailboxUpdateInput {
+  displayName?: string;
+  quotaMb?: number;
+  canSend?: boolean;
+}
+
+export interface MemberAddInput extends Partial<Rights> {
+  /** A mailbox in the same organisation. */
+  address: string;
+}
+
+export type MemberUpdateInput = Partial<Rights>;
+
+/** Deleting a shared mailbox never deletes its mail. */
+export type DeletedSharedMailbox = DeletedMailbox;
+
+export interface Delegate {
+  /** The delegate's own mailbox. */
+  mailboxId: string;
+  address: string;
+  displayName: string;
+  read: boolean;
+  sendOnBehalf: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DelegateAddInput {
+  address: string;
+  read?: boolean;
+  sendOnBehalf?: boolean;
+}
+
+export interface DelegateUpdateInput {
+  read?: boolean;
+  sendOnBehalf?: boolean;
+}
+
+/**
+ * anyone: everyone, including people outside. members: the group's members.
+ * organization: any mailbox in the organisation. list: only `allowedSenders`.
+ * Moderators may always send.
+ */
+export type SenderPolicy = "anyone" | "members" | "organization" | "list";
+
+export interface Group {
+  id: string;
+  domainId: string;
+  organizationId: string;
+  address: string;
+  localPart: string;
+  name: string;
+  senderPolicy: SenderPolicy;
+  moderated: boolean;
+  memberCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface GroupMember {
+  kind: "mailbox" | "group";
+  /** The mailbox's or the nested group's id. */
+  id: string;
+  address: string;
+  name: string;
+}
+
+export interface GroupModerator {
+  mailboxId: string;
+  address: string;
+  displayName: string;
+}
+
+export interface GroupDetail extends Group {
+  members: GroupMember[];
+  /** Full addresses, or "@example.com" for a whole domain. */
+  allowedSenders: string[];
+  moderators: GroupModerator[];
+}
+
+export type GroupListParams = MailboxListParams;
+
+export interface GroupCreateInput {
+  domainId: string;
+  localPart: string;
+  name?: string;
+  senderPolicy?: SenderPolicy;
+  moderated?: boolean;
+  members?: string[];
+  allowedSenders?: string[];
+  moderators?: string[];
+}
+
+/** Each list given replaces the whole list. */
+export interface GroupUpdateInput {
+  name?: string;
+  senderPolicy?: SenderPolicy;
+  moderated?: boolean;
+  members?: string[];
+  allowedSenders?: string[];
+  moderators?: string[];
+}
+
+/** A message to a moderated group, waiting in the mail queue for a moderator. */
+export interface HeldMessage {
+  /** Postfix queue id. */
+  id: string;
+  groupId: string;
+  groupAddress: string;
+  /** Envelope sender; empty for bounces. */
+  sender: string;
+  /** The From header as the sender wrote it. */
+  from: string;
+  subject: string;
+  /** Bytes. */
+  size: number;
+  arrivedAt: string | null;
+}
