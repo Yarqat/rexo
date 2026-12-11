@@ -16,6 +16,51 @@ const OFFLINE = "The server could not be reached. Check your connection and try 
 
 let csrfToken = "";
 
+const ACCOUNT_KEY = "rexo-account";
+let account: string | null = null;
+
+/**
+ * The mailbox this tab works on, when several are signed in. Kept per tab
+ * (sessionStorage), and sent with every request as `X-Rexo-Account`, so
+ * switching in one tab does not move another tab to a different mailbox.
+ */
+export function activeAccount(): string {
+  if (account === null) {
+    try {
+      account = typeof window === "undefined" ? "" : (sessionStorage.getItem(ACCOUNT_KEY) ?? "");
+    } catch {
+      account = "";
+    }
+  }
+  return account;
+}
+
+export function setActiveAccount(address: string): void {
+  account = address;
+  try {
+    if (address) sessionStorage.setItem(ACCOUNT_KEY, address);
+    else sessionStorage.removeItem(ACCOUNT_KEY);
+  } catch {
+    // Without storage the choice lasts until the page is reloaded.
+  }
+}
+
+/** Headers every request to `/mailapi` carries. */
+export function accountHeaders(): Record<string, string> {
+  const a = activeAccount();
+  return a ? { "x-rexo-account": a } : {};
+}
+
+/**
+ * Adds `account=` to a `/mailapi` address used where no header can be sent:
+ * picture sources, attachment links and downloads.
+ */
+export function withAccount(url: string): string {
+  const a = activeAccount();
+  if (!a || !url.startsWith("/mailapi/")) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}account=${encodeURIComponent(a)}`;
+}
+
 /** Called once the session is known; every later change request carries the token. */
 export function setCsrfToken(token: string): void {
   csrfToken = token;
@@ -39,9 +84,9 @@ async function parseError(response: Response): Promise<ApiError> {
   return new ApiError(response.status, "unexpected", "The server gave an unexpected answer. Try again in a moment.");
 }
 
-export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}, retried = false): Promise<T> {
   const method = init.method ?? "GET";
-  const headers: Record<string, string> = { accept: "application/json" };
+  const headers: Record<string, string> = { accept: "application/json", ...accountHeaders() };
   if (method !== "GET") headers["x-rexo-csrf"] = csrfToken;
   if (init.body !== undefined) headers["content-type"] = "application/json";
 
@@ -59,6 +104,11 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   }
   if (!response.ok) {
     const error = await parseError(response);
+    // This tab's mailbox was signed out elsewhere: fall back to the browser's active one and ask again.
+    if (error.status === 401 && error.code === "account_signed_out" && activeAccount() && !retried) {
+      setActiveAccount("");
+      return api<T>(path, init, true);
+    }
     if (error.status === 401 && error.code === "signed_out") toLogin();
     throw error;
   }
@@ -79,6 +129,7 @@ export function uploadFile(file: File, onProgress: (fraction: number) => void): 
   const promise = new Promise<UploadInfo>((resolve, reject) => {
     xhr.open("PUT", `/mailapi/uploads?filename=${encodeURIComponent(file.name)}`);
     xhr.setRequestHeader("x-rexo-csrf", csrfToken);
+    for (const [name, value] of Object.entries(accountHeaders())) xhr.setRequestHeader(name, value);
     xhr.setRequestHeader("content-type", file.type || "application/octet-stream");
     xhr.responseType = "json";
     xhr.upload.onprogress = (event) => {

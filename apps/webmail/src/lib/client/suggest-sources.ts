@@ -1,4 +1,5 @@
 import { mergeSuggestions } from "@/lib/shared/suggest";
+import { accountHeaders } from "./api";
 import type { ContactSuggestion } from "@/lib/shared/types";
 
 /**
@@ -27,7 +28,7 @@ export function cleanEntries(value: unknown): ContactSuggestion[] {
 }
 
 async function getJson(url: string, signal: AbortSignal): Promise<{ status: number; body: unknown }> {
-  const response = await fetch(url, { headers: { accept: "application/json" }, credentials: "same-origin", cache: "no-store", signal });
+  const response = await fetch(url, { headers: { accept: "application/json", ...accountHeaders() }, credentials: "same-origin", cache: "no-store", signal });
   if (!response.ok) return { status: response.status, body: null };
   return { status: response.status, body: await response.json().catch(() => null) };
 }
@@ -75,5 +76,5 @@ export async function fetchSuggestions(query: string, signal: AbortSignal, exclu
 
 /** Asks the history index to bring itself up to date, so the first letters typed get answers quickly. */
 export function warmSuggestions(): void {
-  void fetch("/mailapi/suggest?q=", { credentials: "same-origin", cache: "no-store" }).catch(() => {});
+  void fetch("/mailapi/suggest?q=", { headers: accountHeaders(), credentials: "same-origin", cache: "no-store" }).catch(() => {});
 }

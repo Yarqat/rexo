@@ -49,6 +49,11 @@ export interface MessageSummary {
   flags: MessageFlags;
   preview: string;
   hasAttachments: boolean;
+  labels?: string[];          // label ids (see §3)
+  isNewsletter?: boolean;     // has a List-Unsubscribe or List-Id header
+  snoozedUntil?: string;      // ISO, only in the Snoozed folder
+  pinned?: boolean;
+  hasNote?: boolean;
 }
 
 export interface MessageList {
@@ -79,6 +84,10 @@ export interface MessageDetail extends MessageSummary {
   hasRemoteImages: boolean;
   /** True when those images are included (through the proxy) in `html`. */
   remoteImagesLoaded: boolean;
+  unsubscribe?: { method: "one-click" | "mailto" | "link" };
+  auth?: { dkim: "pass" | "fail" | "none"; spf: "pass" | "fail" | "softfail" | "none"; dmarc: "pass" | "fail" | "none"; domain?: string };
+  senderWarning?: "name-looks-like-other-address" | "lookalike-domain" | "auth-failed" | "first-time-sender";
+  remoteImages?: { count: number; trackers: number; loaded: boolean };
 }
 
 export interface SearchQuery {
@@ -108,6 +117,8 @@ export interface Settings {
   density: Density;
   /** Absent in settings saved before undo send existed; read as the default. */
   undoSendSeconds?: UndoSendDelay;
+  trustedImageSenders?: string[];
+  trackingDefault?: { opens: boolean; clicks: boolean };
 }
 
 export interface ServerInfo {
@@ -123,6 +134,7 @@ export interface SessionInfo {
   settings: Settings;
   mailApp: ServerInfo;
   maxAttachmentBytes: number;
+  trackingAllowed?: { opens: boolean; clicks: boolean };
 }
 
 /** The signed-in mailbox's storage use, from IMAP QUOTA. Absent when the server sets no limit. */
@@ -161,6 +173,10 @@ export interface ComposePayload {
   readReceipt?: boolean;
   /** Add the opt-in "opened" signal (formatted messages only). */
   readSignal?: boolean;
+  sendAt?: string;
+  remindIfNoReplyDays?: 1 | 2 | 3 | 5 | 7 | 14;
+  trackOpens?: boolean;
+  trackClicks?: boolean;
 }
 
 export interface DraftState {
@@ -190,7 +206,11 @@ export type MessageAction =
   | "junk"
   | "notjunk"
   | "move"
-  | "copy";
+  | "copy"
+  | "label"
+  | "unlabel"
+  | "pin"
+  | "unpin";
 
 /* ------------------------------ Undo send ------------------------------- */
 
@@ -242,6 +262,10 @@ export interface ContactSuggestion {
   /** Higher is more likely; only comparable within one response. */
   score?: number;
 }
+
+/* -------------------------------- Labels -------------------------------- */
+
+export type LabelColor = "blue" | "violet" | "mint" | "sun" | "sky" | "pink" | "orange" | "slate";
 
 export interface ApiErrorBody {
   error: { code: string; message: string; fields?: Record<string, string> };

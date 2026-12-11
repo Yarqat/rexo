@@ -174,6 +174,10 @@ export interface ThreadRow {
   unread: boolean;
   flagged: boolean;
   hasAttachments: boolean;
+  pinned: boolean;
+  hasNote: boolean;
+  /** Label ids on any message in the conversation. */
+  labels: string[];
 }
 
 /** Groups one page of messages into conversations, keeping the order of the newest message of each. */
@@ -187,9 +191,31 @@ export function groupThreads(items: MessageSummary[]): ThreadRow[] {
       row.unread ||= !item.flags.seen;
       row.flagged ||= item.flags.flagged;
       row.hasAttachments ||= item.hasAttachments;
+      row.pinned ||= item.pinned === true;
+      row.hasNote ||= item.hasNote === true;
+      for (const l of item.labels ?? []) if (!row.labels.includes(l)) row.labels.push(l);
     } else {
-      rows.set(id, { id, messages: [item], latest: item, unread: !item.flags.seen, flagged: item.flags.flagged, hasAttachments: item.hasAttachments });
+      rows.set(id, {
+        id,
+        messages: [item],
+        latest: item,
+        unread: !item.flags.seen,
+        flagged: item.flags.flagged,
+        hasAttachments: item.hasAttachments,
+        pinned: item.pinned === true,
+        hasNote: item.hasNote === true,
+        labels: [...(item.labels ?? [])],
+      });
     }
   }
   return [...rows.values()];
+}
+
+/** The date in a list row: short and relative, or always the full date and time. */
+export function listDate(iso: string, mode: "relative" | "absolute", now = new Date()): string {
+  if (mode === "relative") return shortDate(iso, now);
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleString(undefined, { day: "numeric", month: "short", year: d.getFullYear() === now.getFullYear() ? undefined : "numeric", hour: "2-digit", minute: "2-digit" });
 }

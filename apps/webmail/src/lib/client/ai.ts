@@ -1,6 +1,6 @@
 import type { ApiErrorBody } from "@/lib/shared/types";
 import { createEventReader, type DraftBody, type DraftEvent } from "@/lib/shared/ai-text";
-import { ApiError } from "./api";
+import { accountHeaders, ApiError } from "./api";
 
 export type DoneEvent = Extract<DraftEvent, { type: "done" }>;
 
@@ -19,7 +19,7 @@ export async function streamDraft(
   try {
     response = await doFetch("/mailapi/ai/draft", {
       method: "POST",
-      headers: { accept: "application/x-ndjson, application/json", "content-type": "application/json", "x-rexo-csrf": csrf },
+      headers: { ...accountHeaders(), accept: "application/x-ndjson, application/json", "content-type": "application/json", "x-rexo-csrf": csrf },
       body: JSON.stringify(body),
       credentials: "same-origin",
       cache: "no-store",
