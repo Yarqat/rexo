@@ -106,6 +106,12 @@ services:
       # relay (deployment/postfix/mailops-agent.py), and the resolver.
       REXO_MAILOPS_AGENT_URL: http://postfix:8026
       REXO_RESOLVER_ADDR: ${REXO_RESOLVER_NET:-10.201.53}.53:53
+      # --- migration-backup-release: the migration agent in the Dovecot
+      # container and the backup agent, each on its own private network.
+      REXO_MIGRATION_AGENT_URL: http://dovecot-migrate:8028
+      REXO_MIGRATION_AGENT_TOKEN: ${REXO_MIGRATION_AGENT_TOKEN:?Set REXO_MIGRATION_AGENT_TOKEN in /opt/rexo/.env}
+      REXO_BACKUP_AGENT_URL: http://backup-agent:8027
+      REXO_BACKUP_AGENT_TOKEN: ${REXO_BACKUP_AGENT_TOKEN:?Set REXO_BACKUP_AGENT_TOKEN in /opt/rexo/.env}
     volumes:
       - dkim:/var/lib/rexo/dkim
       # Mailbox storage usage, written by Dovecot.
@@ -121,6 +127,9 @@ services:
       dns: {}
       # campaigns: hands campaign mail to postfix-campaigns:2525.
       campaigns: {}
+      # --- migration-backup-release
+      migratectl: {}
+      backupctl: {}
     # mail-ops: names that are not containers are looked up by the local
     # resolver instead of the host's (see the unbound service).
     dns:
@@ -310,6 +319,8 @@ services:
       REXO_HOSTNAME: ${REXO_HOSTNAME:?Set REXO_HOSTNAME in /opt/rexo/.env}
       REXO_DB_MAIL_PASSWORD: ${REXO_DB_MAIL_PASSWORD:?Set REXO_DB_MAIL_PASSWORD in /opt/rexo/.env}
       RSPAMD_CONTROLLER_PASSWORD: ${RSPAMD_CONTROLLER_PASSWORD:?Set RSPAMD_CONTROLLER_PASSWORD in /opt/rexo/.env}
+      # --- migration-backup-release: the migration agent (migration-agent.py).
+      REXO_MIGRATION_AGENT_TOKEN: ${REXO_MIGRATION_AGENT_TOKEN:?Set REXO_MIGRATION_AGENT_TOKEN in /opt/rexo/.env}
     ports:
       - "0.0.0.0:993:993"
       - "0.0.0.0:4190:4190"
@@ -318,6 +329,9 @@ services:
       - caddy_data:/caddy:ro
       # Quota figures for the admin panel, written every five minutes.
       - usage:/var/lib/rexo/usage
+      # --- migration-backup-release: mailboxes restored from a remote backup
+      # by the backup service, imported from here into a new folder.
+      - restore:/var/lib/rexo/restore
     networks:
       rexo: {}
       # LMTP (24), sign-in (12345) and quota-status (12340) listen only on
@@ -330,6 +344,10 @@ services:
       # 12346, which listens only on this network's address.
       davauth:
         aliases: [dovecot-dav]
+      # --- migration-backup-release: the migration agent listens only on
+      # this network's address, which only the API shares.
+      migratectl:
+        aliases: [dovecot-migrate]
     depends_on:
       postgres:
         condition: service_healthy
@@ -557,6 +575,61 @@ services:
       start_period: 10s
     logging: *logging
 
+  # --- migration-backup-release: encrypted remote backups (restic) --------
+  backup:
+    build:
+      context: ./backup
+    restart: unless-stopped
+    cap_drop: [NET_RAW]
+    init: true
+    environment:
+      REXO_HOSTNAME: ${REXO_HOSTNAME:?Set REXO_HOSTNAME in /opt/rexo/.env}
+      REXO_BACKUP_AGENT_TOKEN: ${REXO_BACKUP_AGENT_TOKEN:?Set REXO_BACKUP_AGENT_TOKEN in /opt/rexo/.env}
+      # pg_dump connects as the database's owner role.
+      REXO_DB_APP_PASSWORD: ${REXO_DB_APP_PASSWORD:?Set REXO_DB_APP_PASSWORD in /opt/rexo/.env}
+      # Written into each (encrypted) snapshot: the database's stored
+      # secrets cannot be read on a new server without it.
+      REXO_SECRET_KEY: ${REXO_SECRET_KEY:?Set REXO_SECRET_KEY in /opt/rexo/.env}
+    volumes:
+      # The one list of volumes that remote backups save. Everything mounted
+      # under /volumes is saved, read-only; `rexo restore --from-remote`
+      # writes each one back into the volume of the same name. To save
+      # another volume, mount it here as /volumes/<name>:ro.
+      # Everything else is in the database (which the agent dumps itself) or
+      # is rebuilt from it at start: mail-ops' relay and held-mail maps,
+      # sharing's ACL files, mail-rules' settings, campaigns. Logs, the
+      # storage usage figures and caches are not worth keeping.
+      - maildata:/volumes/maildata:ro
+      - dkim:/volumes/dkim:ro
+      # workspace: everyone's calendars and address books (Radicale).
+      - dav:/volumes/dav:ro
+      # Not saved: restic's cache, and the scratch space for single-mailbox restores.
+      - backup_cache:/var/cache/rexo-backup
+      - restore:/restore
+    networks:
+      # Reaches PostgreSQL and the storage provider (internet).
+      rexo: {}
+      # The agent listens only on this network's address; only the API shares it.
+      backupctl:
+        aliases: [backup-agent]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 768m
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - "import socket,urllib.request; urllib.request.urlopen('http://%s:8027/health' % socket.gethostbyname('backup-agent'), timeout=4)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    logging: *logging
+
 networks:
   rexo:
     name: rexo_internal
@@ -624,6 +697,17 @@ networks:
       config:
         - subnet: 10.254.254.248/29
 
+  # --- migration-backup-release: API to the migration agent, and API to the
+  # backup agent. Nothing else is attached; no route outside.
+  migratectl:
+    name: rexo_migratectl
+    driver: bridge
+    internal: true
+  backupctl:
+    name: rexo_backupctl
+    driver: bridge
+    internal: true
+
 volumes:
   pgdata:
     name: rexo_pgdata
@@ -658,3 +742,8 @@ volumes:
     name: rexo_mailops_maps
   mailops_postfix:
     name: rexo_mailops_postfix
+  # --- migration-backup-release
+  backup_cache:
+    name: rexo_backup_cache
+  restore:
+    name: rexo_restore

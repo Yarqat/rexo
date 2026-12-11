@@ -101,6 +101,22 @@ trap 'stop_all; exit 0' TERM INT
 /usr/local/bin/rexo-tls-sync watch doveadm reload &
 pids+=("$!")
 
+# --- migration-backup-release: the migration agent ---------------------------
+# Lets the API copy mail in from other providers and import restored
+# mailboxes (see migration-agent.py). Restarted if it stops, so a crash in it
+# never takes IMAP and delivery down with it. Off when no token is set.
+if [[ -n "${REXO_MIGRATION_AGENT_TOKEN:-}" ]]; then
+  (
+    while true; do
+      /usr/local/bin/rexo-migration-agent || true
+      sleep 10
+    done
+  ) &
+  pids+=("$!")
+else
+  log "REXO_MIGRATION_AGENT_TOKEN is not set; moving mail in from other providers is unavailable"
+fi
+
 # --- Storage usage for the admin panel ------------------------------------------
 
 # Every five minutes, write Dovecot's own quota figures for every mailbox to

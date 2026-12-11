@@ -30,7 +30,9 @@ RUN set -eux; \
         ca-certificates \
         openssl \
         # sharing: psql for the ACL sync loop (reads the mail_acl view)
-        postgresql-client; \
+        postgresql-client \
+        # migration-backup-release: the migration agent
+        python3; \
     rm -rf /var/lib/apt/lists/*; \
     rm -rf /etc/dovecot/conf.d /etc/dovecot/dovecot.conf
 
@@ -43,19 +45,24 @@ COPY entrypoint.sh /usr/local/bin/rexo-dovecot-entrypoint
 COPY tls-sync.sh /usr/local/bin/rexo-tls-sync
 # sharing: writes dovecot-acl files from the mail_acl view
 COPY sharing-sync.sh /usr/local/bin/rexo-sharing-sync
+# --- migration-backup-release: the agent that copies mail in from other
+# providers and imports mailboxes restored from remote backups.
+COPY migration-agent.py /usr/local/bin/rexo-migration-agent
 
 RUN set -eux; \
     chmod 644 /etc/dovecot/dovecot.conf /etc/dovecot/sieve/*.sieve /etc/dovecot/conf.d/*.conf; \
     chmod 755 /etc/dovecot/conf.d; \
     chmod 755 /etc/dovecot/sieve /usr/local/lib/rexo/sieve-pipe /usr/local/lib/rexo/sieve-pipe/rspamd-learn; \
-    chmod 755 /usr/local/bin/rexo-dovecot-entrypoint /usr/local/bin/rexo-tls-sync /usr/local/bin/rexo-sharing-sync; \
+    chmod 755 /usr/local/bin/rexo-dovecot-entrypoint /usr/local/bin/rexo-tls-sync /usr/local/bin/rexo-sharing-sync /usr/local/bin/rexo-migration-agent; \
+    mkdir -p /var/lib/rexo/restore; \
     mkdir -p /etc/rexo/tls /var/vmail; \
     chown vmail:vmail /var/vmail; \
     chmod 770 /var/vmail
 
 # 143 IMAP (internal, STARTTLS), 993 IMAPS, 24 LMTP, 12345 sign-in for
-# Postfix, 4190 ManageSieve. Only 993 and 4190 are published by Compose.
-EXPOSE 143 993 24 12345 4190
+# Postfix, 4190 ManageSieve, 8026 migration agent (API only). Only 993 and
+# 4190 are published by Compose.
+EXPOSE 143 993 24 12345 4190 8026
 
 VOLUME ["/var/vmail"]
 
