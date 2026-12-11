@@ -1,3 +1,4 @@
+import { findByContentId } from "@/lib/shared/inline-images";
 import type { MessageDetail } from "@/lib/shared/types";
 import { deriveKey, safeEqual, sign } from "./crypto";
 import type { RawMessage } from "./imap";
@@ -37,10 +38,11 @@ export function toDetail(address: string, raw: RawMessage, mode: ViewMode): Mess
         remoteImages: mode,
         proxyUrl: (url) => imageProxyUrl(address, url),
         cidUrl: (cid) => {
-          const part = structure.inline.find((i) => i.contentId === cid);
+          // The message's own parts are not remote content, so they show without "Load images".
+          const part = findByContentId(structure.inline, cid);
           if (!part) return null;
           usedInline.add(part.part);
-          return `/mailapi/attachment?folder=${encodeURIComponent(summary.folder)}&uid=${summary.uid}&cid=${encodeURIComponent(cid)}`;
+          return `/mailapi/attachment?folder=${encodeURIComponent(summary.folder)}&uid=${summary.uid}&cid=${encodeURIComponent(part.contentId)}`;
         },
       });
       html = result.html;

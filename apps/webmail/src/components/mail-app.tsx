@@ -6,24 +6,50 @@ import useSWR, { useSWRConfig } from "swr";
 import { api, ApiError, fetcher, messageOf, setCsrfToken } from "@/lib/client/api";
 import { groupThreads, messageCount, permanentDeleteCount, type ComposeKind } from "@/lib/client/format";
 import { canChangeFolder, SHARED_MAILBOXES_KEY, type AccessibleMailbox } from "@/lib/shared/sharing";
-import type { Folder, MessageAction, MessageList as MessageListData, MessageSummary, SearchQuery, SessionInfo, Settings } from "@/lib/shared/types";
+import type {
+  ActionResult,
+  AllMailList,
+  Folder,
+  MessageAction,
+  MessageList as MessageListData,
+  MessageSummary,
+  OutboxItem,
+  SearchQuery,
+  SessionInfo,
+  Settings,
+} from "@/lib/shared/types";
 import { ComposeWindow, type ComposeRequest } from "./compose";
 import { FolderRail } from "./folder-rail";
 import { MessageList } from "./message-list";
+import { OutboxTray, useOutbox } from "./outbox/outbox-tray";
 import { Reader } from "./reader";
 import { SettingsDialog } from "./settings-dialog";
 import { ShortcutsDialog } from "./shortcuts-dialog";
-import { ConfirmDialog, ErrorState, Spinner, ToastProvider, useToast } from "./ui";
+import { ConfirmDialog, ErrorState, Spinner, ToastProvider, useDismissToast, useToast } from "./ui";
 
 const PAGE_SIZE = 50;
 const NOTHING: Set<string> = new Set();
 const SEARCH_KEYS = ["q", "from", "to", "subject", "body", "since", "before", "unread", "flagged"] as const;
+/** The `folder` of a list that holds results from every folder. */
+const ALL_MAIL = "*";
+const UNDO_WINDOW_MS = 10_000;
+
+export type SearchScope = "folder" | "all";
+
+/** The most recent thing `z` can reverse. */
+type Undoable = { kind: "action"; ids: string[]; label: string; until: number; toast: number } | { kind: "send"; item: OutboxItem };
 
 export interface MailLocation {
   folder: string;
   uid: number | null;
   page: number;
   search: SearchQuery;
+  /** Where a search looks: the open folder, or every folder. */
+  scope: SearchScope;
+  /** For a search of all mail: whether Trash and Junk are included. */
+  includeTrash: boolean;
+  /** The folder of the open message, when it is not `folder` (a result from all mail). */
+  messageFolder: string | null;
 }
 
 function readLocation(params: URLSearchParams): MailLocation {
@@ -34,6 +60,9 @@ function readLocation(params: URLSearchParams): MailLocation {
     folder: params.get("folder") || "INBOX",
     uid: Number.isInteger(uid) && uid > 0 ? uid : null,
     page: Number.isInteger(page) && page > 0 ? page : 1,
+    scope: params.get("scope") === "all" ? "all" : "folder",
+    includeTrash: params.get("trash") === "1",
+    messageFolder: params.get("in") || null,
     search: {
       text: text("q"),
       from: text("from"),
@@ -65,16 +94,35 @@ function writeLocation(loc: MailLocation): string {
     flagged: s.flagged ? "1" : undefined,
   };
   for (const key of SEARCH_KEYS) if (values[key]) p.set(key, values[key]);
+  if (loc.scope === "all") p.set("scope", "all");
+  if (loc.scope === "all" && loc.includeTrash) p.set("trash", "1");
   if (loc.uid) p.set("uid", String(loc.uid));
+  if (loc.uid && loc.messageFolder && loc.messageFolder !== loc.folder) p.set("in", loc.messageFolder);
   const qs = p.toString();
   return qs ? `/?${qs}` : "/";
 }
 
-export function listKey(loc: Pick<MailLocation, "folder" | "page" | "search">): string {
-  const url = new URL(writeLocation({ ...loc, uid: null }), "http://x");
-  url.searchParams.set("folder", loc.folder);
+function isSearching(search: SearchQuery): boolean {
+  return Object.values(search).some((v) => v !== undefined && v !== "" && v !== false);
+}
+
+/** True when the list shows results from every folder rather than one. */
+export function searchesAllMail(loc: Pick<MailLocation, "scope" | "search">): boolean {
+  return loc.scope === "all" && isSearching(loc.search);
+}
+
+export function listKey(loc: Pick<MailLocation, "folder" | "page" | "search" | "scope" | "includeTrash">): string {
+  const url = new URL(writeLocation({ ...loc, uid: null, messageFolder: null }), "http://x");
   url.searchParams.set("page", String(loc.page));
   url.searchParams.set("pageSize", String(PAGE_SIZE));
+  if (searchesAllMail(loc)) {
+    url.searchParams.delete("folder");
+    url.searchParams.delete("scope");
+    return `/mailapi/search?${url.searchParams.toString()}`;
+  }
+  url.searchParams.delete("scope");
+  url.searchParams.delete("trash");
+  url.searchParams.set("folder", loc.folder);
   return `/mailapi/messages?${url.searchParams.toString()}`;
 }
 
@@ -159,8 +207,17 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
   const currentFolder = folderList.find((f) => f.path === loc.folder);
   // Names and rights of shared and delegated mailboxes. Mail still works when the API cannot say.
   const sharedMailboxes = useSWR<{ items: AccessibleMailbox[] }, ApiError>(SHARED_MAILBOXES_KEY, fetcher, { refreshInterval: 5 * 60_000, shouldRetryOnError: false, revalidateOnFocus: false });
-  const readOnly = !canChangeFolder(currentFolder, sharedMailboxes.data?.items);
-  const rows = useMemo(() => groupThreads(list.data?.folder === loc.folder ? list.data.items : []), [list.data, loc.folder]);
+  const allMail = searchesAllMail(loc);
+  const listFolder = allMail ? ALL_MAIL : loc.folder;
+  const rows = useMemo(() => groupThreads(list.data?.folder === listFolder ? list.data.items : []), [list.data, listFolder]);
+  // The open message may live in another folder than the list (a result from all mail).
+  const readerFolderPath = loc.messageFolder ?? loc.folder;
+  const readerFolder = folderList.find((f) => f.path === readerFolderPath);
+  const readOnly = !allMail && !canChangeFolder(currentFolder, sharedMailboxes.data?.items);
+  const readerReadOnly = !canChangeFolder(readerFolder, sharedMailboxes.data?.items);
+  const outbox = useOutbox();
+  const dismissToast = useDismissToast();
+  const lastUndo = useRef<Undoable | null>(null);
 
   // Selection belongs to one page of one folder: tying it to the list's key clears it on any move.
   const [selection, setSelection] = useState<{ key: string; ids: Set<string> }>({ key: "", ids: NOTHING });
@@ -179,21 +236,21 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
   const refresh = useCallback(() => {
     void mutate("/mailapi/folders");
     void mutate("/mailapi/quota");
-    void mutate((key) => typeof key === "string" && (key.startsWith("/mailapi/messages?") || key.startsWith("/mailapi/thread?")));
+    void mutate((key) => typeof key === "string" && (key.startsWith("/mailapi/messages?") || key.startsWith("/mailapi/search?") || key.startsWith("/mailapi/thread?")));
   }, [mutate]);
 
   const openRow = useCallback(
-    (uid: number) => {
-      const isDrafts = currentFolder?.role === "drafts";
+    (message: Pick<MessageSummary, "folder" | "uid">) => {
+      const isDrafts = folderList.find((f) => f.path === message.folder)?.role === "drafts";
       if (isDrafts) {
         if (compose) toast("Finish or close the message you are writing first.", "error");
-        else setCompose({ key: Date.now(), kind: "new", draft: { folder: loc.folder, uid } });
+        else setCompose({ key: Date.now(), kind: "new", draft: { folder: message.folder, uid: message.uid } });
         return;
       }
       openedHere.current = true;
-      go({ uid }, loc.uid ? "replace" : "push");
+      go({ uid: message.uid, messageFolder: message.folder === loc.folder ? null : message.folder }, loc.uid ? "replace" : "push");
     },
-    [compose, currentFolder?.role, go, loc.folder, loc.uid, toast],
+    [compose, folderList, go, loc.folder, loc.uid, toast],
   );
 
   const closeReader = useCallback(() => {
@@ -202,12 +259,28 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
       openedHere.current = false;
       window.history.back();
     } else {
-      go({ uid: null }, "replace");
+      go({ uid: null, messageFolder: null }, "replace");
     }
   }, [go]);
 
+  /** Reverses the action behind these undo ids. */
+  const undoAction = useCallback(
+    async (ids: string[]) => {
+      if (lastUndo.current?.kind === "action" && lastUndo.current.ids === ids) lastUndo.current = null;
+      try {
+        await api("/mailapi/undo", { method: "POST", body: { ids } });
+        toast("Undone.");
+      } catch (err) {
+        toast(messageOf(err), "error");
+      } finally {
+        refresh();
+      }
+    },
+    [refresh, toast],
+  );
+
   const perform = useCallback(
-    async (action: MessageAction, messages: MessageSummary[], target?: string) => {
+    async (action: MessageAction, messages: MessageSummary[], target?: string, options: { quiet?: boolean } = {}) => {
       if (messages.length === 0) return;
       const removes = ["archive", "delete", "junk", "notjunk", "move"].includes(action);
       const byFolder = new Map<string, number[]>();
@@ -232,31 +305,47 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
       );
       if (removes || action === "unread") {
         setSelected(new Set());
-        if (loc.uid && messages.some((m) => m.folder === loc.folder && m.uid === loc.uid)) closeReader();
+        if (loc.uid && messages.some((m) => m.folder === readerFolderPath && m.uid === loc.uid)) closeReader();
       }
 
       try {
+        const undoIds: string[] = [];
         for (const [folder, uids] of byFolder) {
-          await api("/mailapi/messages/action", { method: "POST", body: { folder, uids, action, target } });
+          const result = await api<ActionResult>("/mailapi/messages/action", { method: "POST", body: { folder, uids, action, target } });
+          if (result.undoId) undoIds.push(result.undoId);
         }
+        if (options.quiet) return;
         const n = messages.length;
         const many = n === 1 ? "Message" : `${n} messages`;
+        const permanent = permanentDeleteCount(messages, folderList) === n;
         const done: Partial<Record<MessageAction, string>> = {
           archive: `${many} archived.`,
-          delete: currentFolder?.role === "trash" ? `${many} deleted for good.` : `${many} moved to Trash.`,
+          delete: permanent ? `${many} deleted for good.` : `${many} moved to Trash.`,
           junk: `${many} moved to Junk.`,
           notjunk: `${many} moved to the inbox.`,
           move: `${many} moved.`,
           copy: `${many} copied.`,
+          read: `${many} marked as read.`,
+          unread: `${many} marked as unread.`,
+          flag: n === 1 ? "Starred." : `${n} messages starred.`,
+          unflag: n === 1 ? "Star removed." : `Star removed from ${n} messages.`,
         };
-        if (done[action]) toast(done[action]);
+        const label = done[action];
+        if (!label) return;
+        if (undoIds.length === 0) {
+          toast(label);
+          return;
+        }
+        // The toast's Undo and the z key do the same thing, for as long as the toast is shown.
+        const toastId = toast(label, "info", { action: { label: "Undo", onSelect: () => void undoAction(undoIds) }, durationMs: UNDO_WINDOW_MS });
+        lastUndo.current = { kind: "action", ids: undoIds, label, until: Date.now() + UNDO_WINDOW_MS, toast: toastId };
       } catch (err) {
         toast(messageOf(err), "error");
       } finally {
         refresh();
       }
     },
-    [closeReader, currentFolder?.role, currentKey, loc.folder, loc.uid, mutate, refresh, setSelected, toast],
+    [closeReader, currentKey, folderList, loc.uid, mutate, readerFolderPath, refresh, setSelected, toast, undoAction],
   );
 
   // Deleting from Trash cannot be undone, so it is asked about first, wherever it was started
@@ -264,7 +353,9 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
   const [confirmDelete, setConfirmDelete] = useState<{ messages: MessageSummary[]; permanent: number } | null>(null);
   const act = useCallback(
     async (action: MessageAction, messages: MessageSummary[], target?: string) => {
-      if (readOnly && ["archive", "delete", "junk", "notjunk", "move"].includes(action)) {
+      // Checked per message: results from all mail can come from several mailboxes.
+      const lockedFolder = messages.some((m) => !canChangeFolder(folderList.find((f) => f.path === m.folder), sharedMailboxes.data?.items));
+      if (lockedFolder && ["archive", "delete", "junk", "notjunk", "move"].includes(action)) {
         toast("You can read this mailbox, but not move or delete its messages. Ask your administrator if you need to.", "error");
         return;
       }
@@ -277,7 +368,7 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
       }
       await perform(action, messages, target);
     },
-    [folderList, perform, readOnly, toast],
+    [folderList, perform, sharedMailboxes.data?.items, toast],
   );
 
   const startCompose = useCallback(
@@ -290,6 +381,53 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
     },
     [compose, folderList, toast],
   );
+
+  /* ------------------------------- Undo send ------------------------------- */
+
+  /**
+   * Stops a held message and reopens it for editing. If another message is
+   * already being written, the held one goes to Drafts instead, so neither is lost.
+   */
+  const undoSend = useCallback(
+    async (item: OutboxItem) => {
+      if (lastUndo.current?.kind === "send" && lastUndo.current.item.id === item.id) lastUndo.current = null;
+      try {
+        const restored = await outbox.cancel(item.id, compose !== null);
+        if (restored) {
+          const source = restored.payload.source;
+          setCompose({ key: Date.now(), kind: source ? (source.kind === "forward" ? "forward" : "reply") : "new", restore: restored });
+        } else {
+          toast(item.state === "failed" ? "Saved to Drafts." : "Sending cancelled. The message is in Drafts.");
+          refresh();
+        }
+      } catch (err) {
+        toast(messageOf(err), "error");
+      }
+    },
+    [compose, outbox, refresh, toast],
+  );
+
+  /** `z`: reverses the most recent action or send, while its Undo is still on screen. */
+  const undoLatest = useCallback(() => {
+    const last = lastUndo.current;
+    if (!last) return false;
+    if (last.kind === "send") {
+      const current = outbox.items.find((i) => i.id === last.item.id);
+      if (!current || current.state !== "scheduled" || current.sendAt <= Date.now()) {
+        lastUndo.current = null;
+        return false;
+      }
+      void undoSend(current);
+      return true;
+    }
+    if (Date.now() > last.until) {
+      lastUndo.current = null;
+      return false;
+    }
+    dismissToast(last.toast);
+    void undoAction(last.ids);
+    return true;
+  }, [dismissToast, outbox.items, undoAction, undoSend]);
 
   const signOut = useCallback(async () => {
     try {
@@ -304,7 +442,7 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
 
   /* --------------------------- Keyboard shortcuts --------------------------- */
 
-  const openMessage = useMemo(() => rows.find((r) => r.messages.some((m) => m.uid === loc.uid)), [rows, loc.uid]);
+  const openMessage = useMemo(() => rows.find((r) => r.messages.some((m) => m.uid === loc.uid && m.folder === readerFolderPath)), [rows, loc.uid, readerFolderPath]);
   const cursorRow = rows.find((r) => r.id === cursor) ?? openMessage ?? null;
   const pendingG = useRef(0);
 
@@ -320,7 +458,7 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
         const index = cursorRow ? rows.findIndex((r) => r.id === cursorRow.id) : -1;
         const next = rows[Math.min(rows.length - 1, Math.max(0, index + delta))]!;
         setCursor(next.id);
-        if (loc.uid) openRow(next.latest.uid);
+        if (loc.uid) openRow(next.latest);
         document.getElementById(`row-${next.id}`)?.scrollIntoView({ block: "nearest" });
       };
 
@@ -351,7 +489,7 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
         case "Enter":
         case "o":
           if (!cursorRow) return;
-          openRow(cursorRow.latest.uid);
+          openRow(cursorRow.latest);
           break;
         case "u":
         case "Escape":
@@ -409,6 +547,9 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
         case "?":
           setHelpOpen(true);
           break;
+        case "z":
+          if (!undoLatest()) return;
+          break;
         default:
           return;
       }
@@ -416,7 +557,7 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [act, closeReader, cursorRow, folderList, go, loc.uid, openRow, rows, selected, setSelected, startCompose]);
+  }, [act, closeReader, cursorRow, folderList, go, loc.uid, openRow, rows, selected, setSelected, startCompose, undoLatest]);
 
   /* --------------------------------- Layout -------------------------------- */
 
@@ -468,25 +609,29 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
         folderPath={loc.folder}
         folders={folderList}
         rows={rows}
-        total={list.data?.folder === loc.folder ? list.data.total : 0}
+        total={list.data?.folder === listFolder ? list.data.total : 0}
         page={loc.page}
         pageSize={PAGE_SIZE}
-        loading={list.isLoading || (list.isValidating && list.data?.folder !== loc.folder)}
+        loading={list.isLoading || (list.isValidating && list.data?.folder !== listFolder)}
         refreshing={list.isValidating}
         error={list.error ? list.error.message : null}
         search={loc.search}
+        scope={loc.scope}
+        includeTrash={loc.includeTrash}
+        truncated={allMail && list.data?.folder === ALL_MAIL ? (list.data as AllMailList).truncated : false}
         searchInput={searchInput}
         selected={selected}
         cursor={cursorRow?.id ?? null}
         openUid={loc.uid}
+        openFolder={readerFolderPath}
         onSelect={setSelected}
         onOpen={(row) => {
           setCursor(row.id);
-          openRow(row.latest.uid);
+          openRow(row.latest);
         }}
         onAct={act}
-        onSearch={(search) => go({ search, page: 1, uid: null })}
-        onPage={(page) => go({ page, uid: null })}
+        onSearch={(search, scope) => go({ search, page: 1, uid: null, messageFolder: null, ...(scope ?? {}) })}
+        onPage={(page) => go({ page, uid: null, messageFolder: null })}
         onRefresh={refresh}
         onMenu={() => setRailOpen(true)}
         onCompose={() => startCompose("new")}
@@ -495,18 +640,27 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
       />
 
       <Reader
-        key={`${loc.folder}:${loc.uid}`}
+        key={`${readerFolderPath}:${loc.uid}`}
         hidden={!reading}
-        folder={loc.folder}
-        folderName={currentFolder?.name ?? loc.folder}
-        folderRole={currentFolder?.role ?? null}
+        folder={readerFolderPath}
+        folderName={allMail ? "search results" : (currentFolder?.name ?? loc.folder)}
+        folderRole={readerFolder?.role ?? null}
         folders={folderList}
         uid={loc.uid}
         me={session.address}
         onBack={closeReader}
-        onAct={act}
+        // Opening a message marks it read; that is not something to offer to undo.
+        onAct={(action, messages, target) => (action === "read" ? perform(action, messages, target, { quiet: true }) : act(action, messages, target))}
         onCompose={startCompose}
-        readOnly={readOnly}
+        readOnly={readerReadOnly}
+      />
+
+      <OutboxTray
+        items={outbox.items}
+        onUndo={(item) => void undoSend(item)}
+        onOpenFailed={(item) => void undoSend(item)}
+        onSendNow={(item) => void outbox.sendNow(item.id)}
+        onDismiss={(item) => outbox.dismiss(item.id)}
       />
 
       {compose && (
@@ -514,8 +668,12 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
           key={compose.key}
           request={compose}
           session={session}
-          onClose={(result) => {
+          onClose={(result, scheduled) => {
             setCompose(null);
+            if (result === "scheduled" && scheduled) {
+              outbox.add(scheduled);
+              lastUndo.current = { kind: "send", item: scheduled };
+            }
             if (result === "sent") toast("Message sent.");
             if (result === "sent-not-saved") toast("Message sent, but a copy could not be saved to Sent.", "error");
             if (result === "saved") toast("Saved to Drafts.");

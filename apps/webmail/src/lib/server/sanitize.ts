@@ -1,6 +1,7 @@
 import { Parser } from "htmlparser2";
 import postcss from "postcss";
 import sanitizeHtml from "sanitize-html";
+import { composeImageUrl, uploadIdFromSrc } from "@/lib/shared/inline-images";
 
 /**
  * Turns the HTML of a received message into something safe to show.
@@ -223,26 +224,50 @@ export function sanitizeEmailHtml(input: string, options: SanitizeOptions): Sani
   return { html: css ? `<style>${css}</style>${body}` : body, hasRemoteImages };
 }
 
+export interface ComposeSanitizeOptions {
+  /**
+   * Decides the address of each picture the person placed in the message,
+   * given its upload id; null drops the picture. By default the editor
+   * address is kept. Any other image is always dropped.
+   */
+  imageSrc?: (uploadId: string) => string | null;
+  /** For a saved draft: turns a `cid:` reference into the upload id its part was copied to. */
+  resolveCid?: (contentId: string) => string | null;
+}
+
 /**
  * For HTML that will sit inside our own page or go out in a message: text
- * formatting only. No images, no style sheets, no ids or classes.
+ * formatting, plus pictures the person uploaded themselves. No other images,
+ * no style sheets, no ids or classes.
  */
-export function sanitizeComposeHtml(input: string): string {
+export function sanitizeComposeHtml(input: string, options: ComposeSanitizeOptions = {}): string {
   return sanitizeHtml(input, {
-    allowedTags: TEXT_TAGS,
+    allowedTags: [...TEXT_TAGS, "img"],
     nonTextTags: DROP_WITH_CONTENT,
     allowedAttributes: {
       "*": ["style", "dir", "align", "valign", "bgcolor", "color", "width", "height", "border", "cellpadding", "cellspacing", "colspan", "rowspan", "face", "size"],
       a: ["href", "target", "rel"],
+      img: ["src", "alt"],
     },
     allowedSchemes: ["http", "https", "mailto"],
+    // Our own pictures are a same-origin path in the editor and a cid: reference in the sent message.
+    allowedSchemesByTag: { img: ["cid"] },
     allowProtocolRelative: false,
     parseStyleAttributes: false,
     nestingLimit: 120,
+    // A picture whose address was refused is removed rather than left as an empty frame.
+    exclusiveFilter: (frame) => frame.tag === "img" && !frame.attribs.src,
     transformTags: {
       body: (_tag, attribs) => ({ tagName: "div", attribs }),
       "*": (tagName, attribs) => {
         styleTransform(attribs, "compose");
+        if (tagName === "img") {
+          const raw = tidyUrl(attribs.src ?? "");
+          const id = /^cid:/i.test(raw) ? (options.resolveCid?.(raw) ?? null) : uploadIdFromSrc(raw);
+          const src = id ? (options.imageSrc ? options.imageSrc(id) : composeImageUrl(id)) : null;
+          if (src) attribs.src = src;
+          else delete attribs.src;
+        }
         if (tagName === "a") {
           const href = safeLink(attribs.href);
           if (href) {

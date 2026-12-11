@@ -349,33 +349,51 @@ export function Menu({
 
 /* --------------------------------- Toasts -------------------------------- */
 
+interface ToastOptions {
+  /** One button next to the message, such as "Undo". */
+  action?: { label: string; onSelect: () => void };
+  durationMs?: number;
+}
+
 interface Toast {
   id: number;
   message: string;
   tone: "info" | "error";
+  action?: ToastOptions["action"];
 }
 
-const ToastContext = createContext<(message: string, tone?: Toast["tone"]) => void>(() => {});
+/** Shows a toast and returns its id, for `useDismissToast`. */
+const ToastContext = createContext<(message: string, tone?: Toast["tone"], options?: ToastOptions) => number>(() => 0);
+const DismissContext = createContext<(id: number) => void>(() => {});
 
 export function useToast() {
   return useContext(ToastContext);
+}
+
+export function useDismissToast() {
+  return useContext(DismissContext);
 }
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
   const nextId = useRef(1);
 
-  const push = useCallback((message: string, tone: Toast["tone"] = "info") => {
-    const id = nextId.current++;
-    setToasts((list) => [...list.slice(-2), { id, message, tone }]);
-    // Errors stay longer: they usually say what to do next.
-    window.setTimeout(() => setToasts((list) => list.filter((t) => t.id !== id)), tone === "error" ? 9000 : 4000);
-  }, []);
+  const dismiss = useCallback((id: number) => setToasts((list) => list.filter((t) => t.id !== id)), []);
+  const push = useCallback(
+    (message: string, tone: Toast["tone"] = "info", options: ToastOptions = {}) => {
+      const id = nextId.current++;
+      setToasts((list) => [...list.slice(-2), { id, message, tone, action: options.action }]);
+      // Errors stay longer: they usually say what to do next.
+      window.setTimeout(() => dismiss(id), options.durationMs ?? (tone === "error" ? 9000 : 4000));
+      return id;
+    },
+    [dismiss],
+  );
   const value = useMemo(() => push, [push]);
 
   return (
     <ToastContext.Provider value={value}>
-      {children}
+      <DismissContext.Provider value={dismiss}>{children}</DismissContext.Provider>
       <div aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-4 z-[60] grid justify-items-center gap-2 px-4">
         {toasts.map((toast) => (
           <div
@@ -385,6 +403,18 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           >
             {toast.tone === "error" ? <AlertTriangle className="mt-0.5 size-4 shrink-0 text-sun" aria-hidden /> : <Check className="mt-0.5 size-4 shrink-0 text-mint" aria-hidden />}
             <span>{toast.message}</span>
+            {toast.action && (
+              <button
+                type="button"
+                className="-my-0.5 ml-1 shrink-0 rounded-full px-2 py-0.5 font-semibold underline underline-offset-2 hover:opacity-80"
+                onClick={() => {
+                  dismiss(toast.id);
+                  toast.action?.onSelect();
+                }}
+              >
+                {toast.action.label}
+              </button>
+            )}
             <button
               type="button"
               aria-label="Dismiss"

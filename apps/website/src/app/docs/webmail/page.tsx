@@ -34,17 +34,17 @@ export default function Webmail() {
         head={["Area", "What you can do"]}
         rows={[
           ["Folders", "Inbox, Drafts, Sent, Archive, Junk and Trash, with unread counts. Create, rename and delete your own folders. Empty Junk and Trash."],
-          ["Reading", "Conversations grouped by reply, 50 messages per page. HTML mail is shown safely with scripts disabled. Remote images are blocked until you choose Load images for that message, so senders cannot tell you opened it. Attachments download with a click."],
-          ["Writing", "Rich text or plain text, To, Cc and Bcc, up to 100 recipients. Drafts save themselves a few seconds after you stop typing. Reply, Reply all and Forward, with attachments carried over."],
-          ["Attachments", "Up to 17 MB in total per message, by the paperclip or drag and drop. The server accepts messages up to 25 MB; the gap leaves room for the way attachments are encoded."],
-          ["Organising", "Archive, delete to Trash, move to a folder, star, mark read or unread, on one message or a selection. In Trash, Delete for good removes a message permanently, without asking."],
+          ["Reading", "Conversations grouped by reply, 50 messages per page. HTML mail is shown safely with scripts disabled. Remote images are blocked until you choose Load images for that message, so senders cannot tell you opened it. Pictures sent inside the message itself show straight away. Attachments download with a click."],
+          ["Writing", "Rich text or plain text, To, Cc and Bcc, up to 100 recipients, with address suggestions as you type. Pictures can go in the text. Drafts save themselves a few seconds after you stop typing. Reply, Reply all and Forward, with attachments carried over. Undo send gives you a few seconds to change your mind."],
+          ["Attachments", "Up to 17 MB in total per message, pictures in the text included, by the paperclip or drag and drop. The server accepts messages up to 25 MB; the gap leaves room for the way attachments are encoded."],
+          ["Organising", "Archive, delete to Trash, move to a folder, star, mark read or unread, on one message or a selection, each with Undo for 10 seconds. Delete for good in Trash asks first and cannot be undone."],
           ["Spam", "Report as junk moves a message to Junk; Not junk moves it back. Both teach the spam filter."],
-          ["Search", "Searches the current folder on the server. More search options: from, to, subject, message text, dates, unread only, starred only."],
-          ["Settings", "Your name as people see it, a plain-text signature, theme (match device, light or dark), comfortable or compact list, delegation, and the settings for mail apps."],
+          ["Search", "Searches the current folder or all your mail on the server. More search options: from, to, subject, message text, dates, unread only, starred only."],
+          ["Settings", "Your name as people see it, a plain-text signature, theme (match device, light or dark), comfortable or compact list, undo send, delegation, and the settings for mail apps."],
           ["Shared mailboxes", "Shared mailboxes you are a member of, and colleagues' mailboxes delegated to you, appear in the folder list under their own name."],
           ["Sending from", "When you may send from another address (an alias, a shared mailbox, or a colleague who made you a delegate), choose it in the From menu when writing. Only addresses you have been given appear there."],
           ["Moderation", "If you moderate a group, Moderation lists the messages waiting for you, with Release and Decline."],
-          ["Keyboard", <>Press <Mono key="k">?</Mono> for the shortcuts: J and K to move, C to write, R to reply, E to archive, / to search, G then I for the inbox, and more.</>],
+          ["Keyboard", <>Press <Mono key="k">?</Mono> for the shortcuts: J and K to move, C to write, R to reply, E to archive, Z to undo, / to search, G then I for the inbox, and more.</>],
           ["Phones", "One pane with a folder drawer on a phone, two on a tablet, three on a wide screen."],
         ]}
       />
@@ -92,9 +92,9 @@ export default function Webmail() {
 
       <H3 id="not-yet">Not in webmail yet</H3>
       <P>
-        Changing your own password, contact suggestions, storage usage, filters and
-        rules, vacation replies, forwarding, calendar and contacts are not in this release. Vacation replies,
-        forwarding, filters, calendar and contacts are planned for a later release.
+        Changing your own password, storage usage, filters and rules, vacation replies, forwarding, calendar and
+        contacts are not in this release. Vacation replies, forwarding, filters, calendar and contacts are planned
+        for a later release.
       </P>
 
       {/* sharing */}
@@ -111,6 +111,66 @@ export default function Webmail() {
         organisation can be chosen. See <A href="/docs/sharing">Shared mailboxes and groups</A> for the details,
         including how these mailboxes appear in phone and desktop mail apps.
       </P>
+
+
+      {/* Pictures, suggestions, search across folders, undo and undo send */}
+      <H2 id="pictures">Pictures in a message</H2>
+      <P>
+        In a rich-text message, put a picture in the text with the picture button in the formatting bar, by pasting
+        it, or by dragging it onto the text where you want it. It goes out as part of the message, so the person you
+        write to sees it without having to load anything. Files that are not pictures, or that you drop outside the
+        text, are attached as usual.
+      </P>
+      <List
+        items={[
+          "PNG, JPEG, GIF and WebP pictures can go in the text. Other kinds of image are attached as files.",
+          "Very large photos (over 1 MB, or wider or taller than 2000 pixels) are made smaller before they upload, which keeps the message quick to send and to open. Animated GIFs are left as they are.",
+          "Pictures count towards the same total as attachments. A picture that would go over the limit is not added, and the message says how much room is left.",
+          "To remove a picture, delete it from the text like any other character.",
+          "Plain-text messages cannot show pictures; switching a message to plain text leaves them out.",
+          "Pictures inside messages you receive show straight away, because they are part of the message. Only pictures fetched from other websites wait for Load images.",
+        ]}
+      />
+
+      <H2 id="suggestions">Address suggestions</H2>
+      <P>
+        As you type in To, Cc or Bcc, webmail suggests addresses. People you have written to come first, with the most
+        recent and most frequent at the top; people who have written to you follow. Use the arrow keys and Enter, or
+        click, to pick one, and Escape to close the list. Suggestions come from the senders and recipients of mail in
+        your Sent folder, Inbox and Archive; the message text is never read. They are kept up to date by themselves
+        as new mail arrives and as you send.
+      </P>
+
+      <H2 id="search-all">Searching all mail</H2>
+      <P>
+        Once you have searched, choose <strong>All mail</strong> above the results (or under More search options) to
+        search every folder you follow at once. Results are newest first, and each one shows which folder it is in.
+        Trash and Junk are left out unless you tick <strong>Include Trash and Junk</strong>. In a very large mailbox
+        the newest 1,000 matches per folder are shown; add more words to narrow the search.
+      </P>
+
+      <H2 id="undo">Undo</H2>
+      <P>
+        After you archive, delete to Trash, move, mark as read or unread, or star a message, a note at the bottom of
+        the screen offers <strong>Undo</strong> for 10 seconds. Undo puts back exactly what changed: messages return to
+        the folder they came from, and only the messages that the action really changed get their old state back. You
+        can also press <Mono>Z</Mono>.
+      </P>
+
+      <H3 id="undo-send">Undo send</H3>
+      <P>
+        When you send, the message waits for a few seconds before it goes, with a countdown at the bottom of the
+        screen. Choose <strong>Undo</strong> (or press <Mono>Z</Mono>) to stop it and open it again for changes, or{" "}
+        <strong>Send now</strong> to skip the wait. If you are already writing another message, an undone message is
+        put in Drafts instead.
+      </P>
+      <List
+        items={[
+          "The wait is set in Settings, under Undo send: off, 5, 10, 20 or 30 seconds. It starts at 10 seconds.",
+          "The message waits on the server, not in your browser. Closing the page or losing your connection does not stop it, and reloading the page shows the countdown again.",
+          "A message is never sent twice. If something goes wrong while it is being sent, it is listed at the bottom of the screen with what happened, and you can open it, fix it and send it again.",
+        ]}
+      />
 
       <H2 id="apps">Mail app settings</H2>
       <P>

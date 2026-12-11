@@ -26,6 +26,8 @@ import { displayName, folderLabel, messageCount, shortDate, type ThreadRow } fro
 import type { Folder, MessageAction, MessageSummary, SearchQuery } from "@/lib/shared/types";
 import { SentBadgeIcon, useSentStatuses } from "./delivery/delivery-status";
 import { folderIcon } from "./folder-rail";
+import type { SearchScope } from "./mail-app";
+import { ScopeToggle } from "./search-scope/scope-toggle";
 import { Avatar, Button, ConfirmDialog, cx, EmptyState, ErrorState, IconButton, InlineError, inputClass, Menu, useToast } from "./ui";
 
 interface Props {
@@ -41,14 +43,21 @@ interface Props {
   refreshing: boolean;
   error: string | null;
   search: SearchQuery;
+  /** Where searches look: this folder or all mail. */
+  scope: SearchScope;
+  includeTrash: boolean;
+  /** All-mail results stopped at the newest matches of a very large folder. */
+  truncated: boolean;
   searchInput: React.RefObject<HTMLInputElement | null>;
   selected: Set<string>;
   cursor: string | null;
   openUid: number | null;
+  /** Folder of the open message, which differs from the list's in all-mail results. */
+  openFolder: string;
   onSelect: (selected: Set<string>) => void;
   onOpen: (row: ThreadRow) => void;
   onAct: (action: MessageAction, messages: MessageSummary[], target?: string) => Promise<void>;
-  onSearch: (search: SearchQuery) => void;
+  onSearch: (search: SearchQuery, scope?: { scope: SearchScope; includeTrash: boolean }) => void;
   onPage: (page: number) => void;
   onRefresh: () => void;
   onMenu: () => void;
@@ -96,9 +105,13 @@ export function MessageList({ searchInput, ...props }: Props) {
   }
 
   const searching = isSearching(search);
-  const outgoing = folder?.role === "sent" || folder?.role === "drafts";
+  const allMail = searching && props.scope === "all";
+  const outgoing = !allMail && (folder?.role === "sent" || folder?.role === "drafts");
   // delivery: one status icon per message in Sent.
-  const deliveries = useSentStatuses(rows.map((r) => r.latest.messageId), folder?.role === "sent");
+  const showDelivery = !allMail && folder?.role === "sent";
+  const deliveries = useSentStatuses(rows.map((r) => r.latest.messageId), showDelivery);
+  // Another mailbox's folders carry its address, so its Inbox is not mistaken for the person's own.
+  const folderNames = new Map(props.folders.map((f) => [f.path, folderLabel(f)]));
   const selectedRows = rows.filter((r) => selected.has(r.id));
   const selectedMessages = selectedRows.flatMap((r) => r.messages);
   const allSelected = rows.length > 0 && selectedRows.length === rows.length;
@@ -106,6 +119,7 @@ export function MessageList({ searchInput, ...props }: Props) {
   const last = Math.min(props.total, props.page * props.pageSize);
   const folderName = folder?.name ?? props.folderPath;
   const canEmpty = (folder?.role === "trash" || folder?.role === "junk") && props.total > 0 && !searching;
+  const searchPlaceholder = props.scope === "all" ? "Search all mail" : `Search in ${folderName}`;
 
   const toggle = (id: string) => {
     const next = new Set(selected);
@@ -134,7 +148,7 @@ export function MessageList({ searchInput, ...props }: Props) {
   return (
     <section
       id="message-list"
-      aria-label={`${folderName} messages`}
+      aria-label={allMail ? "Search results from all mail" : `${folderName} messages`}
       className={cx("relative min-h-0 min-w-0 flex-col border-r border-line bg-surface", props.hidden ? "hidden md:flex" : "flex")}
     >
       {/* Search */}
@@ -143,7 +157,7 @@ export function MessageList({ searchInput, ...props }: Props) {
         className="flex h-14 shrink-0 items-center gap-1 border-b border-line px-2"
         onSubmit={(e) => {
           e.preventDefault();
-          props.onSearch({ ...search, text: draft.trim() || undefined });
+          props.onSearch({ ...search, text: draft.trim() || undefined }, { scope: props.scope, includeTrash: props.includeTrash });
         }}
       >
         <IconButton label="Show folders" onClick={props.onMenu} className="lg:hidden">
@@ -154,8 +168,8 @@ export function MessageList({ searchInput, ...props }: Props) {
           <input
             ref={searchInput}
             type="search"
-            aria-label={`Search in ${folderName}`}
-            placeholder={`Search in ${folderName}`}
+            aria-label={searchPlaceholder}
+            placeholder={searchPlaceholder}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
@@ -178,9 +192,12 @@ export function MessageList({ searchInput, ...props }: Props) {
           key={JSON.stringify(search)}
           search={search}
           text={draft}
-          onApply={(next) => {
+          folderName={folderName}
+          scope={props.scope}
+          includeTrash={props.includeTrash}
+          onApply={(next, scope) => {
             setFiltersOpen(false);
-            props.onSearch(next);
+            props.onSearch(next, scope);
           }}
         />
       )}
@@ -249,7 +266,7 @@ export function MessageList({ searchInput, ...props }: Props) {
               </span>
             )}
             {searching && (
-              <Button variant="ghost" className="ml-auto h-8 px-3 text-xs" onClick={() => props.onSearch({})}>
+              <Button variant="ghost" className="ml-auto h-8 px-3 text-xs" onClick={() => props.onSearch({}, { scope: "folder", includeTrash: false })}>
                 <X className="size-3.5" aria-hidden /> Clear search
               </Button>
             )}
@@ -261,6 +278,16 @@ export function MessageList({ searchInput, ...props }: Props) {
           </>
         )}
       </div>
+
+      {searching && (
+        <ScopeToggle
+          folderName={folderName}
+          scope={props.scope}
+          includeTrash={props.includeTrash}
+          truncated={props.truncated}
+          onChange={(scope, includeTrash) => props.onSearch(search, { scope, includeTrash })}
+        />
+      )}
 
       {/* Messages */}
       <div className="pane-scroll min-h-0 flex-1" aria-busy={props.loading}>
@@ -289,7 +316,11 @@ export function MessageList({ searchInput, ...props }: Props) {
         ) : rows.length === 0 ? (
           searching ? (
             <EmptyState icon={<SearchX className="size-5" aria-hidden />} title="No messages match">
-              <p>Nothing in {folderName} matches that search. Try fewer words, or look in another folder.</p>
+              {allMail ? (
+                <p>Nothing in your mail matches that search{props.includeTrash ? "" : " (Trash and Junk were not searched)"}. Try fewer words.</p>
+              ) : (
+                <p>Nothing in {folderName} matches that search. Try fewer words, or search all mail.</p>
+              )}
             </EmptyState>
           ) : (
             <EmptyState icon={<Inbox className="size-5" aria-hidden />} title={`${folderName} is empty`}>
@@ -300,7 +331,8 @@ export function MessageList({ searchInput, ...props }: Props) {
           <ul>
             {rows.map((row) => {
               const isSelected = selected.has(row.id);
-              const isOpen = row.messages.some((m) => m.uid === props.openUid);
+              const isOpen = row.messages.some((m) => m.uid === props.openUid && m.folder === props.openFolder);
+              const inFolders = allMail ? [...new Set(row.messages.map((x) => x.folder))] : [];
               const who = people(row, outgoing);
               const m = row.latest;
               return (
@@ -347,16 +379,26 @@ export function MessageList({ searchInput, ...props }: Props) {
                           <span className="sr-only">Unread.</span>
                         </>
                       )}
-                      {folder?.role === "sent" && (
+                      {showDelivery && (
                         <span className="ml-auto">
                           <SentBadgeIcon item={deliveries.get(m.messageId)} />
                         </span>
                       )}
-                      <time dateTime={m.date} className={cx("shrink-0 text-[0.7rem] tabular-nums text-muted", folder?.role !== "sent" && "ml-auto")}>
+                      <time dateTime={m.date} className={cx("shrink-0 text-[0.7rem] tabular-nums text-muted", !showDelivery && "ml-auto")}>
                         {shortDate(m.date)}
                       </time>
                     </span>
                     <span className={cx("block truncate text-[0.82rem]", row.unread && "font-semibold")}>{m.subject || "(no subject)"}</span>
+                    {inFolders.length > 0 && (
+                      <span className="mt-0.5 flex flex-wrap gap-1">
+                        <span className="sr-only">In </span>
+                        {inFolders.map((path) => (
+                          <span key={path} className="rounded-md bg-brand-tint px-1.5 text-[0.68rem] font-medium text-brand-text">
+                            {folderNames.get(path) ?? path}
+                          </span>
+                        ))}
+                      </span>
+                    )}
                     <span className="flex items-center gap-1.5 text-xs text-muted [[data-density=compact]_&]:hidden">
                       {row.hasAttachments && (
                         <>
@@ -425,8 +467,24 @@ export function MessageList({ searchInput, ...props }: Props) {
   );
 }
 
-function SearchFilters({ search, text, onApply }: { search: SearchQuery; text: string; onApply: (search: SearchQuery) => void }) {
+function SearchFilters({
+  search,
+  text,
+  folderName,
+  scope: initialScope,
+  includeTrash: initialTrash,
+  onApply,
+}: {
+  search: SearchQuery;
+  text: string;
+  folderName: string;
+  scope: SearchScope;
+  includeTrash: boolean;
+  onApply: (search: SearchQuery, scope: { scope: SearchScope; includeTrash: boolean }) => void;
+}) {
   const [form, setForm] = useState<SearchQuery>(search);
+  const [scope, setScope] = useState<SearchScope>(initialScope);
+  const [includeTrash, setIncludeTrash] = useState(initialTrash);
   const set = (patch: Partial<SearchQuery>) => setForm((f) => ({ ...f, ...patch }));
   const field = (key: "from" | "to" | "subject" | "body", label: string, placeholder: string) => (
     <label className="grid gap-1 text-xs font-semibold">
@@ -442,7 +500,7 @@ function SearchFilters({ search, text, onApply }: { search: SearchQuery; text: s
       className="rise grid shrink-0 gap-3 border-b border-line bg-blush/60 p-3"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!invalidRange) onApply({ ...form, text: text.trim() || undefined });
+        if (!invalidRange) onApply({ ...form, text: text.trim() || undefined }, { scope, includeTrash });
       }}
     >
       <div className="grid grid-cols-2 gap-3">
@@ -460,6 +518,23 @@ function SearchFilters({ search, text, onApply }: { search: SearchQuery; text: s
         </label>
       </div>
       {invalidRange && <InlineError>The first date is after the second. Swap them to search.</InlineError>}
+      <fieldset className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+        <legend className="mb-1 text-xs font-semibold">Search in</legend>
+        <label className="inline-flex items-center gap-2">
+          <input type="radio" name="search-scope" checked={scope === "folder"} onChange={() => setScope("folder")} className="size-4 accent-[var(--brand)]" />
+          {folderName}
+        </label>
+        <label className="inline-flex items-center gap-2">
+          <input type="radio" name="search-scope" checked={scope === "all"} onChange={() => setScope("all")} className="size-4 accent-[var(--brand)]" />
+          All mail
+        </label>
+        {scope === "all" && (
+          <label className="inline-flex items-center gap-2">
+            <input type="checkbox" checked={includeTrash} onChange={(e) => setIncludeTrash(e.target.checked)} className="size-4 accent-[var(--brand)]" />
+            Include Trash and Junk
+          </label>
+        )}
+      </fieldset>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
         <label className="inline-flex items-center gap-2">
           <input type="checkbox" checked={!!form.unread} onChange={(e) => set({ unread: e.target.checked || undefined })} className="size-4 accent-[var(--brand)]" />

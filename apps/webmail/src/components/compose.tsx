@@ -1,13 +1,16 @@
 "use client";
 
-import { Bold, ChevronDown, ChevronUp, Italic, Link as LinkIcon, List, ListOrdered, Paperclip, RemoveFormatting, Send, TextQuote, Trash2, Type, Underline, X } from "lucide-react";
+import { Bold, ChevronDown, ChevronUp, ImagePlus, Italic, Link as LinkIcon, List, ListOrdered, Paperclip, RemoveFormatting, Send, TextQuote, Trash2, Type, Underline, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { api, ApiError, fetcher, messageOf, uploadFile } from "@/lib/client/api";
 import { escapeHtml, fileSize, startDraft, textToHtml, type ComposeKind } from "@/lib/client/format";
+import { warmSuggestions } from "@/lib/client/suggest-sources";
 import { identityLabel, type Identity } from "@/lib/shared/sharing";
-import type { ComposePayload, DraftState, MessageDetail, SessionInfo, UploadInfo } from "@/lib/shared/types";
+import { DEFAULT_UNDO_SEND_DELAY, type ComposePayload, type DraftState, type MessageDetail, type OutboxItem, type RestoredCompose, type SessionInfo, type UploadInfo } from "@/lib/shared/types";
+import { useInlineImages } from "./compose-images/use-inline-images";
 import { ComposeTrackingOptions, NO_TRACKING, TrackingIcon, type TrackingChoice, useDeliveryOptions } from "./delivery/compose-options";
+import { RecipientInput } from "./recipients/recipient-input";
 import { Button, ConfirmDialog, cx, ErrorState, IconButton, InlineError, Spinner } from "./ui";
 
 export interface ComposeRequest {
@@ -19,9 +22,11 @@ export interface ComposeRequest {
   draft?: { folder: string; uid: number };
   /** Answering mail in a shared mailbox: send from it when this mailbox may. */
   suggestedFrom?: string;
+  /** A message whose sending was undone, reopened exactly as it was. */
+  restore?: RestoredCompose;
 }
 
-export type ComposeResult = "sent" | "sent-not-saved" | "saved" | "discarded" | "closed";
+export type ComposeResult = "sent" | "sent-not-saved" | "scheduled" | "saved" | "discarded" | "closed";
 
 interface Fields {
   to: string;
@@ -50,7 +55,16 @@ type SaveState = { status: "idle" } | { status: "saving" } | { status: "saved"; 
 const TITLES: Record<ComposeKind, string> = { new: "New message", reply: "Reply", replyAll: "Reply all", forward: "Forward" };
 const AUTOSAVE_MS = 2500;
 
-export function ComposeWindow({ request, session, onClose }: { request: ComposeRequest; session: SessionInfo; onClose: (result: ComposeResult) => void }) {
+export function ComposeWindow({
+  request,
+  session,
+  onClose,
+}: {
+  request: ComposeRequest;
+  session: SessionInfo;
+  /** `scheduled` comes with the held message, for the undo-send countdown. */
+  onClose: (result: ComposeResult, scheduled?: OutboxItem) => void;
+}) {
   const [fields, setFields] = useState<Fields | null>(null);
   const [loadError, setLoadError] = useState("");
   const [notice, setNotice] = useState("");
@@ -84,19 +98,38 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
   const html = useRef("");
   const threading = useRef<{ inReplyTo: string; references: string[] }>({ inReplyTo: "", references: [] });
   const draft = useRef<{ folder: string; uid: number } | null>(request.draft ?? null);
-  const latest = useRef<{ fields: Fields | null; uploads: UploadItem[]; version: number; sending: boolean }>({ fields: null, uploads: [], version: 0, sending: false });
+  const latest = useRef<{ fields: Fields | null; uploads: UploadItem[]; version: number; sending: boolean; imagesPending: number }>({
+    fields: null,
+    uploads: [],
+    version: 0,
+    sending: false,
+    imagesPending: 0,
+  });
   const savedVersion = useRef(0);
   const chain = useRef<Promise<unknown>>(Promise.resolve());
   const editor = useRef<HTMLDivElement>(null);
   const toInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const imageInput = useRef<HTMLInputElement>(null);
   const savedRange = useRef<Range | null>(null);
 
-  useEffect(() => {
-    latest.current = { fields, uploads, version, sending };
+  const touch = useCallback(() => setVersion((v) => v + 1), []);
+  const syncHtml = useCallback(() => {
+    html.current = editor.current?.innerHTML ?? "";
+    touch();
+  }, [touch]);
+  const images = useInlineImages({
+    editor,
+    onChange: syncHtml,
+    onError: setAttachError,
+    freeBytes: () => session.maxAttachmentBytes - latest.current.uploads.reduce((sum, u) => sum + u.size, 0),
+    limitBytes: session.maxAttachmentBytes,
   });
 
-  const touch = useCallback(() => setVersion((v) => v + 1), []);
+  useEffect(() => {
+    latest.current = { fields, uploads, version, sending, imagesPending: images.pending };
+  });
+
   const title = request.draft ? "Draft" : TITLES[request.kind];
 
   /* ------------------------------- Loading ------------------------------- */
@@ -107,7 +140,31 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
       try {
         let state: DraftState;
         let warning = "";
-        if (request.draft) {
+        if (request.restore) {
+          const { payload, uploads: restoredUploads, inlineImages } = request.restore;
+          const missing = (Array.isArray(payload.uploads) ? payload.uploads.length : 0) - restoredUploads.length;
+          if (missing > 0) warning = missing === 1 ? "One attachment is no longer available. Attach it again." : `${missing} attachments are no longer available. Attach them again.`;
+          state = {
+            to: payload.to ?? "",
+            cc: payload.cc ?? "",
+            bcc: payload.bcc ?? "",
+            subject: payload.subject ?? "",
+            format: payload.format === "text" ? "text" : "html",
+            html: payload.html ?? "",
+            text: payload.text ?? "",
+            uploads: restoredUploads,
+            inReplyTo: payload.inReplyTo ?? "",
+            references: Array.isArray(payload.references) ? payload.references : [],
+            inlineImages,
+            from: typeof payload.from === "string" ? payload.from : "",
+          };
+          // The read receipt choices go with the message, so undoing a send does not drop them.
+          const reopened = { readReceipt: payload.readReceipt === true, readSignal: payload.readSignal === true };
+          trackingRef.current = reopened;
+          setTracking(reopened);
+          draft.current = payload.draft ?? null;
+          setHasDraft(draft.current !== null);
+        } else if (request.draft) {
           state = await api<DraftState>(`/mailapi/drafts?folder=${encodeURIComponent(request.draft.folder)}&uid=${request.draft.uid}`);
         } else if (request.original && request.kind !== "new") {
           const { folder, uid } = request.original;
@@ -126,12 +183,15 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
         }
         if (cancelled) return;
         html.current = state.html;
+        images.register(state.inlineImages);
         setEditor0({ seed: 0, html: state.html });
         threading.current = { inReplyTo: state.inReplyTo, references: state.references };
         setUploads(state.uploads.map((info) => ({ localId: info.id, name: info.filename, size: info.size, progress: 1, status: "done", info })));
         setShowCopies(!!state.cc || !!state.bcc);
         setNotice(warning);
         setFields({ to: state.to, cc: state.cc, bcc: state.bcc, subject: state.subject, format: state.format, text: state.text, from: state.from ?? "" });
+        // A reopened message exists nowhere else yet: treat it as unsaved so closing keeps it in Drafts.
+        if (request.restore) touch();
       } catch (err) {
         if (!cancelled) setLoadError(messageOf(err));
       }
@@ -142,6 +202,9 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
     // Runs once per compose window; the parent gives each request its own key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Brings the address suggestions up to date while the person is still deciding what to write.
+  useEffect(() => warmSuggestions(), []);
 
   const ready = fields !== null;
   useEffect(() => {
@@ -168,7 +231,11 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
       inReplyTo: threading.current.inReplyTo || undefined,
       references: threading.current.references,
       draft: draft.current,
-      source: request.original && request.kind !== "new" ? { ...request.original, kind: request.kind === "forward" ? "forward" : "reply" } : null,
+      source: request.restore
+        ? (request.restore.payload.source ?? null)
+        : request.original && request.kind !== "new"
+          ? { ...request.original, kind: request.kind === "forward" ? "forward" : "reply" }
+          : null,
       readReceipt: trackingRef.current.readReceipt,
       readSignal: trackingRef.current.readSignal && f.format === "html",
     };
@@ -180,8 +247,8 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
       const now = latest.current;
       if (!now.fields || now.sending) return false;
       if (now.version === savedVersion.current) return true;
-      if (now.uploads.some((u) => u.status === "uploading")) {
-        setSaveState({ status: "error", message: "Waiting for attachments to finish uploading." });
+      if (now.uploads.some((u) => u.status === "uploading") || now.imagesPending > 0) {
+        setSaveState({ status: "error", message: "Waiting for attachments and pictures to finish uploading." });
         return false;
       }
       setSaveState({ status: "saving" });
@@ -238,7 +305,7 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
   const addFiles = (files: File[]) => {
     if (files.length === 0) return;
     setAttachError("");
-    const used = uploads.reduce((sum, u) => sum + u.size, 0);
+    const used = uploads.reduce((sum, u) => sum + u.size, 0) + (fields?.format === "html" ? images.inlineBytes() : 0);
     const adding = files.reduce((sum, f) => sum + f.size, 0);
     const limit = session.maxAttachmentBytes;
     // Checked here for a fast answer; the server checks again and has the final say.
@@ -313,6 +380,7 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
   const switchFormat = () => {
     if (!fields) return;
     if (fields.format === "html") {
+      if (editor.current?.querySelector("img")) setNotice("Plain text cannot show pictures, so they were left out.");
       update({ format: "text", text: editor.current?.innerText ?? "" });
     } else {
       const next = textToHtml(fields.text);
@@ -330,6 +398,7 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
     setSendError("");
     if (uploads.some((u) => u.status === "uploading")) return setSendError("Wait for the attachments to finish uploading, then send.");
     if (uploads.some((u) => u.status === "error")) return setSendError("One attachment did not upload. Remove it, or attach it again, then send.");
+    if (fields.format === "html" && images.pending > 0) return setSendError("Wait for the pictures to finish uploading, then send.");
     if (!fields.to.trim() && !fields.cc.trim() && !fields.bcc.trim()) {
       setFieldErrors({ to: "Add at least one recipient." });
       toInput.current?.focus();
@@ -340,6 +409,13 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
     // Let a save that is already under way finish, so the draft it wrote is the one removed after sending.
     await chain.current;
     try {
+      // With undo send on, the server holds the message for a few seconds; otherwise it goes at once.
+      if ((session.settings.undoSendSeconds ?? DEFAULT_UNDO_SEND_DELAY) > 0) {
+        const item = await api<OutboxItem>("/mailapi/outbox", { method: "POST", body: payload() });
+        savedVersion.current = latest.current.version;
+        onClose("scheduled", item);
+        return;
+      }
       const result = await api<{ savedToSent: boolean }>("/mailapi/send", { method: "POST", body: payload() });
       savedVersion.current = latest.current.version;
       onClose(result.savedToSent ? "sent" : "sent-not-saved");
@@ -454,18 +530,14 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
             <label htmlFor="compose-to" className="w-12 shrink-0 text-sm text-muted">
               To
             </label>
-            <input
+            <RecipientInput
               id="compose-to"
-              ref={toInput}
+              inputRef={toInput}
               value={fields.to}
-              onChange={(e) => update({ to: e.target.value })}
-              autoComplete="off"
-              autoCapitalize="none"
-              spellCheck={false}
-              inputMode="email"
+              onChange={(to) => update({ to })}
               placeholder="name@example.org, another@example.org"
-              aria-invalid={fieldErrors.to ? true : undefined}
-              aria-describedby={fieldErrors.to ? "compose-to-error" : undefined}
+              invalid={!!fieldErrors.to}
+              describedBy={fieldErrors.to ? "compose-to-error" : undefined}
               className={lineInput}
             />
             {!showCopies && (
@@ -486,16 +558,12 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
                   <label htmlFor={`compose-${name}`} className="w-12 shrink-0 text-sm text-muted">
                     {name === "cc" ? "Cc" : "Bcc"}
                   </label>
-                  <input
+                  <RecipientInput
                     id={`compose-${name}`}
                     value={fields[name]}
-                    onChange={(e) => update({ [name]: e.target.value })}
-                    autoComplete="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    inputMode="email"
-                    aria-invalid={fieldErrors[name] ? true : undefined}
-                    aria-describedby={fieldErrors[name] ? `compose-${name}-error` : undefined}
+                    onChange={(value) => update({ [name]: value })}
+                    invalid={!!fieldErrors[name]}
+                    describedBy={fieldErrors[name] ? `compose-${name}-error` : undefined}
                     className={lineInput}
                   />
                 </div>
@@ -539,6 +607,31 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
               <IconButton label="Remove formatting" onClick={() => command("removeFormat")} className="!size-8">
                 <RemoveFormatting className="size-4" aria-hidden />
               </IconButton>
+              <IconButton
+                label="Insert picture"
+                onClick={() => {
+                  images.saveSelection();
+                  imageInput.current?.click();
+                }}
+                className="!size-8"
+              >
+                <ImagePlus className="size-4" aria-hidden />
+              </IconButton>
+              <input
+                ref={imageInput}
+                type="file"
+                multiple
+                accept="image/png,image/jpeg,image/gif,image/webp"
+                className="sr-only"
+                tabIndex={-1}
+                aria-hidden
+                onChange={(e) => {
+                  const files = [...(e.target.files ?? [])];
+                  e.target.value = "";
+                  setAttachError("");
+                  void images.insertFiles(files).then((others) => addFiles(others));
+                }}
+              />
               {linkOpen && (
                 <form
                   className="flex w-full items-center gap-2 px-1 pb-1 pt-1.5"
@@ -585,6 +678,14 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
                 onChange={(value) => {
                   html.current = value;
                   touch();
+                }}
+                onPaste={(e) => {
+                  setAttachError("");
+                  images.onPaste(e);
+                }}
+                onDrop={(e) => {
+                  setAttachError("");
+                  void images.onDrop(e, addFiles);
                 }}
               />
             ) : (
@@ -727,9 +828,22 @@ function FromLine({ identities, own, value, error, onChange, lineClass }: { iden
   );
 }
 
-function RichEditor({ initialHtml, onChange, editorRef }: { initialHtml: string; onChange: (html: string) => void; editorRef: React.RefObject<HTMLDivElement | null> }) {
+function RichEditor({
+  initialHtml,
+  onChange,
+  onPaste,
+  onDrop,
+  editorRef,
+}: {
+  initialHtml: string;
+  onChange: (html: string) => void;
+  onPaste: (e: React.ClipboardEvent<HTMLDivElement>) => void;
+  onDrop: (e: React.DragEvent<HTMLDivElement>) => void;
+  editorRef: React.RefObject<HTMLDivElement | null>;
+}) {
   // The starting HTML is either built from escaped text or comes from the server's
-  // compose sanitiser (formatting only: no scripts, images, styles sheets or handlers).
+  // compose sanitiser (formatting and the person's own uploaded pictures only: no
+  // scripts, other images, style sheets or handlers).
   useEffect(() => {
     if (editorRef.current) editorRef.current.innerHTML = initialHtml;
     // Set once; afterwards the browser owns the content and React must not rewrite it.
@@ -746,6 +860,8 @@ function RichEditor({ initialHtml, onChange, editorRef }: { initialHtml: string;
       contentEditable
       suppressContentEditableWarning
       onInput={(e) => onChange(e.currentTarget.innerHTML)}
+      onPaste={onPaste}
+      onDrop={onDrop}
       className="editor min-h-full text-[0.94rem]"
     />
   );

@@ -3,7 +3,7 @@
 import { Check, Copy, Monitor, Moon, Smartphone, Sun } from "lucide-react";
 import { useState } from "react";
 import { api, ApiError } from "@/lib/client/api";
-import type { Density, SessionInfo, Settings, Theme } from "@/lib/shared/types";
+import { DEFAULT_UNDO_SEND_DELAY, UNDO_SEND_DELAYS, type Density, type SessionInfo, type Settings, type Theme, type UndoSendDelay } from "@/lib/shared/types";
 import { Button, cx, Field, InlineError, inputClass, Modal } from "./ui";
 import { DelegationSection } from "./sharing/delegation-section";
 
@@ -71,6 +71,26 @@ function SettingsForm({ session, onClose, onSaved }: { session: SessionInfo; onC
           <Field label="Signature" hint="Added to the end of new messages and replies. You can still change it before sending." error={error?.fields.signature}>
             {(p) => (
               <textarea {...p} value={form.signature} maxLength={2000} rows={4} onChange={(e) => set({ signature: e.target.value })} className={cx(inputClass, "h-auto resize-y py-2 leading-relaxed")} />
+            )}
+          </Field>
+          <Field
+            label="Undo send"
+            hint="How long a message waits before it goes, so you can still stop it and make changes. It is sent even if you close the page."
+            error={error?.fields.undoSendSeconds}
+          >
+            {(p) => (
+              <select
+                {...p}
+                value={form.undoSendSeconds ?? DEFAULT_UNDO_SEND_DELAY}
+                onChange={(e) => set({ undoSendSeconds: Number(e.target.value) as UndoSendDelay })}
+                className={cx(inputClass, "sm:w-60")}
+              >
+                {UNDO_SEND_DELAYS.map((d) => (
+                  <option key={d} value={d}>
+                    {d === 0 ? "Off: send straight away" : `${d} seconds`}
+                  </option>
+                ))}
+              </select>
             )}
           </Field>
         </section>

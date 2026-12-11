@@ -27,6 +27,7 @@ const GROUPS: Array<{ title: string; items: Array<[keys: string[], does: string]
       [["S"], "Star or remove star"],
       [["Shift", "I"], "Mark as read"],
       [["Shift", "U"], "Mark as unread"],
+      [["Z"], "Undo the last action or send"],
     ],
   },
   {

@@ -96,11 +96,18 @@ export interface SearchQuery {
 export type Theme = "system" | "light" | "dark";
 export type Density = "comfortable" | "compact";
 
+/** Seconds a sent message is held so it can still be cancelled; 0 sends at once. */
+export type UndoSendDelay = 0 | 5 | 10 | 20 | 30;
+export const UNDO_SEND_DELAYS: readonly UndoSendDelay[] = [0, 5, 10, 20, 30];
+export const DEFAULT_UNDO_SEND_DELAY: UndoSendDelay = 10;
+
 export interface Settings {
   displayName: string;
   signature: string;
   theme: Theme;
   density: Density;
+  /** Absent in settings saved before undo send existed; read as the default. */
+  undoSendSeconds?: UndoSendDelay;
 }
 
 export interface ServerInfo {
@@ -169,6 +176,8 @@ export interface DraftState {
   references: string[];
   /** The From address chosen when the draft was saved; empty for the mailbox's own. */
   from?: string;
+  /** Pictures shown in `html`, so their size counts towards the attachment limit. */
+  inlineImages?: UploadInfo[];
 }
 
 export type MessageAction =
@@ -182,6 +191,57 @@ export type MessageAction =
   | "notjunk"
   | "move"
   | "copy";
+
+/* ------------------------------ Undo send ------------------------------- */
+
+export type OutboxState = "scheduled" | "sending" | "sent" | "failed" | "cancelled";
+
+/** A sent message during its undo window, and what became of it. */
+export interface OutboxItem {
+  id: string;
+  state: OutboxState;
+  /** Milliseconds since 1970 (UTC). */
+  sendAt: number;
+  subject: string;
+  to: string;
+  /** Why it was not sent, when it failed. */
+  message?: string;
+  savedToSent?: boolean;
+}
+
+/** A held message handed back for editing. */
+export interface RestoredCompose {
+  payload: ComposePayload;
+  uploads: UploadInfo[];
+  inlineImages: UploadInfo[];
+}
+
+/* ------------------------- Undo for message actions ---------------------- */
+
+export interface ActionResult {
+  affected: number;
+  destination?: string;
+  /** Present when the action can be reversed; send it to `/mailapi/undo`. */
+  undoId?: string;
+}
+
+/* ---------------------------- Search all mail --------------------------- */
+
+export interface AllMailList extends MessageList {
+  /** Some folders had more matches than are looked at; the newest ones are shown. */
+  truncated: boolean;
+  /** Folders that could not be searched, for example because they were just deleted. */
+  skipped: string[];
+}
+
+/* -------------------------- Contact suggestions ------------------------- */
+
+export interface ContactSuggestion {
+  name: string;
+  email: string;
+  /** Higher is more likely; only comparable within one response. */
+  score?: number;
+}
 
 export interface ApiErrorBody {
   error: { code: string; message: string; fields?: Record<string, string> };

@@ -96,7 +96,9 @@ export function summariseStructure(root: MessageStructureObject | undefined): St
       size: ref.encoding === "base64" ? Math.floor((ref.size * 3) / 4) : ref.size,
     };
     const contentId = (node.id ?? "").replace(/^<|>$/g, "").trim();
-    if (contentId && type.startsWith("image/") && disposition !== "attachment") {
+    // Some mail apps mark pictures in the body as attachments; the Content-ID is what the HTML uses.
+    // One the body never refers to is listed with the attachments when the message is shown.
+    if (contentId && type.startsWith("image/")) {
       summary.inline.push({ ...info, contentId });
       return;
     }

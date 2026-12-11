@@ -224,7 +224,8 @@ describe("settings", () => {
   it("returns defaults for a new mailbox and keeps settings per mailbox", async () => {
     expect(await loadSettings("hana@example.org")).toEqual(DEFAULT_SETTINGS);
     await saveSettings("hana@example.org", { displayName: "Hana Novak", signature: "Hana\nNorthside", theme: "dark", density: "compact" });
-    expect(await loadSettings("HANA@example.org")).toEqual({ displayName: "Hana Novak", signature: "Hana\nNorthside", theme: "dark", density: "compact" });
+    // Settings saved before undo send existed read back with its default.
+    expect(await loadSettings("HANA@example.org")).toEqual({ displayName: "Hana Novak", signature: "Hana\nNorthside", theme: "dark", density: "compact", undoSendSeconds: 10 });
     expect(await loadSettings("lukas@example.org")).toEqual(DEFAULT_SETTINGS);
   });
 

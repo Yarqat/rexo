@@ -276,6 +276,11 @@ dialog::backdrop {
   content: attr(data-placeholder);
   color: var(--muted);
 }
+.editor img {
+  /* Pictures placed in a message being written. */
+  max-width: 100%;
+  height: auto;
+}
 .editor a {
   color: var(--brand-text);
   text-decoration: underline;

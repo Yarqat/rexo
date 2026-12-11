@@ -5,6 +5,7 @@ import { parseRecipients } from "./addresses";
 import { randomToken } from "./crypto";
 import { maxAttachmentBytes, smtpEndpoint } from "./env";
 import { HttpError } from "./errors";
+import { htmlWithContentIds, loadInlineImages } from "./inline-images";
 import { htmlToText, sanitizeComposeHtml } from "./sanitize";
 import type { SendIdentity } from "./sharing";
 import { readUpload } from "./uploads";
@@ -103,14 +104,21 @@ export async function buildMessage(
     total += upload.info.size;
     attachments.push(upload);
   }
+
+  const isHtml = payload.format === "html";
+  const editorHtml = isHtml ? sanitizeComposeHtml(String(payload.html ?? "").slice(0, 2_000_000)) : "";
+  // Pictures in the body count towards the same total as attached files.
+  const inline = isHtml ? await loadInlineImages(session.address, editorHtml, { skipMissing: options.draft }) : [];
+  total += inline.reduce((sum, i) => sum + i.info.size, 0);
+
   const limit = maxAttachmentBytes();
   // The same limit the browser checks; enforced here because the browser cannot be trusted to.
   if (total > limit) {
-    throw new HttpError(413, "attachments_too_large", `The attachments are too large. They can total ${Math.floor(limit / 1024 / 1024)} MB per message.`);
+    const what = inline.length > 0 ? "attachments and pictures" : "attachments";
+    throw new HttpError(413, "attachments_too_large", `The ${what} are too large. They can total ${Math.floor(limit / 1024 / 1024)} MB per message.`);
   }
 
-  const isHtml = payload.format === "html";
-  const html = isHtml ? sanitizeComposeHtml(String(payload.html ?? "").slice(0, 2_000_000)) : "";
+  const html = inline.length > 0 ? htmlWithContentIds(editorHtml, inline) : editorHtml;
   const text = isHtml ? htmlToText(html) : String(payload.text ?? "").slice(0, 2_000_000);
 
   const identity = options.identity;
@@ -160,12 +168,22 @@ export async function buildMessage(
       references: references.length > 0 ? references : undefined,
       text,
       html: isHtml ? (withSignal ? `${html}${signal}` : html) : undefined,
-      attachments: attachments.map((a) => ({
-        filename: a.info.filename,
-        contentType: a.info.contentType,
-        content: a.body,
-        contentDisposition: "attachment",
-      })),
+      attachments: [
+        ...attachments.map((a) => ({
+          filename: a.info.filename,
+          contentType: a.info.contentType,
+          content: a.body,
+          contentDisposition: "attachment" as const,
+        })),
+        // A part with a cid makes the composer wrap the HTML and pictures in multipart/related.
+        ...inline.map((i) => ({
+          filename: i.info.filename,
+          contentType: i.info.contentType,
+          content: i.body,
+          cid: i.cid,
+          contentDisposition: "inline" as const,
+        })),
+      ],
       headers: Object.keys(headers).length > 0 ? headers : undefined,
       // Both copies must be byte-identical apart from Bcc, so the boundary is fixed up front.
       baseBoundary: boundary,
@@ -186,7 +204,7 @@ export async function buildMessage(
     from: from.address,
     recipients: [...parsed.to.valid, ...parsed.cc.valid, ...parsed.bcc.valid].map((a) => a.address),
     messageId,
-    uploads: attachments.map((a) => a.info),
+    uploads: [...attachments.map((a) => a.info), ...inline.map((i) => i.info)],
   };
 }
 

@@ -3,7 +3,7 @@ import { formatAddressList } from "@/lib/shared/format";
 import { buildMessage, DRAFT_HEADER, parseDraftHeader } from "@/lib/server/compose";
 import { authed, json, readJson, requireFolder, requireUid } from "@/lib/server/http";
 import { appendMessage, deleteMessages, folderForRole, getAttachment, getHeader, getMessage } from "@/lib/server/imap";
-import { sanitizeComposeHtml } from "@/lib/server/sanitize";
+import { restoreInlineImages } from "@/lib/server/inline-images";
 import { loadSettings } from "@/lib/server/settings";
 import { saveUploadBuffer } from "@/lib/server/uploads";
 
@@ -14,8 +14,13 @@ export const GET = authed(async ({ url, session, imap }) => {
 
   const message = await imap((client) => getMessage(client, folder, uid));
   const saved = parseDraftHeader(await imap((client) => getHeader(client, folder, uid, DRAFT_HEADER)));
+  // Pictures in the body go back into the editor; any the body does not show come back as attachments.
+  const restored =
+    message.rawHtml !== null
+      ? await restoreInlineImages(session.address, message.rawHtml, message.structure.inline, async (part) => (await imap((client) => getAttachment(client, folder, uid, { part: part.part }))).body)
+      : null;
   const uploads: UploadInfo[] = [];
-  for (const part of message.structure.attachments) {
+  for (const part of [...message.structure.attachments, ...message.structure.inline.filter((p) => !restored?.used.has(p.part))]) {
     const { info, body } = await imap((client) => getAttachment(client, folder, uid, { part: part.part }));
     uploads.push(await saveUploadBuffer(session.address, info.filename, info.contentType, body));
   }
@@ -27,9 +32,10 @@ export const GET = authed(async ({ url, session, imap }) => {
     bcc: saved?.bcc ?? formatAddressList(message.bcc),
     subject: message.summary.subject,
     format: saved?.format ?? (message.rawHtml !== null ? "html" : "text"),
-    html: message.rawHtml !== null ? sanitizeComposeHtml(message.rawHtml) : "",
+    html: restored?.html ?? "",
     text: message.text,
     uploads,
+    inlineImages: restored?.images ?? [],
     inReplyTo: message.inReplyTo,
     references: message.references,
     from: saved?.from ?? "",

@@ -13,11 +13,13 @@ import type {
   StorageQuota,
 } from "@/lib/shared/types";
 import { parseSharedPath } from "@/lib/shared/sharing";
+import { findByContentId } from "@/lib/shared/inline-images";
 import { imapEndpoint, imapIdleMs, imapPoolSize } from "./env";
 import { HttpError } from "./errors";
 import { decodeBodyFragment, makePreview, readHeader, summariseStructure, type StructureSummary } from "./mime";
 import { KeyedPool } from "./pool";
 import { assignThreads, normaliseMessageId, parseMessageIds } from "./threading";
+import { FLAG_CHANGES, isFlagAction, undoForCopy, undoForFlags, undoForMove, type UndoPlan } from "./undo/plan";
 
 /* ------------------------------ Connections ------------------------------ */
 
@@ -119,7 +121,7 @@ export async function closeImapSession(sessionId: string): Promise<void> {
   await pool.drain(sessionId);
 }
 
-async function locked<R>(client: ImapFlow, folder: string, fn: () => Promise<R>): Promise<R> {
+export async function locked<R>(client: ImapFlow, folder: string, fn: () => Promise<R>): Promise<R> {
   let lock;
   try {
     lock = await client.getMailboxLock(folder);
@@ -329,7 +331,7 @@ export async function storageQuota(client: ImapFlow): Promise<StorageQuota | nul
 
 /* -------------------------------- Messages ------------------------------- */
 
-const SUMMARY_QUERY: FetchQueryObject = {
+export const SUMMARY_QUERY: FetchQueryObject = {
   uid: true,
   flags: true,
   envelope: true,
@@ -363,7 +365,7 @@ export interface FetchedSummary {
   replyTo: Address[];
 }
 
-function toFetched(folder: string, msg: FetchMessageObject): FetchedSummary {
+export function toFetched(folder: string, msg: FetchMessageObject): FetchedSummary {
   const env = msg.envelope ?? {};
   const structure = summariseStructure(msg.bodyStructure);
   return {
@@ -391,7 +393,7 @@ function toFetched(folder: string, msg: FetchMessageObject): FetchedSummary {
 }
 
 /** Fills in the one-line previews with as few round trips as possible. The mailbox must be locked. */
-async function addPreviews(client: ImapFlow, items: FetchedSummary[]): Promise<void> {
+export async function addPreviews(client: ImapFlow, items: FetchedSummary[]): Promise<void> {
   // Most messages keep their text in part "1" or "1.1", so grouping by part number
   // turns fifty messages into two or three FETCH commands.
   const groups = new Map<string, FetchedSummary[]>();
@@ -418,7 +420,7 @@ async function addPreviews(client: ImapFlow, items: FetchedSummary[]): Promise<v
   }
 }
 
-function applyThreads(items: FetchedSummary[]): void {
+export function applyThreads(items: FetchedSummary[]): void {
   const threads = assignThreads(
     items.map((i) => ({
       key: `${i.summary.folder}:${i.summary.uid}`,
@@ -585,9 +587,7 @@ export async function getAttachment(client: ImapFlow, folder: string, uid: numbe
   return locked(client, folder, async () => {
     const fetched = await fetchOne(client, folder, uid);
     const candidates: AttachmentInfo[] = [...fetched.structure.attachments, ...fetched.structure.inline];
-    const info = selector.contentId
-      ? fetched.structure.inline.find((i) => i.contentId === selector.contentId)
-      : candidates.find((a) => a.part === selector.part);
+    const info = selector.contentId ? findByContentId(fetched.structure.inline, selector.contentId) : candidates.find((a) => a.part === selector.part);
     if (!info) throw new HttpError(404, "attachment_not_found", "That attachment is not part of this message.");
     const body = await downloadBuffer(client, uid, info.part, MAX_ATTACHMENT_DOWNLOAD);
     return { info: { part: info.part, filename: info.filename, contentType: info.contentType, size: body.length }, body };
@@ -603,30 +603,59 @@ export interface ActionRequest {
   target?: string;
 }
 
-export async function performAction(client: ImapFlow, req: ActionRequest): Promise<{ affected: number; destination?: string }> {
+export interface ActionOutcome {
+  affected: number;
+  destination?: string;
+  /** How to reverse the action, when it can be. */
+  undo?: UndoPlan;
+}
+
+/** Message-IDs of messages about to move, for finding them again on a server without UIDPLUS. The mailbox must be locked. */
+async function messageIdsOf(client: ImapFlow, uids: number[]): Promise<Map<number, string>> {
+  const rows = await client.fetchAll(uids.slice(0, 100), { uid: true, envelope: true }, { uid: true });
+  return new Map(rows.filter((r) => r.envelope?.messageId).map((r) => [r.uid, r.envelope!.messageId!]));
+}
+
+async function uidsByMessageId(client: ImapFlow, folder: string, ids: Map<number, string>): Promise<Map<number, number>> {
+  const map = new Map<number, number>();
+  await locked(client, folder, async () => {
+    for (const [oldUid, id] of ids) {
+      const found = (await client.search({ header: { "message-id": id } }, { uid: true })) || [];
+      if (found.length > 0) map.set(oldUid, Math.max(...found));
+    }
+  }).catch(() => {});
+  return map;
+}
+
+export async function performAction(client: ImapFlow, req: ActionRequest): Promise<ActionOutcome> {
   const { folder, uids, action } = req;
   const opts = { uid: true };
   const affected = uids.length;
 
-  const move = async (destination: string) => {
+  const move = async (destination: string): Promise<ActionOutcome> => {
     if (destination === folder) return { affected: 0, destination };
-    await locked(client, folder, () => client.messageMove(uids, destination, opts));
-    return { affected, destination };
+    const { moved, ids } = await locked(client, folder, async () => {
+      // Without UIDPLUS the server does not say where the messages went; note their Message-IDs first.
+      const ids = client.capabilities.has("UIDPLUS") ? null : await messageIdsOf(client, uids);
+      return { moved: await client.messageMove(uids, destination, opts), ids };
+    });
+    if (!moved) throw new HttpError(400, "move_failed", "The messages could not be moved. Reload the folder and try again.");
+    const uidMap = moved.uidMap ?? (ids ? await uidsByMessageId(client, destination, ids) : undefined);
+    return { affected, destination, undo: undoForMove(folder, destination, uids, uidMap) ?? undefined };
   };
 
+  if (isFlagAction(action)) {
+    const { flag, add } = FLAG_CHANGES[action];
+    return locked(client, folder, async () => {
+      // The flags as they were, so undo only touches the messages this really changed.
+      const before = await client.fetchAll(uids, { uid: true, flags: true }, { uid: true });
+      if (add) await client.messageFlagsAdd(uids, [flag], opts);
+      else await client.messageFlagsRemove(uids, [flag], opts);
+      return { affected, undo: undoForFlags(action, folder, before) ?? undefined };
+    });
+  }
+
   switch (action) {
-    case "read":
-      await locked(client, folder, () => client.messageFlagsAdd(uids, ["\\Seen"], opts));
-      return { affected };
-    case "unread":
-      await locked(client, folder, () => client.messageFlagsRemove(uids, ["\\Seen"], opts));
-      return { affected };
-    case "flag":
-      await locked(client, folder, () => client.messageFlagsAdd(uids, ["\\Flagged"], opts));
-      return { affected };
-    case "unflag":
-      await locked(client, folder, () => client.messageFlagsRemove(uids, ["\\Flagged"], opts));
-      return { affected };
     case "archive":
     case "junk":
     case "notjunk": {
@@ -647,7 +676,7 @@ export async function performAction(client: ImapFlow, req: ActionRequest): Promi
       const here = folders.find((f) => f.path === folder);
       const insideTrash = trash !== null && (folder === trash || (here ? folder.startsWith(`${trash}${here.delimiter}`) : false));
       if (insideTrash || trash === null) {
-        // Already in Trash, or another mailbox without one: this is the permanent delete.
+        // Already in Trash, or another mailbox without one: this is the permanent delete, which cannot be undone.
         await locked(client, folder, () => client.messageDelete(uids, opts));
         return { affected };
       }
@@ -659,9 +688,32 @@ export async function performAction(client: ImapFlow, req: ActionRequest): Promi
       const target = await findFolder(client, req.target);
       if (!target.selectable) throw new HttpError(400, "invalid_target", "That folder cannot hold messages. Choose another one.");
       if (action === "move") return move(target.path);
-      await locked(client, folder, () => client.messageCopy(uids, target.path, opts));
-      return { affected, destination: target.path };
+      const copied = await locked(client, folder, () => client.messageCopy(uids, target.path, opts));
+      if (!copied) throw new HttpError(400, "copy_failed", "The messages could not be copied. Reload the folder and try again.");
+      return { affected, destination: target.path, undo: undoForCopy(target.path, uids, copied.uidMap) ?? undefined };
     }
+    default:
+      throw new HttpError(400, "invalid_request", "That action is not known.");
+  }
+}
+
+/** Reverses an action from the plan made when it was done. Returns how many messages were put back. */
+export async function applyUndo(client: ImapFlow, plan: UndoPlan): Promise<number> {
+  const opts = { uid: true };
+  switch (plan.kind) {
+    case "flags":
+      await locked(client, plan.folder, () => (plan.add ? client.messageFlagsAdd(plan.uids, [plan.flag], opts) : client.messageFlagsRemove(plan.uids, [plan.flag], opts)));
+      return plan.uids.length;
+    case "move": {
+      const moved = await locked(client, plan.folder, () => client.messageMove(plan.uids, plan.target, opts));
+      if (!moved) throw new HttpError(409, "undo_failed", "That could not be undone. The messages may have been moved or deleted since.");
+      // Messages deleted from the folder in the meantime are simply not there to move back:
+      // with UIDPLUS, no COPYUID means nothing was moved.
+      return moved.uidMap ? moved.uidMap.size : client.capabilities.has("UIDPLUS") ? 0 : plan.uids.length;
+    }
+    case "delete":
+      await locked(client, plan.folder, () => client.messageDelete(plan.uids, opts));
+      return plan.uids.length;
   }
 }
 

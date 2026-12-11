@@ -1,8 +1,8 @@
-import type { Density, Settings, Theme } from "@/lib/shared/types";
+import { DEFAULT_UNDO_SEND_DELAY, UNDO_SEND_DELAYS, type Density, type Settings, type Theme } from "@/lib/shared/types";
 import { HttpError } from "./errors";
 import { KEY_PREFIX, redis } from "./redis";
 
-export const DEFAULT_SETTINGS: Settings = { displayName: "", signature: "", theme: "system", density: "comfortable" };
+export const DEFAULT_SETTINGS: Settings = { displayName: "", signature: "", theme: "system", density: "comfortable", undoSendSeconds: DEFAULT_UNDO_SEND_DELAY };
 
 const THEMES: Theme[] = ["system", "light", "dark"];
 const DENSITIES: Density[] = ["comfortable", "compact"];
@@ -28,10 +28,13 @@ export function validateSettings(input: unknown): Settings {
   const density = DENSITIES.includes(v.density as Density) ? (v.density as Density) : null;
   if (!density) fields.density = "Choose comfortable or compact.";
 
-  if (Object.keys(fields).length > 0 || !theme || !density) {
+  const undoSendSeconds = v.undoSendSeconds === undefined ? DEFAULT_UNDO_SEND_DELAY : UNDO_SEND_DELAYS.find((d) => d === v.undoSendSeconds);
+  if (undoSendSeconds === undefined) fields.undoSendSeconds = "Choose off, 5, 10, 20 or 30 seconds.";
+
+  if (Object.keys(fields).length > 0 || !theme || !density || undoSendSeconds === undefined) {
     throw new HttpError(400, "invalid_settings", "Some settings could not be saved. Check the marked fields.", fields);
   }
-  return { displayName, signature, theme, density };
+  return { displayName, signature, theme, density, undoSendSeconds };
 }
 
 export async function loadSettings(address: string): Promise<Settings> {
