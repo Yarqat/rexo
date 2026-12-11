@@ -80,6 +80,8 @@ describe('the four mail views', () => {
       'mail_aliases',
       // identity: app passwords (second Dovecot passdb)
       'mail_app_passwords',
+      // campaigns: sending subdomains Postfix takes bounce reports for
+      'mail_campaign_domains',
       'mail_domains',
       'mail_group_policies',
       'mail_group_senders',
@@ -118,6 +120,7 @@ describe('the four mail views', () => {
       'mail_acl:SELECT',
       'mail_aliases:SELECT',
       'mail_app_passwords:SELECT',
+      'mail_campaign_domains:SELECT',
       'mail_domains:SELECT',
       'mail_group_policies:SELECT',
       'mail_group_senders:SELECT',

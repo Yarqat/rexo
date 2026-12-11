@@ -3,6 +3,7 @@ import cookieParser from 'cookie-parser';
 import type { NextFunction, Response } from 'express';
 import type { RexoRequest } from './auth/actor';
 import helmet from 'helmet';
+import { PUBLIC_FORM_PATH_RE } from './campaigns/form-body.middleware';
 import { buildOpenApi, OpenApiHolder } from './common/openapi';
 import { requestMiddleware } from './common/request.middleware';
 import { createValidationPipe } from './common/validation';
@@ -14,6 +15,10 @@ function jsonOnly(req: RexoRequest, res: Response, next: NextFunction): void {
   const length = req.headers['content-length'];
   const hasBody = (length !== undefined && length !== '0') || req.headers['transfer-encoding'] !== undefined;
   if (!hasBody || req.is('application/json')) return next();
+  // campaigns: sign-up forms on other websites and RFC 8058 one-click
+  // unsubscribes are plain form posts. Those routes use no cookies, so a
+  // cross-site form gains nothing there (see FormBodyMiddleware).
+  if (PUBLIC_FORM_PATH_RE.test(req.path)) return next();
   res.status(415).json({
     error: {
       code: 'unsupported_media_type',

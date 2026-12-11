@@ -54,6 +54,14 @@ export function pickSigningKey<T extends Pick<DkimKey, 'current' | 'publishedAt'
   return previous.find((k) => k.publishedAt) ?? previous[previous.length - 1] ?? current;
 }
 
+// --- campaigns: sending subdomains keep their own keys in another table ---
+/** Keys of a signing domain that is not a row in `domains` (see registerSource). */
+export interface ExtraDkimDomain {
+  name: string;
+  keys: Array<Pick<DkimKey, 'selector' | 'privateKeyEnc' | 'current' | 'publishedAt' | 'retireAt' | 'createdAt'>>;
+}
+export type ExtraDkimSource = () => Promise<ExtraDkimDomain[]>;
+
 export function dkimRecordValue(publicKey: string): string {
   return `v=DKIM1; k=rsa; p=${publicKey}`;
 }
@@ -65,6 +73,8 @@ export class DkimService implements OnModuleInit, OnModuleDestroy {
   // File writes are serialised: two syncs interleaving could publish a map
   // that names a key file the other one has just removed.
   private queue: Promise<void> = Promise.resolve();
+  // campaigns: more signing domains written into the same key files and maps.
+  private readonly extraSources: ExtraDkimSource[] = [];
 
   constructor(
     private readonly prisma: PrismaService,
@@ -150,6 +160,15 @@ export class DkimService implements OnModuleInit, OnModuleDestroy {
     return result.count;
   }
 
+  /**
+   * Adds signing domains kept outside `domains` (campaign sending subdomains)
+   * to the key files and maps. Keys are sealed with the same 'dkim' purpose.
+   * A name that is also a row in `domains` is skipped: that row wins.
+   */
+  registerSource(source: ExtraDkimSource): void {
+    this.extraSources.push(source);
+  }
+
   /** Rebuilds key files and both maps from the database. Safe to call at any time. */
   syncFiles(): Promise<void> {
     const run = this.queue.then(() => this.writeFiles());
@@ -187,17 +206,25 @@ export class DkimService implements OnModuleInit, OnModuleDestroy {
     const dir = this.config.dkimDir;
     await fs.mkdir(dir, { recursive: true });
 
-    const domains = await this.prisma.domain.findMany({
-      select: { name: true, dkimKeys: true },
-      orderBy: { name: 'asc' },
-    });
+    const domains: ExtraDkimDomain[] = (
+      await this.prisma.domain.findMany({
+        select: { name: true, dkimKeys: true },
+        orderBy: { name: 'asc' },
+      })
+    ).map((d) => ({ name: d.name, keys: d.dkimKeys }));
+    const own = new Set(domains.map((d) => d.name));
+    for (const source of this.extraSources) {
+      for (const extra of await source()) {
+        if (!own.has(extra.name)) domains.push({ name: extra.name, keys: extra.keys });
+      }
+    }
 
     const wanted = new Set<string>();
     const selectors: string[] = [];
     const paths: string[] = [];
 
     for (const domain of domains) {
-      for (const key of domain.dkimKeys) {
+      for (const key of domain.keys) {
         const fileName = `${domain.name}.${key.selector}.key`;
         wanted.add(fileName);
         const target = path.join(dir, fileName);
@@ -206,7 +233,7 @@ export class DkimService implements OnModuleInit, OnModuleDestroy {
         if (existing !== pem) await this.writeAtomic(target, pem, KEY_MODE);
         else await fs.chmod(target, KEY_MODE);
       }
-      const signing = pickSigningKey(domain.dkimKeys);
+      const signing = pickSigningKey(domain.keys);
       if (signing) {
         selectors.push(`${domain.name} ${signing.selector}`);
         paths.push(`${domain.name} ${path.posix.join(this.config.dkimMapDir, `${domain.name}.${signing.selector}.key`)}`);

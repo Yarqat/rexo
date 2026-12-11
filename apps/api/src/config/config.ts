@@ -56,6 +56,21 @@ export interface AppConfig {
   mailOpsDir: string;
   /** host:port of the local recursive resolver for GET /services; empty leaves the check out. */
   resolverAddr: string;
+  // --- campaigns ---
+  campaigns: CampaignsConfig;
+}
+
+/** Settings for campaigns (apps/api/src/campaigns/). */
+export interface CampaignsConfig {
+  /** Postfix's private campaign listener (host:port), on the rexo_campaigns network. */
+  smtpAddr: string;
+  /** Start of the public links in campaign messages (unsubscribe, confirm, clicks). */
+  publicUrl: string;
+  /** Address-verification services; changed only to point tests at a stand-in. */
+  zeroBounceUrl: string;
+  neverBounceUrl: string;
+  /** Background sending; tests turn the timer off and drive the engine themselves. */
+  engineTimer: boolean;
 }
 
 export class ConfigError extends Error {
@@ -237,6 +252,14 @@ export function loadConfig(env: Env = process.env): AppConfig {
     ]).replace(/\/+$/, ''),
     mailOpsDir: optional('REXO_MAILOPS_DIR', '/var/lib/rexo/mail-ops'),
     resolverAddr: env.REXO_RESOLVER_ADDR?.trim() ? hostPort('REXO_RESOLVER_ADDR', '') : '',
+    // --- campaigns ---
+    campaigns: {
+      smtpAddr: hostPort('REXO_CAMPAIGNS_SMTP_ADDR', 'postfix-campaigns:2525'),
+      publicUrl: url('REXO_PUBLIC_URL', optional('REXO_PUBLIC_URL', hostname ? `https://${hostname}` : ''), ['http:', 'https:']).replace(/\/+$/, ''),
+      zeroBounceUrl: url('REXO_ZEROBOUNCE_URL', optional('REXO_ZEROBOUNCE_URL', 'https://api.zerobounce.net'), ['http:', 'https:']).replace(/\/+$/, ''),
+      neverBounceUrl: url('REXO_NEVERBOUNCE_URL', optional('REXO_NEVERBOUNCE_URL', 'https://api.neverbounce.com'), ['http:', 'https:']).replace(/\/+$/, ''),
+      engineTimer: flag('REXO_CAMPAIGNS_ENGINE_TIMER', true),
+    },
   };
   if (!config.mailOpsDir.startsWith('/')) problems.push('REXO_MAILOPS_DIR must be an absolute path.');
 

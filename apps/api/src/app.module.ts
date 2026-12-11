@@ -10,6 +10,8 @@ import { AuditController } from './audit/audit.controller';
 import { AccessGuard } from './auth/access.guard';
 import { AuthController } from './auth/auth.controller';
 import { AuthService } from './auth/auth.service';
+// campaigns
+import { CampaignsModule } from './campaigns/campaigns.module';
 import { LoginThrottleService } from './auth/login-throttle.service';
 import { PasswordsService } from './auth/passwords.service';
 import { RateLimiter, RateLimitGuard } from './auth/rate-limit';
@@ -75,6 +77,8 @@ export class AppModule {
         MailOpsModule,
         // mail-rules: forwarding switch, filters and automatic replies.
         MailRulesModule,
+        // campaigns
+        CampaignsModule,
       ],
       controllers: [
         ServicesController,

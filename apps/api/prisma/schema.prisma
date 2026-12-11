@@ -57,6 +57,8 @@ model Domain {
   roles        AdminRole[]
   // sharing
   groups       DistributionGroup[]
+  // campaigns: sending subdomains created under this domain
+  campaignSendingDomains CampaignSendingDomain[]
 
   @@index([organizationId])
   @@map("domains")
@@ -868,4 +870,312 @@ model OrganizationMailSettings {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@map("organization_mail_settings")
+}
+
+// --- campaigns -------------------------------------------------------------
+// Opted-in bulk mail: sending subdomains (own DKIM keys, warm-up), lists and
+// subscribers with consent records, suppression, templates, campaigns, the
+// per-recipient send log and address verification. Every table carries
+// organization_id so each query can be scoped on it.
+
+/// A subdomain such as news.example.org that campaigns are sent from.
+model CampaignSendingDomain {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId   String    @map("organization_id") @db.Uuid
+  parentDomainId   String    @map("parent_domain_id") @db.Uuid
+  /// Lowercase ASCII, e.g. news.example.org.
+  name             String    @unique
+  /// Set while the last DNS check passed for MX, SPF, DKIM, DMARC and PTR.
+  verifiedAt       DateTime? @map("verified_at") @db.Timestamptz(6)
+  dnsRecords       Json      @default("[]") @map("dns_records")
+  dnsCheckedAt     DateTime? @map("dns_checked_at") @db.Timestamptz(6)
+  /// Most messages a day while no warm-up schedule is running.
+  dailyCap         Int       @default(500) @map("daily_cap")
+  warmupEnabled    Boolean   @default(false) @map("warmup_enabled")
+  warmupTarget     Int       @default(0) @map("warmup_target")
+  /// Day of the schedule (1 = first day). Advances, holds or steps back once a day.
+  warmupDay        Int       @default(1) @map("warmup_day")
+  warmupStartedAt  DateTime? @map("warmup_started_at") @db.Timestamptz(6)
+  /// UTC date (YYYY-MM-DD) the schedule was last adjusted for.
+  warmupEvaluated  String?   @map("warmup_evaluated")
+  warmupNote       String    @default("") @map("warmup_note")
+  /// { gmail: { factor, until, reason }, ... } for providers being sent to more slowly.
+  providerSlowdown Json      @default("{}") @map("provider_slowdown")
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  parentDomain Domain              @relation(fields: [parentDomainId], references: [id], onDelete: Cascade)
+  dkimKeys     CampaignDkimKey[]
+  days         CampaignDomainDay[]
+  campaigns    Campaign[]
+  lists        CampaignList[]
+
+  @@index([organizationId])
+  @@index([parentDomainId])
+  @@map("campaign_sending_domains")
+}
+
+/// Same shape as dkim_keys, for sending subdomains. Written to the same map files.
+model CampaignDkimKey {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sendingDomainId String    @map("sending_domain_id") @db.Uuid
+  selector        String
+  publicKey       String    @map("public_key")
+  privateKeyEnc   String    @map("private_key_enc")
+  current         Boolean   @default(true)
+  publishedAt     DateTime? @map("published_at") @db.Timestamptz(6)
+  retireAt        DateTime? @map("retire_at") @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  sendingDomain CampaignSendingDomain @relation(fields: [sendingDomainId], references: [id], onDelete: Cascade)
+
+  @@unique([sendingDomainId, selector])
+  @@map("campaign_dkim_keys")
+}
+
+/// Daily counters per sending domain and mailbox provider. Provider "all" is
+/// the whole domain and is what the daily cap is reserved against.
+model CampaignDomainDay {
+  sendingDomainId String @map("sending_domain_id") @db.Uuid
+  /// UTC date, YYYY-MM-DD.
+  day             String
+  provider        String
+  sent            Int    @default(0)
+  delivered       Int    @default(0)
+  deferred        Int    @default(0)
+  bounced         Int    @default(0)
+  complained      Int    @default(0)
+
+  sendingDomain CampaignSendingDomain @relation(fields: [sendingDomainId], references: [id], onDelete: Cascade)
+
+  @@id([sendingDomainId, day, provider])
+  @@map("campaign_domain_days")
+}
+
+model CampaignList {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId  String   @map("organization_id") @db.Uuid
+  name            String
+  description     String   @default("")
+  /// Sends the sign-up confirmation messages.
+  sendingDomainId String?  @map("sending_domain_id") @db.Uuid
+  fromName        String   @default("") @map("from_name")
+  fromLocalPart   String   @default("news") @map("from_local_part")
+  /// Postal address shown in every message footer (anti-spam laws ask for one).
+  postalAddress   String   @default("") @map("postal_address")
+  /// Public, non-secret id used in the sign-up form's address.
+  formKey         String   @unique @map("form_key")
+  /// Where the sign-up form sends people afterwards; empty shows Rexo's own page.
+  redirectUrl     String   @default("") @map("redirect_url")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  sendingDomain CampaignSendingDomain? @relation(fields: [sendingDomainId], references: [id], onDelete: SetNull)
+  subscribers   CampaignSubscriber[]
+  campaigns     Campaign[]
+
+  @@index([organizationId])
+  @@map("campaign_lists")
+}
+
+model CampaignSubscriber {
+  id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId     String    @map("organization_id") @db.Uuid
+  listId             String    @map("list_id") @db.Uuid
+  email              String
+  name               String    @default("")
+  fields             Json      @default("{}")
+  /// pending (waiting for confirmation), subscribed, unsubscribed, bounced, complained
+  status             String    @default("subscribed")
+  /// form (sign-up form), import, manual, api
+  consentSource      String    @map("consent_source")
+  consentAt          DateTime  @map("consent_at") @db.Timestamptz(6)
+  /// Who recorded the consent: an administrator's address, or "sign-up form".
+  consentBy          String    @default("") @map("consent_by")
+  consentIp          String?   @map("consent_ip")
+  consentNote        String    @default("") @map("consent_note")
+  confirmedAt        DateTime? @map("confirmed_at") @db.Timestamptz(6)
+  unsubscribedAt     DateTime? @map("unsubscribed_at") @db.Timestamptz(6)
+  softBounces        Int       @default(0) @map("soft_bounces")
+  /// good, risky, bad; null until checked.
+  verification       String?
+  verificationDetail String    @default("") @map("verification_detail")
+  verifiedAt         DateTime? @map("verified_at") @db.Timestamptz(6)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  list CampaignList @relation(fields: [listId], references: [id], onDelete: Cascade)
+
+  @@unique([listId, email])
+  @@index([organizationId, email])
+  @@map("campaign_subscribers")
+}
+
+/// One per import, with the consent confirmation the administrator gave.
+model CampaignImport {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId   String   @map("organization_id") @db.Uuid
+  listId           String   @map("list_id") @db.Uuid
+  fileName         String   @default("") @map("file_name")
+  consentStatement String   @map("consent_statement")
+  confirmedBy      String   @map("confirmed_by")
+  confirmedById    String?  @map("confirmed_by_id") @db.Uuid
+  confirmedIp      String?  @map("confirmed_ip")
+  added            Int      @default(0)
+  skipped          Int      @default(0)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([listId])
+  @@map("campaign_imports")
+}
+
+/// Addresses an organisation must never send campaigns to again.
+model CampaignSuppression {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  email          String
+  /// unsubscribed, hard_bounce, soft_bounce, complaint, manual
+  reason         String
+  detail         String   @default("")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([organizationId, email])
+  @@map("campaign_suppressions")
+}
+
+model CampaignTemplate {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  name           String
+  subject        String   @default("")
+  html           String   @default("")
+  text           String   @default("")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([organizationId])
+  @@map("campaign_templates")
+}
+
+model Campaign {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId  String    @map("organization_id") @db.Uuid
+  listId          String    @map("list_id") @db.Uuid
+  sendingDomainId String    @map("sending_domain_id") @db.Uuid
+  name            String
+  subject         String
+  fromName        String    @default("") @map("from_name")
+  fromLocalPart   String    @map("from_local_part")
+  replyTo         String    @default("") @map("reply_to")
+  html            String    @default("")
+  text            String    @default("")
+  /// draft, scheduled, sending, paused, sent, cancelled
+  status          String    @default("draft")
+  scheduledAt     DateTime? @map("scheduled_at") @db.Timestamptz(6)
+  startedAt       DateTime? @map("started_at") @db.Timestamptz(6)
+  finishedAt      DateTime? @map("finished_at") @db.Timestamptz(6)
+  pausedReason    String    @default("") @map("paused_reason")
+  /// Why sending is waiting right now (daily limit reached, provider slowed down).
+  waitingReason   String    @default("") @map("waiting_reason")
+  trackOpens      Boolean   @default(false) @map("track_opens")
+  trackClicks     Boolean   @default(false) @map("track_clicks")
+  /// Leave out subscribers whose address check said "risky".
+  skipRisky       Boolean   @default(false) @map("skip_risky")
+  totalRecipients Int       @default(0) @map("total_recipients")
+  lastTickAt      DateTime? @map("last_tick_at") @db.Timestamptz(6)
+  createdBy       String    @default("") @map("created_by")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  list          CampaignList          @relation(fields: [listId], references: [id], onDelete: Restrict)
+  sendingDomain CampaignSendingDomain @relation(fields: [sendingDomainId], references: [id], onDelete: Cascade)
+  messages      CampaignMessage[]
+  links         CampaignLink[]
+
+  @@index([organizationId])
+  @@index([status])
+  @@map("campaigns")
+}
+
+/// Links in a campaign with click tracking on; the redirect looks the address up here.
+model CampaignLink {
+  campaignId String @map("campaign_id") @db.Uuid
+  idx        Int
+  url        String
+  clicks     Int    @default(0)
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@id([campaignId, idx])
+  @@map("campaign_links")
+}
+
+/// One per recipient of a campaign. The status moves queued -> sending ->
+/// sent (or failed/skipped) exactly once, which is what keeps a retried job
+/// from sending the same message twice.
+model CampaignMessage {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  campaignId     String    @map("campaign_id") @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  subscriberId   String?   @map("subscriber_id") @db.Uuid
+  email          String
+  /// gmail, outlook, yahoo, other
+  provider       String
+  /// queued, sending, sent, failed, skipped
+  status         String    @default("queued")
+  /// pending, delivered, deferred, bounced
+  delivery       String    @default("pending")
+  bounceType     String?   @map("bounce_type")
+  detail         String    @default("")
+  sentAt         DateTime? @map("sent_at") @db.Timestamptz(6)
+  deliveredAt    DateTime? @map("delivered_at") @db.Timestamptz(6)
+  bouncedAt      DateTime? @map("bounced_at") @db.Timestamptz(6)
+  complainedAt   DateTime? @map("complained_at") @db.Timestamptz(6)
+  unsubscribedAt DateTime? @map("unsubscribed_at") @db.Timestamptz(6)
+  openedAt       DateTime? @map("opened_at") @db.Timestamptz(6)
+  openCount      Int       @default(0) @map("open_count")
+  clickedAt      DateTime? @map("clicked_at") @db.Timestamptz(6)
+  clickCount     Int       @default(0) @map("click_count")
+  claimedAt      DateTime? @map("claimed_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, email])
+  @@index([campaignId, status])
+  @@map("campaign_messages")
+}
+
+/// The organisation's own address-verification account. The key is stored
+/// with SecretBox and never returned.
+model CampaignVerificationSetting {
+  organizationId String   @id @map("organization_id") @db.Uuid
+  provider       String
+  apiKeyEnc      String   @map("api_key_enc")
+  apiKeyLast4    String   @map("api_key_last4")
+  updatedBy      String   @default("") @map("updated_by")
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("campaign_verification_settings")
+}
+
+model CampaignVerificationRun {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  listId         String    @map("list_id") @db.Uuid
+  provider       String
+  /// queued, running, done, failed
+  status         String    @default("queued")
+  total          Int       @default(0)
+  checked        Int       @default(0)
+  good           Int       @default(0)
+  risky          Int       @default(0)
+  bad            Int       @default(0)
+  error          String    @default("")
+  createdBy      String    @default("") @map("created_by")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  finishedAt     DateTime? @map("finished_at") @db.Timestamptz(6)
+
+  @@index([listId])
+  @@map("campaign_verification_runs")
 }
