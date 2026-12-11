@@ -29,11 +29,17 @@ COPY queue-agent.py /usr/local/bin/rexo-queue-agent
 # sharing: who may send to groups, and moderation
 COPY group-policy.py /usr/local/bin/rexo-group-policy
 COPY delivery-agent.py /usr/local/bin/rexo-delivery-agent
+# campaigns: delivery reports for sending subdomains go to the API.
+COPY campaign-recipients.regexp /etc/postfix/campaign-recipients.regexp
+COPY campaign-inbound.py /usr/local/bin/rexo-campaign-inbound
 
 RUN set -eux; \
     chmod 644 /etc/postfix/main.cf /etc/postfix/master.cf; \
     chmod 755 /usr/local/bin/rexo-postfix-entrypoint /usr/local/bin/rexo-tls-sync /usr/local/bin/rexo-queue-agent /usr/local/bin/rexo-group-policy /usr/local/bin/rexo-delivery-agent; \
-    mkdir -p /etc/rexo/tls /var/log/rexo-postfix
+    mkdir -p /etc/rexo/tls /var/log/rexo-postfix; \
+    chmod 644 /etc/postfix/campaign-recipients.regexp; \
+    chmod 755 /usr/local/bin/rexo-campaign-inbound; \
+    useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin rexocampaign
 
 # --- mail-ops ---
 # libsasl2-modules (above) gives the Postfix SMTP client the PLAIN and LOGIN

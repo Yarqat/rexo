@@ -1,0 +1,6 @@
+# Rexo.email campaigns: the only addresses accepted on a sending subdomain
+# (relay_recipient_maps in main.cf). bounces+<token> receives delivery
+# reports for one message; fbl receives feedback-loop complaints. The token
+# is checked by the API, which ignores anything it did not sign.
+/^bounces\+[0-9a-z]{1,64}@/	OK
+/^fbl@/	OK

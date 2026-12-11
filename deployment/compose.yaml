@@ -119,6 +119,8 @@ services:
       av: {}
       # mail-ops: DNS health checks go through the local resolver.
       dns: {}
+      # campaigns: hands campaign mail to postfix-campaigns:2525.
+      campaigns: {}
     # mail-ops: names that are not containers are looked up by the local
     # resolver instead of the host's (see the unbound service).
     dns:
@@ -266,6 +268,9 @@ services:
       dns: {}
       # mail-rules: private link to PostSRSd (sender rewriting for forwarded mail).
       srs: {}
+      # campaigns: the API's campaign mail arrives on port 2525 here only.
+      campaigns:
+        aliases: [postfix-campaigns]
     # mail-ops: see the unbound service.
     dns:
       - ${REXO_RESOLVER_NET:-10.201.53}.53
@@ -607,6 +612,17 @@ networks:
     name: rexo_srs
     driver: bridge
     internal: true
+  # campaigns: only the API and Postfix. The fixed range is what Postfix's
+  # campaign listener (rexo_campaign_networks in main.cf) and Rspamd
+  # (sign_networks in dkim_signing.conf, local_addrs in options.inc) trust;
+  # change all four together. No route to the outside world.
+  campaigns:
+    name: rexo_campaigns
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 10.254.254.248/29
 
 volumes:
   pgdata:

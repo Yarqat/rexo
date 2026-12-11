@@ -64,6 +64,8 @@ chmod 750 "$pgsql_dir"
   write_map sender-logins "SELECT login FROM mail_sender_logins WHERE sender = '%s'"
   # Looked up with the signed-in mailbox. A row means sending is suspended.
   write_map send-denied "SELECT 'REJECT Sending is suspended for this account' FROM mail_mailboxes WHERE email = '%s' AND NOT can_send"
+  # campaigns: verified sending subdomains (relay_domains in main.cf).
+  write_map campaign-domains "SELECT domain FROM mail_campaign_domains WHERE domain = '%s'"
 )
 chown root:postfix "$pgsql_dir"/*.cf
 
@@ -93,8 +95,10 @@ srs_host="${REXO_HOSTNAME,,}"
   # so the mail is being forwarded. Looked up with the full sender and with
   # "@domain"; %d is empty for the null sender, which gets no row. This
   # server's own name is excluded: mail that already has an SRS sender goes
-  # straight out, so it cannot loop.
-  write_map srs-forward "SELECT 'srsfwd:[127.0.0.1]:10027' WHERE '%d' <> '${srs_host}' AND NOT EXISTS (SELECT 1 FROM mail_domains WHERE domain = '%d')"
+  # straight out, so it cannot loop. Campaign mail from a sending subdomain
+  # (campaigns) is not a forward either and keeps its own sender, which
+  # carries the bounce address the API reads.
+  write_map srs-forward "SELECT 'srsfwd:[127.0.0.1]:10027' WHERE '%d' <> '${srs_host}' AND NOT EXISTS (SELECT 1 FROM mail_domains WHERE domain = '%d') AND NOT EXISTS (SELECT 1 FROM mail_campaign_domains WHERE domain = '%d')"
   # The server's own name receives returned forwards, unless it is also a
   # hosted mail domain (Postfix refuses a name that is both).
   write_map srs-domain "SELECT '%s' WHERE '%s' = '${srs_host}' AND NOT EXISTS (SELECT 1 FROM mail_domains WHERE domain = '%s')"
@@ -113,6 +117,15 @@ printf '%s\n' \
   "/^X-Spam:[[:space:]]*Yes/ DISCARD marked as spam, not forwarded" \
   > /etc/postfix/srs-header-checks
 chmod 644 /etc/postfix/srs-reverse.regexp /etc/postfix/srs-header-checks
+
+# campaigns: the pipe to the API runs as rexocampaign with an empty
+# environment, so it reads the shared token from this file.
+(
+  umask 027
+  printf '%s\n' "$REXO_QUEUE_AGENT_TOKEN" > /etc/postfix/rexo-campaign-inbound.token
+)
+chown root:rexocampaign /etc/postfix/rexo-campaign-inbound.token
+chmod 640 /etc/postfix/rexo-campaign-inbound.token
 
 # --- Host name ----------------------------------------------------------------
 

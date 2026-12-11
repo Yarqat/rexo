@@ -54,6 +54,7 @@ proxy_read_maps =
     $virtual_alias_maps
     $smtpd_sender_login_maps
     $rexo_send_denied_maps
+    $rexo_campaign_domains
 
 # hana+orders@example.org is delivered to hana@example.org.
 recipient_delimiter = +
@@ -288,3 +289,21 @@ sender_dependent_default_transport_maps =
 virtual_alias_domains = pgsql:/etc/postfix/pgsql/srs-domain.cf
 recipient_canonical_maps = pipemap:{regexp:/etc/postfix/srs-reverse.regexp, socketmap:inet:postsrsd:10003:reverse}
 recipient_canonical_classes = envelope_recipient, header_recipient
+
+# --- campaigns ---------------------------------------------------------------
+
+# Campaign mail comes from the API on the private rexo_campaigns network
+# (port 2525 in master.cf). The range is fixed in compose.yaml.
+rexo_campaign_networks = 10.254.254.248/29
+
+# Sending subdomains (news.example.org) receive only delivery reports and
+# feedback-loop complaints: bounces+<token>@ and fbl@. Postfix accepts them
+# for verified subdomains (the mail_campaign_domains view) and pipes them to
+# the API, which matches each report to the message it is about. Anything
+# else for those subdomains is refused during the SMTP conversation.
+rexo_campaign_domains = proxy:pgsql:/etc/postfix/pgsql/campaign-domains.cf
+relay_domains = $rexo_campaign_domains
+relay_recipient_maps = regexp:/etc/postfix/campaign-recipients.regexp
+relay_transport = rexo-campaign-inbound:
+# One recipient per pipe run, so ${recipient} names exactly one address.
+rexo-campaign-inbound_destination_recipient_limit = 1
