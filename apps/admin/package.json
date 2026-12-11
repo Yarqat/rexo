@@ -16,6 +16,7 @@
     "lock:docker": "pnpm install --ignore-workspace --lockfile-only && mv pnpm-lock.yaml pnpm-lock.docker.yaml"
   },
   "dependencies": {
+    "@simplewebauthn/browser": "14.2.0",
     "lucide-react": "^1.89.0",
     "next": "16.5.1",
     "qrcode-generator": "^2.0.4",

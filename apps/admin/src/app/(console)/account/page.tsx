@@ -4,6 +4,7 @@ import { CircleCheck, KeyRound, LogOut, Mail, RefreshCw, ShieldCheck, ShieldOff,
 import { useMemo, useState } from "react";
 import { useAuth, useMe } from "@/components/auth";
 import { FormDialog } from "@/components/dialog";
+import { PasskeysCard } from "@/components/identity/passkeys";
 import { useScope } from "@/components/shell";
 import { useToast } from "@/components/toast";
 import {
@@ -584,6 +585,8 @@ export default function AccountPage() {
             </div>
           )}
         </Card>
+
+        <PasskeysCard onChanged={() => void refresh()} />
 
         <Card>
           <CardHeader title="Sign out" description="Ends your session in this browser." />

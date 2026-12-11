@@ -200,6 +200,23 @@ describe("error mapping", () => {
     // Only a 401 can mean this.
     expect(errorFromResponse(200, { mfaRequired: true }).mfaRequired).toBe(false);
   });
+
+  it("reads which second factors are offered, and the passkey options", () => {
+    const options = { challenge: "abc", rpId: "mail.example.org", allowCredentials: [] };
+    const prompt = errorFromResponse(401, {
+      mfaRequired: true,
+      mfaMethods: ["totp", "passkey", "sms"],
+      passkeyOptions: options,
+      error: { code: "mfa_required", message: "Confirm it is you.", requestId: "r" },
+    });
+    // Unknown methods are dropped rather than offered.
+    expect(prompt.mfaMethods).toEqual(["totp", "passkey"]);
+    expect(prompt.passkeyOptions).toEqual(options);
+    const none = errorFromResponse(401, { error: { code: "invalid_credentials", message: "Wrong." }, passkeyOptions: options });
+    expect(none.mfaMethods).toEqual([]);
+    expect(none.passkeyOptions).toBeNull();
+    expect(errorFromResponse(401, { mfaRequired: true, mfaMethods: "totp", passkeyOptions: "x", error: { code: "mfa_required", message: "m" } }).passkeyOptions).toBeNull();
+  });
 });
 
 describe("session expiry", () => {

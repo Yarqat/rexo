@@ -4,6 +4,20 @@
  * strings. test/contract runs the real API against these types.
  */
 
+import type {
+  AuthenticationResponseJSON,
+  PublicKeyCredentialCreationOptionsJSON,
+  PublicKeyCredentialRequestOptionsJSON,
+  RegistrationResponseJSON,
+} from "@simplewebauthn/browser";
+
+export type {
+  AuthenticationResponseJSON,
+  PublicKeyCredentialCreationOptionsJSON,
+  PublicKeyCredentialRequestOptionsJSON,
+  RegistrationResponseJSON,
+};
+
 export type Role = "owner" | "org_admin" | "domain_admin";
 
 /** One role held by an administrator. A domain administrator has one grant per domain. */
@@ -108,6 +122,8 @@ export interface LoginInput {
   password: string;
   /** Six-digit code from the authenticator app, or a recovery code. */
   totp?: string;
+  /** A passkey as the second factor: the result of `startAuthentication`. */
+  passkey?: AuthenticationResponseJSON;
 }
 
 export interface MfaEnrollment {
@@ -685,3 +701,285 @@ export interface DeliverySettings {
 }
 
 export type DeliverySettingsInput = Partial<DeliverySettings>;
+
+/* --- identity: passkeys, app passwords, webhooks, single sign-on --- */
+
+export interface Passkey {
+  id: string;
+  name: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+  /** "multiDevice" passkeys are synced between devices by the password manager. */
+  deviceType: "singleDevice" | "multiDevice";
+  backedUp: boolean;
+}
+
+export interface PasskeyList {
+  items: Passkey[];
+}
+
+export interface PasskeyRegisterInput {
+  name: string;
+  response: RegistrationResponseJSON;
+}
+
+export interface PasskeyRegistered {
+  passkey: Passkey;
+  /** Only when the account had no second factor before. Shown once. */
+  recoveryCodes?: string[];
+}
+
+/** One of the two is needed to remove a passkey. */
+export interface PasskeyRemoveInput {
+  currentPassword?: string;
+  code?: string;
+}
+
+export interface PasskeyChallenge {
+  challengeId: string;
+  options: PublicKeyCredentialRequestOptionsJSON;
+}
+
+export interface PasskeyLoginInput {
+  challengeId: string;
+  response: AuthenticationResponseJSON;
+}
+
+export type AppPasswordKind = "app" | "webmail";
+
+export interface MailboxAppPassword {
+  id: string;
+  name: string;
+  /** "webmail" is a webmail sign-in made while app passwords are required. */
+  kind: AppPasswordKind;
+  createdAt: string;
+  expiresAt: string | null;
+  /** Set when it no longer works, e.g. because the mailbox password was changed. */
+  stoppedReason: "password_changed" | null;
+}
+
+export interface MailboxAppPasswordList {
+  items: MailboxAppPassword[];
+}
+
+export interface OrganizationIdentity {
+  organizationId: string;
+  /** When true, mail apps must use app passwords; the mailbox password works only in webmail. */
+  requireAppPasswords: boolean;
+}
+
+export interface OrganizationIdentityInput {
+  requireAppPasswords: boolean;
+}
+
+export interface Webhook {
+  id: string;
+  /** Null for a server-wide webhook (owner only). */
+  organizationId: string | null;
+  url: string;
+  description: string;
+  eventTypes: string[];
+  enabled: boolean;
+  /** Why Rexo turned it off, when it did. */
+  disabledReason: string | null;
+  disabledAt: string | null;
+  consecutiveFailures: number;
+  secretLast4: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreatedWebhook extends Webhook {
+  /** The signing secret. Returned only here. */
+  secret: string;
+}
+
+export interface WebhookSecret {
+  secret: string;
+}
+
+export interface WebhookListParams extends ListParams {
+  organizationId?: string;
+}
+
+export interface WebhookCreateInput {
+  /** Null or left out: server-wide (owner only). */
+  organizationId?: string | null;
+  url: string;
+  description?: string;
+  eventTypes: string[];
+}
+
+export interface WebhookUpdateInput {
+  url?: string;
+  description?: string;
+  eventTypes?: string[];
+  /** Turning it back on clears the failure count. */
+  enabled?: boolean;
+}
+
+export interface WebhookEventType {
+  /** An exact type such as `domain.verified`, or a pattern such as `domain.*` or `*`. */
+  type: string;
+  description: string;
+}
+
+export interface WebhookEventTypeList {
+  items: WebhookEventType[];
+}
+
+export interface WebhookTestResult {
+  ok: boolean;
+  statusCode: number | null;
+  error: string | null;
+}
+
+export type WebhookDeliveryStatus = "pending" | "delivered" | "failed";
+
+export interface WebhookDelivery {
+  id: string;
+  eventId: string;
+  eventType: string;
+  status: WebhookDeliveryStatus;
+  attempts: number;
+  lastStatusCode: number | null;
+  lastError: string | null;
+  nextAttemptAt: string | null;
+  deliveredAt: string | null;
+  createdAt: string;
+}
+
+export interface WebhookDeliveryParams {
+  status?: WebhookDeliveryStatus;
+  page?: number;
+  pageSize?: number;
+}
+
+export type SsoKind = "oidc" | "ldap";
+
+export interface SsoPublicProvider {
+  id: string;
+  kind: SsoKind;
+  name: string;
+}
+
+export interface SsoPublic {
+  providers: SsoPublicProvider[];
+  requireSso: boolean;
+}
+
+export interface SsoStart {
+  url: string;
+}
+
+export interface LdapLoginInput {
+  username: string;
+  password: string;
+}
+
+export interface SsoOidcSettings {
+  issuer: string;
+  clientId: string;
+  clientSecretSet: boolean;
+  clientSecretLast4: string | null;
+  scopes: string;
+  emailClaim: string;
+  requireVerifiedEmail: boolean;
+  /** The address to register with the identity provider. */
+  redirectUri: string;
+}
+
+export interface SsoGroupMapping {
+  group: string;
+  organizationId: string;
+}
+
+export interface SsoLdapSettings {
+  url: string;
+  startTls: boolean;
+  bindDn: string;
+  bindPasswordSet: boolean;
+  bindPasswordLast4: string | null;
+  baseDn: string;
+  userFilter: string;
+  emailAttribute: string;
+  groupAttribute: string;
+  groupMappings: SsoGroupMapping[];
+}
+
+export interface SsoAutoProvision {
+  enabled: boolean;
+  organizationId: string | null;
+}
+
+export interface SsoProvider {
+  id: string;
+  kind: SsoKind;
+  name: string;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+  oidc: SsoOidcSettings | null;
+  ldap: SsoLdapSettings | null;
+  autoProvision: SsoAutoProvision;
+}
+
+export interface SsoProviderList {
+  items: SsoProvider[];
+}
+
+export interface SsoOidcInput {
+  issuer: string;
+  clientId: string;
+  /** Write-only. Left out on update: the stored one is kept. */
+  clientSecret?: string;
+  scopes?: string;
+  emailClaim?: string;
+  requireVerifiedEmail?: boolean;
+}
+
+export interface SsoLdapInput {
+  url: string;
+  startTls?: boolean;
+  bindDn: string;
+  /** Write-only. Left out on update: the stored one is kept. */
+  bindPassword?: string;
+  baseDn: string;
+  userFilter?: string;
+  emailAttribute?: string;
+  groupAttribute?: string;
+  groupMappings?: SsoGroupMapping[];
+}
+
+export interface SsoProviderCreateInput {
+  kind: SsoKind;
+  name: string;
+  enabled?: boolean;
+  oidc?: SsoOidcInput;
+  ldap?: SsoLdapInput;
+  autoProvision?: SsoAutoProvision;
+}
+
+export interface SsoProviderUpdateInput {
+  name?: string;
+  enabled?: boolean;
+  oidc?: Partial<SsoOidcInput>;
+  ldap?: Partial<SsoLdapInput>;
+  autoProvision?: SsoAutoProvision;
+}
+
+export interface SsoTestResult {
+  ok: boolean;
+  message: string;
+}
+
+export interface SsoSettings {
+  requireSso: boolean;
+  /** Owners who may still sign in with a password while SSO is required. */
+  breakGlassAdminIds: string[];
+}
+
+export interface SsoSettingsInput {
+  requireSso?: boolean;
+  breakGlassAdminIds?: string[];
+}

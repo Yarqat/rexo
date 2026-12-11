@@ -190,12 +190,15 @@ describe("permissions", () => {
   const ids = (roles: RoleGrant[]) => visibleNav(roles).flatMap((section) => section.items.map((item) => item.id));
 
   it("shows the owner everything, in four or five sections", () => {
-    expect(ids(owner)).toEqual(["overview", "domains", "mailboxes", "aliases", "shared-mailboxes", "groups", "delivery", "organizations", "queue", "services", "admins", "tokens", "audit", "account"]);
+    expect(ids(owner)).toEqual(["overview", "domains", "mailboxes", "aliases", "shared-mailboxes", "groups", "delivery", "organizations", "queue", "services", "admins", "tokens", "audit", "webhooks", "sso", "account"]);
     expect(visibleNav(owner).length).toBeGreaterThanOrEqual(4);
     expect(visibleNav(owner).length).toBeLessThanOrEqual(5);
   });
   it("hides server-wide pages from an organisation administrator", () => {
-    expect(ids(orgAdmin)).toEqual(["overview", "domains", "mailboxes", "aliases", "shared-mailboxes", "groups", "delivery", "admins", "tokens", "audit", "account"]);
+    expect(ids(orgAdmin)).toEqual(["overview", "domains", "mailboxes", "aliases", "shared-mailboxes", "groups", "delivery", "admins", "tokens", "audit", "webhooks", "account"]);
+    expect(can(orgAdmin, "webhooks")).toBe(true);
+    expect(can(orgAdmin, "sso")).toBe(false);
+    expect(can(owner, "sso")).toBe(true);
     expect(visibleNav(orgAdmin).some((section) => section.id === "server")).toBe(false);
   });
   it("gives a domain administrator only mail and their own account", () => {
@@ -203,6 +206,8 @@ describe("permissions", () => {
     expect(can(domainAdmin, "domains.manage")).toBe(false);
     expect(can(orgAdmin, "domains.manage")).toBe(true);
     expect(can(orgAdmin, "queue")).toBe(false);
+    expect(can(domainAdmin, "webhooks")).toBe(false);
+    expect(can(domainAdmin, "sso")).toBe(false);
   });
   it("has unique ids, panel paths and an icon for every item", () => {
     const items = NAV.flatMap((section) => section.items);

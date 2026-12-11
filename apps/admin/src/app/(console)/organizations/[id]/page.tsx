@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useMe } from "@/components/auth";
 import { ConfirmDialog } from "@/components/dialog";
 import { DomainList } from "@/components/domain-list";
+import { OrganizationAppPasswordSetting } from "@/components/identity/org-identity";
 import { OrganizationStatus } from "@/components/org-parts";
 import { useScope } from "@/components/shell";
 import { DeniedState, DetailView } from "@/components/states";
@@ -97,6 +98,8 @@ function OrganizationDetail({ org, reload }: { org: Organization; reload: () => 
           <CardHeader title="Name" description="Shown in the organisation switcher and to this organisation's administrators." />
           <RenameForm key={org.name} org={org} onSaved={changed} />
         </Card>
+
+        <OrganizationAppPasswordSetting organizationId={org.id} />
 
         <Card>
           <CardHeader title="Suspend or delete" />

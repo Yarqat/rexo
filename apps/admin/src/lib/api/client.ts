@@ -8,6 +8,9 @@ export const CSRF_HEADER = "X-Rexo-CSRF";
 
 export type QueryValue = string | number | boolean | null | undefined;
 
+/** Second factors the API offers when sign-in needs one. */
+export type MfaMethod = "totp" | "passkey";
+
 export class ApiError extends Error {
   /** HTTP status, or 0 when the server could not be reached at all. */
   readonly status: number;
@@ -16,6 +19,14 @@ export class ApiError extends Error {
   readonly fields: Record<string, string>;
   /** True when sign-in needs a two-step code (or a correct one) before it can finish. */
   readonly mfaRequired: boolean;
+  /** Which second factors the account can use, when `mfaRequired` is true. */
+  readonly mfaMethods: MfaMethod[];
+  /**
+   * WebAuthn request options for a passkey as the second factor, when the
+   * account has passkeys. Pass to `startAuthentication({ optionsJSON })`.
+   * Kept as plain JSON here; the passkey helpers give it its proper type.
+   */
+  readonly passkeyOptions: Record<string, unknown> | null;
   /** The API's id for this request, to quote when looking in the server logs. */
   readonly requestId: string | null;
   /** False when the answer did not come from the API (no connection, or a proxy's own error page). */
@@ -27,6 +38,8 @@ export class ApiError extends Error {
     message: string;
     fields?: Record<string, string>;
     mfaRequired?: boolean;
+    mfaMethods?: MfaMethod[];
+    passkeyOptions?: Record<string, unknown> | null;
     requestId?: string | null;
     fromApi?: boolean;
   }) {
@@ -36,6 +49,8 @@ export class ApiError extends Error {
     this.code = init.code;
     this.fields = init.fields ?? {};
     this.mfaRequired = init.mfaRequired ?? false;
+    this.mfaMethods = init.mfaMethods ?? [];
+    this.passkeyOptions = init.passkeyOptions ?? null;
     this.requestId = init.requestId ?? null;
     this.fromApi = init.fromApi ?? false;
   }
@@ -91,10 +106,16 @@ function toFields(value: unknown): Record<string, string> {
   return out;
 }
 
+function toMfaMethods(value: unknown): MfaMethod[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is MfaMethod => item === "totp" || item === "passkey");
+}
+
 /**
  * Builds an ApiError from a failed response's status and parsed body. The API
  * always answers `{ error: { code, message, fields?, requestId } }`; sign-in
- * adds `mfaRequired: true` beside it when a two-step code is needed.
+ * adds `mfaRequired: true` beside it when a two-step code is needed, with
+ * `mfaMethods` and, for passkeys, `passkeyOptions`.
  */
 export function errorFromResponse(status: number, body: unknown): ApiError {
   const fromApi = isRecord(body) && isRecord(body.error) && typeof body.error.code === "string";
@@ -102,12 +123,15 @@ export function errorFromResponse(status: number, body: unknown): ApiError {
   const code = typeof envelope.code === "string" && envelope.code ? envelope.code : `http_${status}`;
   const message =
     typeof envelope.message === "string" && envelope.message.trim() ? envelope.message : fallbackMessage(status);
+  const mfaRequired = status === 401 && isRecord(body) && body.mfaRequired === true;
   return new ApiError({
     status,
     code,
     message,
     fields: toFields(envelope.fields),
-    mfaRequired: status === 401 && isRecord(body) && body.mfaRequired === true,
+    mfaRequired,
+    mfaMethods: mfaRequired && isRecord(body) ? toMfaMethods(body.mfaMethods) : [],
+    passkeyOptions: mfaRequired && isRecord(body) && isRecord(body.passkeyOptions) ? body.passkeyOptions : null,
     requestId: typeof envelope.requestId === "string" ? envelope.requestId : null,
     fromApi,
   });

@@ -9,6 +9,7 @@ import { NOT_MEASURED, formatMb, measuredLabel, quotaLevel, quotaPercent } from 
 import { useAction, useListControls, useQuery } from "@/lib/hooks";
 import { checkLocalPart, checkPassword, checkQuotaMb, collect } from "@/lib/validate";
 import { ConfirmDialog, Dialog } from "./dialog";
+import { MailboxAppPasswords } from "./identity/app-passwords";
 import { useScope } from "./shell";
 import { DelegatesPanel } from "./sharing/delegates";
 import { EmptyState } from "./states";
@@ -397,6 +398,11 @@ function MailboxManager({
       {/* sharing */}
       <Section title="Delegates">
         <DelegatesPanel mailbox={mailbox} />
+      </Section>
+
+      {/* identity */}
+      <Section title="App passwords">
+        <MailboxAppPasswords mailbox={mailbox} />
       </Section>
 
       <Section title="Delete">

@@ -79,6 +79,37 @@ import type {
   TraceMessage,
   TraceMessageSummary,
   TraceParams,
+  // identity
+  CreatedWebhook,
+  LdapLoginInput,
+  MailboxAppPasswordList,
+  OrganizationIdentity,
+  OrganizationIdentityInput,
+  PasskeyChallenge,
+  PasskeyList,
+  PasskeyLoginInput,
+  PasskeyRegistered,
+  PasskeyRegisterInput,
+  PasskeyRemoveInput,
+  PublicKeyCredentialCreationOptionsJSON,
+  SsoProvider,
+  SsoProviderCreateInput,
+  SsoProviderList,
+  SsoProviderUpdateInput,
+  SsoPublic,
+  SsoSettings,
+  SsoSettingsInput,
+  SsoStart,
+  SsoTestResult,
+  Webhook,
+  WebhookCreateInput,
+  WebhookDelivery,
+  WebhookDeliveryParams,
+  WebhookEventTypeList,
+  WebhookListParams,
+  WebhookSecret,
+  WebhookTestResult,
+  WebhookUpdateInput,
 } from "./types";
 
 export * from "./types";
@@ -264,6 +295,74 @@ export function createApi(http: Http) {
       settings: () => http.get<DeliverySettings>("/delivery/settings"),
       /** Owner only. */
       updateSettings: (input: DeliverySettingsInput) => http.patch<DeliverySettings>("/delivery/settings", { body: input }),
+    },
+
+    // --- identity: passkeys, app passwords, webhooks, single sign-on ---
+
+    /** The signed-in administrator's passkeys. */
+    passkeys: {
+      list: () => http.get<PasskeyList>("/auth/passkeys"),
+      /** Options for `startRegistration({ optionsJSON })`. */
+      registrationOptions: () =>
+        http.post<PublicKeyCredentialCreationOptionsJSON>("/auth/passkeys/registration-options", { body: {} }),
+      /** Saves the new passkey. Recovery codes come back once when it is the account's first second factor. */
+      register: (input: PasskeyRegisterInput) => http.post<PasskeyRegistered>("/auth/passkeys", { body: input }),
+      /** Needs the current password or a code, like turning off two-step sign-in. */
+      remove: (passkeyId: string, input: PasskeyRemoveInput) => http.delete<Ok>(`/auth/passkeys/${id(passkeyId)}`, { body: input }),
+      /** Sign-in with a passkey alone: first ask for a challenge... */
+      loginOptions: () => http.post<PasskeyChallenge>("/auth/passkey/options", { body: {}, quietUnauthorized: true }),
+      /** ...then send what the browser signed. Sets the session cookies like `auth.login`. */
+      login: (input: PasskeyLoginInput) => http.post<Me>("/auth/passkey/login", { body: input, quietUnauthorized: true }),
+    },
+
+    /** App passwords of one mailbox, for administrators to see and revoke. */
+    appPasswords: {
+      list: (mailboxId: string) => http.get<MailboxAppPasswordList>(`/mailboxes/${id(mailboxId)}/app-passwords`),
+      remove: (mailboxId: string, appPasswordId: string) =>
+        http.delete<Ok>(`/mailboxes/${id(mailboxId)}/app-passwords/${id(appPasswordId)}`),
+    },
+
+    /** Per-organisation sign-in rules for mailboxes. */
+    organizationIdentity: {
+      get: (orgId: string) => http.get<OrganizationIdentity>(`/organizations/${id(orgId)}/identity`),
+      update: (orgId: string, input: OrganizationIdentityInput) =>
+        http.patch<OrganizationIdentity>(`/organizations/${id(orgId)}/identity`, { body: input }),
+    },
+
+    webhooks: {
+      eventTypes: () => http.get<WebhookEventTypeList>("/webhooks/event-types"),
+      list: (params?: WebhookListParams) => http.get<Paged<Webhook>>("/webhooks", { query: params }),
+      get: (webhookId: string) => http.get<Webhook>(`/webhooks/${id(webhookId)}`),
+      /** The answer carries the signing secret, this once. */
+      create: (input: WebhookCreateInput) => http.post<CreatedWebhook>("/webhooks", { body: input }),
+      update: (webhookId: string, input: WebhookUpdateInput) => http.patch<Webhook>(`/webhooks/${id(webhookId)}`, { body: input }),
+      remove: (webhookId: string) => http.delete<Ok>(`/webhooks/${id(webhookId)}`),
+      /** A new signing secret; the old one stops working at once. */
+      rotateSecret: (webhookId: string) => http.post<WebhookSecret>(`/webhooks/${id(webhookId)}/secret`, { body: {} }),
+      test: (webhookId: string) => http.post<WebhookTestResult>(`/webhooks/${id(webhookId)}/test`, { body: {} }),
+      deliveries: (webhookId: string, params?: WebhookDeliveryParams) =>
+        http.get<Paged<WebhookDelivery>>(`/webhooks/${id(webhookId)}/deliveries`, { query: params }),
+      resend: (webhookId: string, deliveryId: string) =>
+        http.post<WebhookDelivery>(`/webhooks/${id(webhookId)}/deliveries/${id(deliveryId)}/resend`, { body: {} }),
+    },
+
+    sso: {
+      /** For the sign-in page; needs no session. */
+      publicInfo: () => http.get<SsoPublic>("/auth/sso", { quietUnauthorized: true }),
+      /** Returns the identity provider's address to send the browser to. */
+      startOidc: (providerId: string) =>
+        http.post<SsoStart>(`/auth/sso/oidc/${id(providerId)}/start`, { body: {}, quietUnauthorized: true }),
+      loginLdap: (providerId: string, input: LdapLoginInput) =>
+        http.post<Me>(`/auth/sso/ldap/${id(providerId)}/login`, { body: input, quietUnauthorized: true }),
+      /** Owner only from here on. */
+      providers: () => http.get<SsoProviderList>("/sso/providers"),
+      createProvider: (input: SsoProviderCreateInput) => http.post<SsoProvider>("/sso/providers", { body: input }),
+      updateProvider: (providerId: string, input: SsoProviderUpdateInput) =>
+        http.patch<SsoProvider>(`/sso/providers/${id(providerId)}`, { body: input }),
+      removeProvider: (providerId: string) => http.delete<Ok>(`/sso/providers/${id(providerId)}`),
+      testProvider: (providerId: string) => http.post<SsoTestResult>(`/sso/providers/${id(providerId)}/test`, { body: {} }),
+      settings: () => http.get<SsoSettings>("/sso/settings"),
+      updateSettings: (input: SsoSettingsInput) => http.patch<SsoSettings>("/sso/settings", { body: input }),
     },
   };
 }

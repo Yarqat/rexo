@@ -8,6 +8,7 @@
 
 import {
   AtSign,
+  FingerprintPattern,
   Building2,
   Globe,
   HeartPulse,
@@ -21,6 +22,7 @@ import {
   ShieldCheck,
   Users,
   UsersRound,
+  Webhook,
   type LucideIcon,
 } from "lucide-react";
 import type { RoleGrant } from "./api/types";
@@ -75,6 +77,9 @@ export const NAV: NavSection[] = [
       { id: "admins", href: "/admins", label: "Administrators", icon: Users, requires: "admins" },
       { id: "tokens", href: "/tokens", label: "API tokens", icon: KeyRound, requires: "tokens" },
       { id: "audit", href: "/audit", label: "Audit log", icon: ScrollText, requires: "audit" },
+      // identity: webhooks and single sign-on
+      { id: "webhooks", href: "/webhooks", label: "Webhooks", icon: Webhook, requires: "webhooks" },
+      { id: "sso", href: "/sso", label: "Single sign-on", icon: FingerprintPattern, requires: "sso" },
     ],
   },
   { id: "account", label: "You", items: [{ id: "account", href: "/account", label: "Account security", icon: ShieldCheck }] },

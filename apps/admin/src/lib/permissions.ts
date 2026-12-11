@@ -14,13 +14,16 @@ export type Capability =
   | "services"
   | "admins"
   | "audit"
-  | "tokens";
+  | "tokens"
+  // identity
+  | "webhooks" // owner: server-wide and every organisation; org_admin: their organisations
+  | "sso"; // owner only
 
 const RANK: Record<Role, number> = { owner: 3, org_admin: 2, domain_admin: 1 };
 
 const GRANTS: Record<Role, Capability[]> = {
-  owner: ["organizations", "domains.manage", "mail", "queue", "services", "admins", "audit", "tokens"],
-  org_admin: ["domains.manage", "mail", "admins", "audit", "tokens"],
+  owner: ["organizations", "domains.manage", "mail", "queue", "services", "admins", "audit", "tokens", "webhooks", "sso"],
+  org_admin: ["domains.manage", "mail", "admins", "audit", "tokens", "webhooks"],
   domain_admin: ["mail", "tokens"],
 };
 
