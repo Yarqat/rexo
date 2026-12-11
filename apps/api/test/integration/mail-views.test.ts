@@ -84,6 +84,7 @@ describe('the four mail views', () => {
       // campaigns: sending subdomains Postfix takes bounce reports for
       'mail_campaign_domains',
       'mail_domains',
+      'mail_group_moderators',
       'mail_group_policies',
       'mail_group_senders',
       'mail_mailboxes',
@@ -125,6 +126,7 @@ describe('the four mail views', () => {
       'mail_app_passwords:SELECT',
       'mail_campaign_domains:SELECT',
       'mail_domains:SELECT',
+      'mail_group_moderators:SELECT',
       'mail_group_policies:SELECT',
       'mail_group_senders:SELECT',
       'mail_mailboxes:SELECT',

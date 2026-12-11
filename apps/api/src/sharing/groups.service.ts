@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import type { DistributionGroup, Prisma } from '@prisma/client';
 import { AuditService, type AuditContext } from '../audit/audit.service';
 import type { Actor } from '../auth/actor';
-import { badRequest, notFound, unprocessable, validationFailed } from '../common/errors';
+import { badRequest, conflict, notFound, unprocessable, validationFailed } from '../common/errors';
 import { normalizeDomainName, normalizeEmailAddress, normalizeLocalPart } from '../common/names';
 import { pageOf, paging } from '../common/pagination.dto';
 import { EventsService } from '../events/events.service';
@@ -385,7 +385,10 @@ export class GroupsService {
     ctx: AuditContext,
   ): Promise<void> {
     const entry = await this.moderation.requireHeldFor(group, queueId);
-    if (decision === 'release') await this.moderation.release(queueId);
+    if (decision === 'release') {
+      await this.requireModeratesAll(entry.originalRecipients, group.id, by);
+      await this.moderation.release(queueId);
+    }
     else await this.moderation.decline(queueId);
     const who = 'actor' in by ? { actor: by.actor } : { actorLabel: by.mailbox };
     await this.audit.record(
@@ -405,6 +408,31 @@ export class GroupsService {
       { groupId: group.id, address: group.address, queueId, sender: entry.sender },
       { organizationId: group.organizationId, domainId: group.domainId },
     );
+  }
+
+  /**
+   * Releasing delivers the message to every recipient at once, so a message
+   * also held for another moderated group (possibly in another organisation)
+   * may only be released by someone who may moderate all of them. Declining
+   * stays open to each group's moderators.
+   */
+  private async requireModeratesAll(recipients: string[], groupId: string, by: { actor: Actor } | { mailbox: string }): Promise<void> {
+    const others = await this.prisma.distributionGroup.findMany({
+      where: { address: { in: recipients }, moderated: true, id: { not: groupId } },
+      select: { id: true },
+    });
+    if (others.length === 0) return;
+    const ids = others.map((g) => g.id);
+    const allowed =
+      'actor' in by
+        ? await this.prisma.distributionGroup.count({ where: { AND: [this.scope(by.actor), { id: { in: ids } }] } })
+        : await this.prisma.distributionGroupModerator.count({ where: { groupId: { in: ids }, mailbox: { address: by.mailbox } } });
+    if (allowed < ids.length) {
+      throw conflict(
+        'other_group_moderation',
+        'This message was also sent to another moderated group, so only someone who moderates every one of those groups can release it. You can decline it instead.',
+      );
+    }
   }
 
   async decideAsAdmin(actor: Actor, id: string, queueId: string, decision: 'release' | 'decline', ctx: AuditContext): Promise<void> {

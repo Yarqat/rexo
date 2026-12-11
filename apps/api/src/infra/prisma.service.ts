@@ -23,6 +23,8 @@ export const MAIL_VIEWS = [
   'mail_app_passwords',
   // campaigns: sending subdomains Postfix accepts bounce reports for.
   'mail_campaign_domains',
+  // Postfix group policy: moderators by the mailbox they sign in with.
+  'mail_group_moderators',
 ] as const;
 
 @Injectable()

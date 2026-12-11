@@ -92,12 +92,12 @@ describe('sharing', () => {
     };
   };
   /** What the Postfix policy service decides, using the same query it runs. */
-  const decide = async (recipient: string, sender: string): Promise<string> => {
+  const decide = async (recipient: string, sender: string, login = ''): Promise<string> => {
     const domain = sender.includes('@') ? `@${sender.slice(sender.lastIndexOf('@') + 1)}` : '';
     const rows = await t.mailDb.$queryRaw<Array<{ policy: string; moderated: boolean; allowed: boolean; moderator: boolean }>>`
       SELECT p.policy, p.moderated,
         EXISTS (SELECT 1 FROM mail_group_senders s WHERE s.address = p.address AND s.sender IN (${sender}, ${domain})) AS allowed,
-        EXISTS (SELECT 1 FROM mail_group_senders s WHERE s.address = p.address AND s.sender = ${sender} AND s.moderator) AS moderator
+        EXISTS (SELECT 1 FROM mail_group_moderators m WHERE m.address = p.address AND m.login = ${login}) AS moderator
       FROM mail_group_policies p WHERE p.address = ${recipient}`;
     const row = rows[0];
     if (!row) return 'DUNNO';
@@ -466,10 +466,16 @@ describe('sharing', () => {
       expect(res.status).toBe(200);
       expect(res.body.moderators).toEqual([{ mailboxId: ids.ivan, address: 'ivan@example.org', displayName: 'ivan Example' }]);
       expect(await decide('team@example.org', 'stranger@example.net')).toBe('HOLD');
-      expect(await decide('team@example.org', 'ivan@example.org')).toBe('DUNNO');
+      expect(await decide('team@example.org', 'ivan@example.org', 'ivan@example.org')).toBe('DUNNO');
+      // The moderator is whoever signed in, not the sender address: ivan may
+      // send as support@, but so may others, and mail that did not sign in
+      // (port 25, Dovecot's filters) is never from a moderator.
+      expect(await decide('team@example.org', 'support@example.org', 'ivan@example.org')).toBe('DUNNO');
+      expect(await decide('team@example.org', 'support@example.org', 'hana@example.org')).toBe('HOLD');
+      expect(await decide('team@example.org', 'ivan@example.org')).toBe('HOLD');
       // Moderators may send even when the policy would refuse them.
       expect((await owner.patch(`/groups/${ids.team}`, { senderPolicy: 'list', allowedSenders: [] })).status).toBe(200);
-      expect(await decide('team@example.org', 'ivan@example.org')).toBe('DUNNO');
+      expect(await decide('team@example.org', 'ivan@example.org', 'ivan@example.org')).toBe('DUNNO');
       expect(await decide('team@example.org', 'stranger@example.net')).toBe('REJECT');
       expect((await owner.patch(`/groups/${ids.team}`, { senderPolicy: 'anyone' })).status).toBe(200);
     });
@@ -510,6 +516,48 @@ describe('sharing', () => {
       const released = await t.db.auditEvent.findFirst({ where: { action: 'group.message_release' } });
       expect(released).toMatchObject({ actor: 'ivan@example.org', organizationId: orgA });
       expect(await t.db.event.count({ where: { type: { in: ['group.message_released', 'group.message_declined'] } } })).toBe(2);
+    });
+
+    it('releases a message also held for another moderated group only for someone who moderates both', async () => {
+      // Organisation B's moderated group.
+      const bGroup = await adminB.patch(`/groups/${ids.bGroup}`, { moderated: true, moderators: ['omar@example.com'] });
+      expect(bGroup.status, JSON.stringify(bGroup.body)).toBe(200);
+      agent.held = [
+        { queue_id: 'CAFE0001', arrival_time: Math.floor(Date.now() / 1000), message_size: 10, sender: 'x@example.net', from: '', subject: 'Both', original_recipients: ['team@example.org', 'all@example.com'] },
+      ];
+      agent.calls = [];
+      const ivan = internal('ivan@example.org');
+      const refused = await ivan.post(`/moderation/${ids.team}/CAFE0001/release`);
+      expect(refused.status).toBe(409);
+      expect(refused.body.error.code).toBe('other_group_moderation');
+      // Nothing about the other group is given away.
+      expect(JSON.stringify(refused.body)).not.toContain('example.com');
+      expect((await owner.post(`/groups/${ids.team}/held/CAFE0001/release`)).status).toBe(200);
+      expect(agent.calls).toEqual(['GET /held', 'GET /held', 'POST /queue/CAFE0001/release']);
+      // Declining stays possible for each group's moderators.
+      agent.held = [
+        { queue_id: 'CAFE0002', arrival_time: Math.floor(Date.now() / 1000), message_size: 10, sender: 'x@example.net', from: '', subject: 'Both', original_recipients: ['team@example.org', 'all@example.com'] },
+      ];
+      expect((await adminB.post(`/groups/${ids.bGroup}/held/CAFE0002/release`)).status).toBe(409);
+      expect((await ivan.delete(`/moderation/${ids.team}/CAFE0002`)).status).toBe(200);
+      expect((await adminB.patch(`/groups/${ids.bGroup}`, { moderated: false })).status).toBe(200);
+    });
+
+    it('keeps aliases in one organisation from routing around another organisation\'s group rules', async () => {
+      expect((await adminB.patch(`/organizations/${orgB}/mail-settings`, { allowExternalForwarding: true })).status).toBe(200);
+      const alias = await adminB.post('/aliases', { domainId: domainB.id, localPart: 'sneaky', destinations: ['team@example.org'] });
+      expect(alias.status, JSON.stringify(alias.body)).toBe(201);
+      const rows = async () => (await mail<{ destination: string }>(`SELECT destination FROM mail_aliases WHERE source = 'sneaky@example.com'`)).map((r) => r.destination);
+      // team@example.org accepts mail from anyone and is not moderated: forwarded as usual.
+      expect((await owner.patch(`/groups/${ids.team}`, { senderPolicy: 'anyone', moderated: false })).status).toBe(200);
+      expect(await rows()).toEqual(['team@example.org']);
+      // With sender rules or moderation, the alias stops delivering there.
+      expect((await owner.patch(`/groups/${ids.team}`, { senderPolicy: 'organization' })).status).toBe(200);
+      expect(await rows()).toEqual([]);
+      expect((await owner.patch(`/groups/${ids.team}`, { senderPolicy: 'anyone', moderated: true, moderators: ['ivan@example.org'] })).status).toBe(200);
+      expect(await rows()).toEqual([]);
+      expect((await adminB.delete(`/aliases/${alias.body.id}`)).status).toBe(200);
+      expect((await owner.patch(`/groups/${ids.team}`, { moderated: false })).status).toBe(200);
     });
 
     it('says plainly when the mail queue cannot be reached', async () => {
