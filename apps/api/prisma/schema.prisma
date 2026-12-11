@@ -387,4 +387,106 @@ model DistributionGroupModerator {
   @@unique([groupId, mailboxId])
   @@index([mailboxId])
   @@map("distribution_group_moderators")
+// --- delivery ----------------------------------------------------------------
+
+/// One message as Postfix handled it (one queue id), with who sent it.
+/// Written from the delivery agent's reports; removed after the retention
+/// period in the `delivery` setting. No foreign keys to tenants on purpose:
+/// the trace must stay readable after a mailbox or domain is deleted.
+model DeliveryMessage {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Postfix queue id, e.g. 4F2A1B2C3D. Postfix reuses them over time.
+  queueId        String   @map("queue_id")
+  /// The Message-ID header without angle brackets. Null until known.
+  messageId      String?  @map("message_id")
+  /// Envelope sender, lowercase; empty for bounce messages (null sender).
+  sender         String   @default("")
+  /// The mailbox that signed in to send it; null for mail from other servers.
+  login          String?
+  organizationId String?  @map("organization_id") @db.Uuid
+  domainId       String?  @map("domain_id") @db.Uuid
+  firstAt        DateTime @map("first_at") @db.Timestamptz(6)
+  lastAt         DateTime @map("last_at") @db.Timestamptz(6)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  events DeliveryEvent[]
+
+  @@index([queueId, lastAt])
+  @@index([messageId])
+  @@index([sender])
+  @@index([login])
+  @@index([organizationId, lastAt])
+  @@index([domainId, lastAt])
+  @@index([lastAt])
+  @@map("delivery_messages")
+}
+
+/// One delivery result for one recipient, from one Postfix log line.
+model DeliveryEvent {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  deliveryMessageId String   @map("delivery_message_id") @db.Uuid
+  queueId           String   @map("queue_id")
+  messageId         String?  @map("message_id")
+  sender            String   @default("")
+  /// Lowercase. Empty for an "expired" line that named no recipient.
+  recipient         String
+  /// The address the sender used when an alias led to `recipient`.
+  origRecipient     String?  @map("orig_recipient")
+  /// sent | deferred | bounced | expired
+  status            String
+  dsn               String?
+  /// What the receiving server (or Postfix) said, as logged.
+  detail            String   @default("")
+  relay             String?
+  /// Seconds from arrival to this result, as Postfix reported it.
+  delaySeconds      Float?   @map("delay_seconds")
+  at                DateTime @db.Timestamptz(6)
+  organizationId    String?  @map("organization_id") @db.Uuid
+  domainId          String?  @map("domain_id") @db.Uuid
+  /// Identifies the log line, so a line reported twice is stored once.
+  dedupeKey         String   @unique @map("dedupe_key")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  message DeliveryMessage @relation(fields: [deliveryMessageId], references: [id], onDelete: Cascade)
+
+  @@index([deliveryMessageId, recipient, at])
+  @@index([recipient])
+  @@index([at])
+  @@map("delivery_events")
+}
+
+/// A read receipt (MDN) a recipient sent back for a message this mailbox
+/// sent, found in the mailbox by webmail. Only that mailbox ever sees it.
+model DeliveryReadReceipt {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  mailboxId   String   @map("mailbox_id") @db.Uuid
+  messageId   String   @map("message_id")
+  /// Lowercase address from the receipt's Final-Recipient field.
+  recipient   String
+  /// displayed | deleted | other
+  disposition String
+  at          DateTime @db.Timestamptz(6)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([mailboxId, messageId, recipient])
+  @@index([createdAt])
+  @@map("delivery_read_receipts")
+}
+
+/// The opt-in "opened" signal for one sent message: a one-pixel image whose
+/// first fetch is recorded. Approximate by nature.
+model DeliveryReadSignal {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  mailboxId     String    @map("mailbox_id") @db.Uuid
+  messageId     String    @map("message_id")
+  /// SHA-256 of the token in the image address; the token itself is not kept.
+  tokenHash     String    @unique @map("token_hash")
+  firstOpenedAt DateTime? @map("first_opened_at") @db.Timestamptz(6)
+  lastOpenedAt  DateTime? @map("last_opened_at") @db.Timestamptz(6)
+  opens         Int       @default(0)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([mailboxId, messageId])
+  @@index([createdAt])
+  @@map("delivery_read_signals")
 }

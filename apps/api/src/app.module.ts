@@ -25,6 +25,8 @@ import { DomainsController } from './domains/domains.controller';
 import { DomainsService } from './domains/domains.service';
 import { EventsModule } from './events/events.module';
 import { CoreModule } from './infra/core.module';
+// delivery
+import { DeliveryModule } from './delivery/delivery.module';
 import { InternalModule } from './internal/internal.module';
 import { InternalMeController } from './internal/me.controller';
 import { JobsModule } from './jobs/jobs.module';
@@ -58,6 +60,8 @@ export class AppModule {
         InternalModule,
         // sharing
         SharingModule,
+        // delivery
+        DeliveryModule,
       ],
       controllers: [
         ServicesController,
