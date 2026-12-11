@@ -15,8 +15,18 @@ function imageSignature(address: string, remoteUrl: string): string {
   return sign(deriveKey("image-proxy/v1"), `${address.toLowerCase()}\n${remoteUrl}`);
 }
 
-export function imageProxyUrl(address: string, remoteUrl: string): string {
-  return `/mailapi/image?u=${encodeURIComponent(remoteUrl)}&s=${imageSignature(address, remoteUrl)}`;
+export function imageProxyUrl(address: string, remoteUrl: string, account?: string): string {
+  return `/mailapi/image?u=${encodeURIComponent(remoteUrl)}&s=${imageSignature(address, remoteUrl)}${accountParam(account)}`;
+}
+
+/** `&account=<address>` for links the browser loads without our headers (pictures), when the request named a mailbox. */
+function accountParam(account: string | undefined): string {
+  return account ? `&account=${encodeURIComponent(account)}` : "";
+}
+
+export interface ViewLinks {
+  /** The mailbox the request named (X-Rexo-Account or ?account=); repeated on every /mailapi link in the HTML. */
+  account?: string;
 }
 
 export function isValidImageSignature(address: string, remoteUrl: string, signature: string): boolean {
@@ -26,7 +36,7 @@ export function isValidImageSignature(address: string, remoteUrl: string, signat
 export type ViewMode = "block" | "proxy" | "compose";
 
 /** Converts a fetched message into what the browser is allowed to see. */
-export function toDetail(address: string, raw: RawMessage, mode: ViewMode, extra: Pick<MessageDetail, "auth" | "senderWarning"> = {}): MessageDetail {
+export function toDetail(address: string, raw: RawMessage, mode: ViewMode, extra: Pick<MessageDetail, "auth" | "senderWarning"> = {}, links: ViewLinks = {}): MessageDetail {
   const { summary, structure } = raw;
   let html: string | null = null;
   let hasRemoteImages = false;
@@ -38,13 +48,13 @@ export function toDetail(address: string, raw: RawMessage, mode: ViewMode, extra
     } else {
       const result = sanitizeEmailHtml(raw.rawHtml, {
         remoteImages: mode,
-        proxyUrl: (url) => imageProxyUrl(address, url),
+        proxyUrl: (url) => imageProxyUrl(address, url, links.account),
         cidUrl: (cid) => {
           // The message's own parts are not remote content, so they show without "Load images".
           const part = findByContentId(structure.inline, cid);
           if (!part) return null;
           usedInline.add(part.part);
-          return `/mailapi/attachment?folder=${encodeURIComponent(summary.folder)}&uid=${summary.uid}&cid=${encodeURIComponent(part.contentId)}`;
+          return `/mailapi/attachment?folder=${encodeURIComponent(summary.folder)}&uid=${summary.uid}&cid=${encodeURIComponent(part.contentId)}${accountParam(links.account)}`;
         },
       });
       html = result.html;

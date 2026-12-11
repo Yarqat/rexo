@@ -54,9 +54,20 @@ export interface MessageSummary {
   snoozedUntil?: string;      // ISO, only in the Snoozed folder
   pinned?: boolean;
   hasNote?: boolean;
+  /** Webmail's own keywords on the message: `$Rexo…` marks (e.g. `$RexoSnoozed`) and `$rexo_<id>` labels. Never `\` system flags. */
+  keywords?: string[];
+  /** Carries a calendar invitation: a text/calendar part or an .ics attachment. */
+  isInvitation?: boolean;
 }
 
 export type LabelColor = "blue" | "violet" | "mint" | "sun" | "sky" | "pink" | "orange" | "slate";
+
+/** A mailbox label (`GET /mailapi/labels`); on messages it is the IMAP keyword `$rexo_<id>`. */
+export interface Label {
+  id: string;
+  name: string;
+  color: LabelColor;
+}
 
 export interface MessageList {
   folder: string;

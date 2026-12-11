@@ -16,7 +16,7 @@ import { parseSharedPath } from "@/lib/shared/sharing";
 import { findByContentId } from "@/lib/shared/inline-images";
 import { imapEndpoint, imapIdleMs, imapPoolSize } from "./env";
 import { HttpError } from "./errors";
-import { decodeBodyFragment, makePreview, readHeader, readHeaders, summariseStructure, type StructureSummary } from "./mime";
+import { decodeBodyFragment, hasInvitation, makePreview, readHeader, readHeaders, summariseStructure, type StructureSummary } from "./mime";
 import { KeyedPool } from "./pool";
 import { allOf, compileTerms, parseSearch, PINNED_KEYWORD, type CompileContext } from "./search-syntax";
 import { assignThreads, normaliseMessageId, parseMessageIds } from "./threading";
@@ -387,6 +387,23 @@ export function labelsFromFlags(flags: Iterable<string> | undefined): string[] {
 /** Set on a message that came back from snooze, so the list can say so. */
 export const SNOOZED_KEYWORD = "$RexoSnoozed";
 
+/**
+ * Webmail's own keywords on a message, for the list: `$Rexo…` marks in their
+ * usual spelling and `$rexo_<id>` labels in lower case (IMAP keywords are
+ * case-insensitive). System flags (`\Seen`, ...) and other apps' keywords are left out.
+ */
+export function rexoKeywords(flags: Iterable<string> | undefined): string[] {
+  const canonical = new Map([SNOOZED_KEYWORD, PINNED_KEYWORD].map((k) => [k.toLowerCase(), k]));
+  const out = new Set<string>();
+  for (const flag of flags ?? []) {
+    if (!flag.startsWith("$")) continue;
+    const lower = flag.toLowerCase();
+    if (/^\$rexo_[a-z0-9]{8}$/.test(lower)) out.add(lower);
+    else if (lower.startsWith("$rexo")) out.add(canonical.get(lower) ?? flag);
+  }
+  return [...out].sort();
+}
+
 export function toFetched(folder: string, msg: FetchMessageObject): FetchedSummary {
   const env = msg.envelope ?? {};
   const structure = summariseStructure(msg.bodyStructure);
@@ -416,8 +433,15 @@ export function toFetched(folder: string, msg: FetchMessageObject): FetchedSumma
       labels: labelsFromFlags(msg.flags),
       pinned: [...(msg.flags ?? [])].some((f) => f.toLowerCase() === PINNED_KEYWORD.toLowerCase()),
       isNewsletter: listUnsubscribe !== "" || readHeader(msg.headers, "list-id") !== "",
+      ...summaryExtras(msg),
     },
   };
+}
+
+/** `keywords` and `isInvitation`, only when there is something to say, to keep list responses small. */
+function summaryExtras(msg: FetchMessageObject): Pick<MessageSummary, "keywords" | "isInvitation"> {
+  const keywords = rexoKeywords(msg.flags);
+  return { ...(keywords.length > 0 ? { keywords } : {}), ...(hasInvitation(msg.bodyStructure) ? { isInvitation: true } : {}) };
 }
 
 /** Fills in the one-line previews with as few round trips as possible. The mailbox must be locked. */

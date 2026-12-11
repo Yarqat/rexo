@@ -4,7 +4,7 @@ import { HttpError } from "@/lib/server/errors";
 import { listFollowUps } from "@/lib/server/followups";
 import { authed, json, requireFolder } from "@/lib/server/http";
 import { listMessages, parseFilter } from "@/lib/server/imap";
-import { knownLabels, labelSearchContext } from "@/lib/server/labels";
+import { keepKnownLabels, labelSearchContext } from "@/lib/server/labels";
 import { notesPresent } from "@/lib/server/notes";
 import { SNOOZED_FOLDER } from "@/lib/server/snooze/mail";
 import { listSnoozed } from "@/lib/server/snooze/store";
@@ -45,7 +45,7 @@ export const GET = authed(async ({ url, session, imap }) => {
     list.items.map((i) => i.messageId),
   );
   for (const item of list.items) {
-    item.labels = knownLabels(item.labels, labels.ids);
+    keepKnownLabels(item, labels.ids);
     if (item.messageId && withNotes.has(item.messageId)) item.hasNote = true;
   }
   if (folder === SNOOZED_FOLDER) {

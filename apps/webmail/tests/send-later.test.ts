@@ -169,6 +169,20 @@ describe("send later", () => {
     expect(state.sent).toHaveLength(1);
   });
 
+  it("hands the Track ticks back with the draft on undo send and on cancelling a scheduled message", async () => {
+    const tracked = { format: "html", html: "<p>See <a href=\"https://example.net/plan\">the plan</a>.</p>", trackOpens: true, trackClicks: true };
+    const held = await send<OutboxItem>((await routes.outbox()).POST, makeRequest("POST", "/mailapi/outbox", payload(tracked), csrf));
+    expect(held.status).toBe(201);
+    const undone = await send<{ restored: RestoredCompose }>((await routes.outbox()).DELETE, makeRequest("DELETE", "/mailapi/outbox", { id: held.body.id }, csrf));
+    expect(undone.status).toBe(200);
+    expect(undone.body.restored.payload).toMatchObject({ subject: "Monday", trackOpens: true, trackClicks: true });
+
+    const opensOnly = await schedule(Date.now() + DAY, { ...tracked, trackClicks: false });
+    const cancel = await send<{ restored: RestoredCompose }>((await routes.outboxItem()).DELETE, makeRequest("DELETE", `/mailapi/outbox/${opensOnly.body.scheduled.id}`, undefined, csrf));
+    expect(cancel.body.restored.payload).toMatchObject({ trackOpens: true, trackClicks: false });
+    expect(state.sent).toEqual([]);
+  });
+
   it("checks the time, the recipients and CSRF before holding anything", async () => {
     expect((await schedule(Date.now() + 10_000)).status).toBe(400);
     expect((await schedule(Date.now() + 400 * DAY)).status).toBe(400);

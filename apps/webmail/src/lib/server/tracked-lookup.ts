@@ -1,7 +1,8 @@
 /**
- * The Message-IDs of sent messages that carry the opt-in "opened" signal,
- * for the `tracked` list filter. The real lookup (the API's tracking ids)
- * is connected where it lives; until then the default knows of none.
+ * The Message-IDs of sent messages that carry opt-in tracking, for the
+ * `tracked` list filter. `src/instrumentation.ts` connects the API's lookup
+ * (`apiTrackedLookup` in tracking.ts) at start-up; before that, and in tests
+ * that do not set one, the default knows of none.
  */
 
 export type TrackedLookup = (session: { address: string }) => Promise<Set<string>>;

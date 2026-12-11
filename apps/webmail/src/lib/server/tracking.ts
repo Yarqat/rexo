@@ -4,6 +4,7 @@ import { cleanId } from "./delivery";
 import { HttpError } from "./errors";
 import { internalApi, InternalApiError } from "./internal-api";
 import { collectComposeLinks, sanitizeComposeHtml } from "./sanitize";
+import type { TrackedLookup } from "./tracked-lookup";
 
 /**
  * Email tracking in webmail: what the owner allows, registering a message's
@@ -13,6 +14,8 @@ import { collectComposeLinks, sanitizeComposeHtml } from "./sanitize";
 
 export const MAX_TRACKED_LINKS = 200;
 export const MAX_SUMMARY_IDS = 100;
+/** Tracked Message-IDs asked for by the "Tracked" filter: the same cap the IMAP search applies (MAX_TRACKED_IDS). */
+const MAX_TRACKED_LOOKUP = 500;
 const MAX_URL_LENGTH = 2048;
 const OPTIONS_TTL_MS = 60_000;
 const OPTIONS_FAILURE_TTL_MS = 10_000;
@@ -196,3 +199,23 @@ export async function trackedMessageIds(address: string, limit = 500): Promise<s
   const result = await internalApi<{ messageIds: string[] }>(address, "/tracking/ids", { query: { limit } });
   return Array.isArray(result?.messageIds) ? result.messageIds : [];
 }
+
+/** True when the API could not be reached or could not answer, as opposed to refusing the request. */
+function apiAway(err: unknown): boolean {
+  return err instanceof InternalApiError && (err.upstreamStatus === 0 || err.upstreamStatus >= 500 || err.upstreamStatus === 401);
+}
+
+/**
+ * The `filter=tracked` lookup (see tracked-lookup.ts), connected at start-up:
+ * the signed-in mailbox's own tracked Message-IDs from the API. When the API
+ * is away the filter shows nothing rather than failing the list, as the
+ * Sent list badges do.
+ */
+export const apiTrackedLookup: TrackedLookup = async (session) => {
+  try {
+    return new Set(await trackedMessageIds(session.address, MAX_TRACKED_LOOKUP));
+  } catch (err) {
+    if (apiAway(err)) return new Set();
+    throw err;
+  }
+};

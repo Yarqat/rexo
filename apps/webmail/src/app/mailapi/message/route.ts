@@ -1,13 +1,14 @@
+import { requestedAccount } from "@/lib/server/accounts";
 import { isFirstTimeSender } from "@/lib/server/contacts/index";
 import { serverHostname } from "@/lib/server/env";
 import { authed, json, requireFolder, requireUid } from "@/lib/server/http";
 import { getMessage } from "@/lib/server/imap";
-import { knownLabels, labelIds } from "@/lib/server/labels";
+import { keepKnownLabels, labelIds } from "@/lib/server/labels";
 import { toDetail, type ViewMode } from "@/lib/server/message-view";
 import { loadSettings } from "@/lib/server/settings";
 import { isTrustedSender, readAuthResults, senderWarning } from "@/lib/server/trust";
 
-export const GET = authed(async ({ url, session, imap }) => {
+export const GET = authed(async ({ request, url, session, imap }) => {
   const folder = requireFolder(url.searchParams.get("folder"));
   const uid = requireUid(url.searchParams.get("uid"));
   const [raw, settings, known] = await Promise.all([imap((client) => getMessage(client, folder, uid)), loadSettings(session.address), labelIds(session.address)]);
@@ -24,7 +25,10 @@ export const GET = authed(async ({ url, session, imap }) => {
   const firstTime = sender?.address && !isSelf ? await isFirstTimeSender(session.address, sender.address).catch(() => null) : null;
   const warning = isSelf ? null : senderWarning(sender, { auth, knownDomains: [own], firstTime: firstTime === true });
 
-  const detail = toDetail(session.address, raw, mode, { ...(auth ? { auth } : {}), ...(warning ? { senderWarning: warning } : {}) });
-  detail.labels = knownLabels(detail.labels, known);
+  // A tab working on another signed-in mailbox names it. The picture and inline-part links in
+  // the HTML must name it too, or the browser would load them as the cookie's active mailbox.
+  const account = requestedAccount(request) ? session.address : undefined;
+  const detail = toDetail(session.address, raw, mode, { ...(auth ? { auth } : {}), ...(warning ? { senderWarning: warning } : {}) }, { account });
+  keepKnownLabels(detail, known);
   return json(detail);
 });

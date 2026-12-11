@@ -186,13 +186,13 @@ export function ComposeWindow({
             inlineImages,
             from: typeof payload.from === "string" ? payload.from : "",
           };
-          // The read receipt choices go with the message, so undoing a send does not drop them.
-          // The server does not keep the tracking ticks of a held message: they start again from the mailbox's default.
+          // The read receipt and Track choices go with the message, so undoing a send does not drop them.
+          // The server hands back the ticks it held; one it does not mention starts from the mailbox's default.
           const reopened = {
             readReceipt: payload.readReceipt === true,
             readSignal: !session.trackingAllowed && payload.readSignal === true,
-            trackOpens: payload.trackOpens === true || trackingStart.trackOpens,
-            trackClicks: payload.trackClicks === true || trackingStart.trackClicks,
+            trackOpens: typeof payload.trackOpens === "boolean" ? payload.trackOpens && !!session.trackingAllowed?.opens : trackingStart.trackOpens,
+            trackClicks: typeof payload.trackClicks === "boolean" ? payload.trackClicks && !!session.trackingAllowed?.clicks : trackingStart.trackClicks,
           };
           trackingRef.current = reopened;
           setTracking(reopened);
@@ -281,8 +281,9 @@ export function ComposeWindow({
           : null,
       readReceipt: trackingRef.current.readReceipt,
       readSignal: trackingRef.current.readSignal && f.format === "html",
-      ...(trackingRef.current.trackOpens && f.format === "html" ? { trackOpens: true } : {}),
-      ...(trackingRef.current.trackClicks && f.format === "html" ? { trackClicks: true } : {}),
+      // Sent as false too, so a held message handed back by undo send keeps an untick of the default.
+      trackOpens: trackingRef.current.trackOpens && f.format === "html",
+      trackClicks: trackingRef.current.trackClicks && f.format === "html",
       ...(remindRef.current ? { remindIfNoReplyDays: remindRef.current } : {}),
     };
   }, [request]);

@@ -176,6 +176,8 @@ export interface ThreadRow {
   hasAttachments: boolean;
   pinned: boolean;
   hasNote: boolean;
+  /** Some message in the conversation carries a calendar invitation. */
+  invitation: boolean;
   /** Label ids on any message in the conversation. */
   labels: string[];
 }
@@ -193,6 +195,7 @@ export function groupThreads(items: MessageSummary[]): ThreadRow[] {
       row.hasAttachments ||= item.hasAttachments;
       row.pinned ||= item.pinned === true;
       row.hasNote ||= item.hasNote === true;
+      row.invitation ||= item.isInvitation === true;
       for (const l of item.labels ?? []) if (!row.labels.includes(l)) row.labels.push(l);
     } else {
       rows.set(id, {
@@ -204,6 +207,7 @@ export function groupThreads(items: MessageSummary[]): ThreadRow[] {
         hasAttachments: item.hasAttachments,
         pinned: item.pinned === true,
         hasNote: item.hasNote === true,
+        invitation: item.isInvitation === true,
         labels: [...(item.labels ?? [])],
       });
     }

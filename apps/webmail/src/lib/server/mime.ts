@@ -50,6 +50,21 @@ const EXTENSIONS: Record<string, string> = {
 };
 
 /**
+ * True when the message carries a calendar invitation: a text/calendar (or
+ * application/ics) part, or an attachment named *.ics. Read from the
+ * BODYSTRUCTURE alone; the parts of an attached message are not counted.
+ */
+export function hasInvitation(root: MessageStructureObject | undefined): boolean {
+  const visit = (node: MessageStructureObject): boolean => {
+    const type = (node.type || "").toLowerCase();
+    if (type.startsWith("multipart/")) return (node.childNodes ?? []).some(visit);
+    if (type === "text/calendar" || type === "application/ics") return true;
+    return /\.ics$/i.test(filenameOf(node));
+  };
+  return root ? visit(root) : false;
+}
+
+/**
  * Walks the IMAP BODYSTRUCTURE and decides which part is the readable body
  * and which parts are attachments, without downloading any content.
  */

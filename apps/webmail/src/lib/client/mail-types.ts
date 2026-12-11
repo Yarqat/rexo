@@ -3,13 +3,9 @@
  * snooze, saved replies, scheduled sending), as the shared contract describes
  * them. Kept on the client side so the server's own types stay its own.
  */
-import type { Address, LabelColor, MessageSummary } from "@/lib/shared/types";
+import type { Address, Label, LabelColor, MessageSummary } from "@/lib/shared/types";
 
-export interface Label {
-  id: string;
-  name: string;
-  color: LabelColor;
-}
+export type { Label };
 
 export const LABEL_COLORS: readonly LabelColor[] = ["blue", "violet", "mint", "sun", "sky", "pink", "orange", "slate"];
 
@@ -64,13 +60,9 @@ export function isListFilter(value: string | null): value is ListFilter {
 /** The IMAP keyword the snooze worker sets on mail it returns to the Inbox. */
 export const BACK_FROM_SNOOZE_KEYWORD = "$RexoSnoozed";
 
-/**
- * True for mail that came back from snooze. The shared contract has no
- * summary field for this yet, so the keyword is read when a server sends one.
- */
-export function isBackFromSnooze(message: MessageSummary): boolean {
-  const keywords = (message as MessageSummary & { keywords?: unknown }).keywords;
-  return Array.isArray(keywords) && keywords.includes(BACK_FROM_SNOOZE_KEYWORD);
+/** True for mail that came back from snooze: the server lists `$RexoSnoozed` in `keywords`. */
+export function isBackFromSnooze(message: Pick<MessageSummary, "keywords">): boolean {
+  return message.keywords?.includes(BACK_FROM_SNOOZE_KEYWORD) ?? false;
 }
 
 /** The folder snoozed mail waits in: created by the server on first use, top level, no special use. */
@@ -145,15 +137,19 @@ export interface StorageReport {
 
 /* ---------------------------- Mute and block ----------------------------- */
 
+/** `GET /mailapi/mute` items. */
 export interface MuteEntry {
   id: string;
-  subject?: string;
-  messageId?: string;
+  messageId: string;
+  subject: string;
+  createdAt: string;
 }
 
+/** `GET /mailapi/block` items: `value` is an address or "@domain". */
 export interface BlockEntry {
   id: string;
-  address: string;
+  value: string;
+  createdAt: string;
 }
 
 /* ------------------------------ Status filters ---------------------------- */

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { ImapFlow } from "imapflow";
-import type { LabelColor } from "@/lib/shared/types";
+import type { Label, LabelColor } from "@/lib/shared/types";
 import { HttpError } from "./errors";
 import { labelKeyword, listFolders, locked } from "./imap";
 import { KEY_PREFIX, redis } from "./redis";
@@ -11,11 +11,7 @@ import { KEY_PREFIX, redis } from "./redis";
  * folders and stay on the mail server.
  */
 
-export interface Label {
-  id: string;
-  name: string;
-  color: LabelColor;
-}
+export type { Label };
 
 interface StoredLabel extends Label {
   createdAt: number;
@@ -162,6 +158,15 @@ export async function deleteLabel(address: string, id: string): Promise<boolean>
 /** Keeps only the ids of labels that still exist; a deleted label's keyword may linger on old messages. */
 export function knownLabels(ids: string[] | undefined, known: Set<string>): string[] {
   return (ids ?? []).filter((id) => known.has(id));
+}
+
+/** Keeps only the labels the mailbox still has, in `labels` and among the `$rexo_<id>` keywords. */
+export function keepKnownLabels(item: { labels?: string[]; keywords?: string[] }, known: Set<string>): void {
+  item.labels = knownLabels(item.labels, known);
+  if (!item.keywords) return;
+  const kept = item.keywords.filter((k) => !k.startsWith("$rexo_") || known.has(k.slice("$rexo_".length)));
+  if (kept.length > 0) item.keywords = kept;
+  else delete item.keywords;
 }
 
 /**

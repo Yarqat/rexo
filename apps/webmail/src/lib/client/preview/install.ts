@@ -11,6 +11,7 @@ import { setAssetResolver } from "@/lib/client/assets";
 import type { DeliveryStatusResponse, MessageDelivery } from "@/lib/shared/delivery";
 import type { InvitationView } from "@/lib/shared/workspace";
 import type { DraftState, Folder, MessageDetail, MessageSummary, OutboxItem, Settings } from "@/lib/shared/types";
+import type { BlockEntry, MuteEntry } from "@/lib/client/mail-types";
 import { parseSearch } from "@/lib/client/search-syntax";
 import { buildMessages, CONTACTS, FOLDERS, IDENTITIES, LABELS, MAILBOXES, ME, picture, PREVIEW_MARK, type FxLabel, type FxMessage } from "./fixtures";
 
@@ -60,8 +61,8 @@ const state = {
   accountsAsked: 0,
   notes: new Map<string, string>(),
   followups: [] as Array<{ id: string; messageId: string; subject: string; to: string[]; sentAt: string; dueAt: string; status: "waiting" | "due" | "replied" }>,
-  mutes: [{ id: "mu000001", subject: "Re: Parking at the studio", messageId: "<parking@example.org>" }] as Array<{ id: string; subject?: string; messageId?: string }>,
-  blocks: [{ id: "bl000001", address: "@prizes.example.net" }] as Array<{ id: string; address: string }>,
+  mutes: [{ id: "mu000001", subject: "Re: Parking at the studio", messageId: "parking@example.org", createdAt: new Date().toISOString() }] as MuteEntry[],
+  blocks: [{ id: "bl000001", value: "@prizes.example.net", createdAt: new Date().toISOString() }] as BlockEntry[],
 };
 
 {
@@ -103,8 +104,8 @@ const id8 = () => Math.random().toString(36).slice(2, 10).padEnd(8, "0");
 function summary(m: FxMessage): MessageSummary {
   const copy: Record<string, unknown> = { ...m };
   for (const key of ["html", "text", "attachments", "keywords", "unsubscribe", "receiptRequested", "invitation", "detailExtra"]) delete copy[key];
-  // Not part of the shared contract yet: lets the list mark mail that came back from snooze.
   if (m.keywords.length > 0) copy.keywords = m.keywords;
+  if (m.invitation) copy.isInvitation = true;
   if (state.notes.has(m.messageId)) copy.hasNote = true;
   return copy as unknown as MessageSummary;
 }
@@ -525,9 +526,9 @@ async function route(url: URL, method: string, init: RequestInit | undefined): P
     if (method === "GET") return json({ items: state.mutes });
     if (method === "POST") {
       const m = find(String(b.folder), Number(b.uid));
-      const entry = { id: id8(), subject: m?.subject, messageId: m?.messageId };
+      const entry: MuteEntry = { id: id8(), subject: m?.subject ?? "", messageId: m?.messageId ?? "", createdAt: new Date().toISOString() };
       state.mutes.push(entry);
-      return json({ ...entry, createdAt: new Date().toISOString() });
+      return json(entry, 201);
     }
   }
   if (path.startsWith("/mute/") && method === "DELETE") {
@@ -537,9 +538,9 @@ async function route(url: URL, method: string, init: RequestInit | undefined): P
   if (path === "/block") {
     if (method === "GET") return json({ items: state.blocks });
     if (method === "POST") {
-      const entry = { id: id8(), address: String(b.address) };
+      const entry: BlockEntry = { id: id8(), value: String(b.address).toLowerCase(), createdAt: new Date().toISOString() };
       state.blocks.push(entry);
-      return json({ id: entry.id, value: entry.address, createdAt: new Date().toISOString() });
+      return json(entry, 201);
     }
   }
   if (path.startsWith("/block/") && method === "DELETE") {

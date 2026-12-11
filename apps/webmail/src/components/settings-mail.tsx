@@ -209,7 +209,7 @@ function PrivacySection({ trusted, onTrustedChanged }: { trusted: string[]; onTr
           <Ban className="size-4 text-muted" aria-hidden /> Blocked senders
         </p>
         {list(
-          (blocks.data?.items ?? []).map((b) => ({ key: b.id, label: b.address, onRemove: () => void remove(() => unblock(b.id), () => void blocks.mutate()) })),
+          (blocks.data?.items ?? []).map((b) => ({ key: b.id, label: b.value, onRemove: () => void remove(() => unblock(b.id), () => void blocks.mutate()) })),
           blocks.error ? "Blocking is not available on this server yet." : "None. Mail from a blocked address or domain goes straight to Junk.",
           "Unblock",
         )}

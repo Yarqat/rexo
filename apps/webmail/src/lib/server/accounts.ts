@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { cookies } from "next/headers";
+import type { LabelColor } from "@/lib/shared/types";
 import { deriveKey, safeEqual, sign } from "./crypto";
 import { cookieSecure } from "./env";
 import { HttpError } from "./errors";
@@ -333,7 +334,8 @@ export async function refreshUnread(sessions: Session[]): Promise<void> {
 
 /* -------------------------------- Colours -------------------------------- */
 
-export type AccountColor = "blue" | "violet" | "mint" | "sun" | "sky" | "pink" | "orange" | "slate";
+/** The label colours, reused so the switcher and labels share one palette. */
+export type AccountColor = LabelColor;
 const COLORS: AccountColor[] = ["blue", "violet", "mint", "sun", "sky", "pink", "orange", "slate"];
 
 /** A colour that stays the same for a mailbox on every browser, so people learn which is which. */

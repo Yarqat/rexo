@@ -1,6 +1,6 @@
 "use client";
 
-import { AlarmClock, Archive, Check, Eye, Mail, MailOpen, MessagesSquare, NotebookPen, Paperclip, Pin, Newspaper, Star, Trash2, Undo2 } from "lucide-react";
+import { AlarmClock, Archive, CalendarDays, Check, Eye, Mail, MailOpen, MessagesSquare, NotebookPen, Paperclip, Pin, Newspaper, Star, Trash2, Undo2 } from "lucide-react";
 import { useRef, useState } from "react";
 import { displayName, listDate, type ThreadRow } from "@/lib/client/format";
 import { isBackFromSnooze, type Label } from "@/lib/client/mail-types";
@@ -300,6 +300,7 @@ function Chips({ row, ctx, back, inFolders, tracking }: { row: ThreadRow; ctx: R
   const chips: React.ReactNode[] = [];
   if (back) chips.push(<Chip key="back" tone="sun" icon={<AlarmClock className="size-3" aria-hidden />}>Back from snooze</Chip>);
   if (ctx.snoozedView && m.snoozedUntil) chips.push(<Chip key="until" tone="sun" icon={<AlarmClock className="size-3" aria-hidden />}>Returns {whenLabel(m.snoozedUntil)}</Chip>);
+  if (row.invitation) chips.push(<Chip key="invite" tone="brand" icon={<CalendarDays className="size-3" aria-hidden />}>Invitation</Chip>);
   if (row.hasAttachments) chips.push(<Chip key="files" icon={<Paperclip className="size-3" aria-hidden />}>Files</Chip>);
   if (m.isNewsletter) chips.push(<Chip key="news" icon={<Newspaper className="size-3" aria-hidden />}>Newsletter</Chip>);
   if (tracking) chips.push(<Chip key="track" tone="brand" icon={<Eye className="size-3" aria-hidden />}>{tracking}</Chip>);

@@ -5,7 +5,7 @@ import type { ComposePayload, SessionInfo, Settings } from "@/lib/shared/types";
 import { buildMessage, newMessageId } from "@/lib/server/compose";
 import { sanitizeComposeHtml } from "@/lib/server/sanitize";
 import { validateSettings } from "@/lib/server/settings";
-import { createTracker, forgetTrackingOptions, planLinks, rewriteLinks, trackingAllowed, trackRequest } from "@/lib/server/tracking";
+import { apiTrackedLookup, createTracker, forgetTrackingOptions, planLinks, rewriteLinks, trackingAllowed, trackRequest } from "@/lib/server/tracking";
 import { startRedis, TEST_SECRET, type TestRedis } from "./helpers/redis";
 
 /**
@@ -242,6 +242,19 @@ describe("owner switches and settings", () => {
     for (const bad of [{ opens: "yes", clicks: false }, { opens: true }, { opens: true, clicks: true, extra: 1 }, "on", 1]) {
       expect(() => validateSettings({ ...base, trackingDefault: bad })).toThrow();
     }
+  });
+});
+
+describe("the Tracked list filter's lookup", () => {
+  it("asks the API for the mailbox's own tracked Message-IDs, and knows of none while the API is away", async () => {
+    answer = (req) => (req.url.startsWith("/api/v1/internal/tracking/ids") ? { status: 200, body: { messageIds: ["a@example.org", "b@example.org"] } } : { status: 404, body: {} });
+    expect(await apiTrackedLookup({ address: ADDRESS })).toEqual(new Set(["a@example.org", "b@example.org"]));
+    expect(seen[0]!.mailbox).toBe(ADDRESS);
+    expect(new URL(seen[0]!.url, "http://x").searchParams.get("limit")).toBe("500");
+    answer = () => ({ status: 503, body: {} });
+    expect(await apiTrackedLookup({ address: ADDRESS })).toEqual(new Set());
+    answer = () => ({ status: 400, body: { error: { code: "invalid_request", message: "No." } } });
+    await expect(apiTrackedLookup({ address: ADDRESS })).rejects.toBeTruthy();
   });
 });
 
