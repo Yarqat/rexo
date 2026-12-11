@@ -53,6 +53,10 @@ jobs:
   release:
     name: Build, sign and publish
     runs-on: ubuntu-24.04
+    # Keep REXO_RELEASE_SIGNING_KEY as a secret of this environment (not of
+    # the repository) and give the environment required reviewers, so a
+    # pushed tag alone cannot get anything signed.
+    environment: release
     permissions:
       # Creating the release and uploading its files.
       contents: write
@@ -61,6 +65,16 @@ jobs:
         uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # The whole history, to check below that the tag is on main.
+          fetch-depth: 0
+
+      - name: Check that the tagged commit is on main
+        run: |
+          set -euo pipefail
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error title=Tag not on main::Only commits that are on main are released. Nothing was published."
+            exit 1
+          fi
 
       - name: Check the tag name
         env:
