@@ -72,7 +72,40 @@ function stop(child: ChildProcess | null, signal: NodeJS.Signals): Promise<void>
   });
 }
 
+/**
+ * CI (.github/workflows/ci.yml) runs PostgreSQL and Redis as containers and
+ * says where with REXO_TEST_PG_HOST/REXO_TEST_PG_PORT (trust authentication,
+ * superuser "postgres") and REXO_TEST_REDIS_PORT (64 databases). Then only
+ * psql is needed here, and nothing is started or stopped.
+ */
+async function useExternalServices(project: TestProject): Promise<(() => Promise<void>) | null> {
+  const pgPort = Number(process.env.REXO_TEST_PG_PORT ?? '');
+  const redisPort = Number(process.env.REXO_TEST_REDIS_PORT ?? '');
+  if (!pgPort || !redisPort) return null;
+  if ((process.env.REXO_TEST_PG_HOST ?? '127.0.0.1') !== '127.0.0.1') {
+    throw new Error('REXO_TEST_PG_HOST must be 127.0.0.1: the tests connect to that address.');
+  }
+  const candidates = [process.env.REXO_TEST_PG_BIN, '/usr/bin', '/usr/local/bin', '/opt/homebrew/bin'].filter(
+    (c): c is string => Boolean(c),
+  );
+  const pgBin = candidates.find((dir) => existsSync(path.join(dir, 'psql')));
+  if (!pgBin) throw new Error('psql was not found. Install the PostgreSQL client or set REXO_TEST_PG_BIN.');
+  const psql = (sql: string): Promise<unknown> =>
+    run(path.join(pgBin, 'psql'), ['-h', '127.0.0.1', '-p', String(pgPort), '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-qAtc', sql]);
+  await waitFor(async () => {
+    await psql('SELECT 1');
+    return true;
+  }, 'PostgreSQL');
+  await psql(
+    "DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rexo_app') THEN CREATE ROLE rexo_app LOGIN PASSWORD 'app-test' CREATEDB; END IF; IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rexo_mail') THEN CREATE ROLE rexo_mail LOGIN PASSWORD 'mail-test'; END IF; END $$",
+  );
+  project.provide('services', { pgBin, pgPort, redisPort });
+  return async () => undefined;
+}
+
 export default async function setup(project: TestProject): Promise<() => Promise<void>> {
+  const external = await useExternalServices(project);
+  if (external) return external;
   const pgBin = findPgBin();
   if (!pgBin) {
     throw new Error(

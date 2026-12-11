@@ -1,0 +1,144 @@
+# Rexo.email checks for every pull request and every push to main:
+# lint, type checks, tests and builds of the API, admin panel, webmail and
+# website, the installer tests, and the tests of the small agents that run
+# inside the Dovecot and backup containers.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installer:
+    name: Installer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Syntax
+        run: bash -n installer/install.sh && bash -n installer/rexo && bash -n installer/tests/run.sh
+      - name: ShellCheck
+        run: shellcheck --version && shellcheck installer/install.sh installer/rexo installer/tests/run.sh
+      - name: Tests
+        run: bash installer/tests/run.sh
+
+  agents:
+    name: Container agents
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Unit tests (Python standard library only)
+        run: python3 -m unittest discover -s deployment/tests -v
+
+  api:
+    name: API
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17.12-alpine
+        env:
+          # Throwaway database for this job only, reachable on localhost.
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      # apps/api/test/integration/global-setup.ts uses these instead of
+      # starting its own PostgreSQL and Redis.
+      REXO_TEST_PG_HOST: 127.0.0.1
+      REXO_TEST_PG_PORT: "5432"
+      REXO_TEST_REDIS_PORT: "6379"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # A service container cannot be given command-line options, and the
+      # tests need 64 Redis databases (one per test app), so Redis is started
+      # here as a plain container.
+      - name: Start Redis
+        run: docker run -d --name redis -p 6379:6379 redis:7.4.12-alpine redis-server --databases 64 --save "" --appendonly no
+      - name: PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @rexo/api run lint
+      - run: pnpm --filter @rexo/api run typecheck
+      - run: pnpm --filter @rexo/api run test
+      - run: pnpm --filter @rexo/api run build
+
+  admin:
+    name: Admin panel
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # The contract tests start a real API with its own PostgreSQL (the
+      # runner image ships PostgreSQL 16 binaries) and Redis.
+      - name: Redis server
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends redis-server && sudo systemctl stop redis-server || true
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @rexo/admin run lint
+      - run: pnpm --filter @rexo/admin run typecheck
+      - run: pnpm --filter @rexo/admin run test
+      - run: pnpm --filter @rexo/admin run build
+
+  webmail:
+    name: Webmail
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @rexo/webmail run lint
+      - run: pnpm --filter @rexo/webmail run typecheck
+      - run: pnpm --filter @rexo/webmail run test
+      - run: pnpm --filter @rexo/webmail run build
+
+  website:
+    name: Website
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @rexo/website run lint
+      - run: pnpm --filter @rexo/website run build

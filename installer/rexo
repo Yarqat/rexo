@@ -62,7 +62,9 @@ Usage: rexo <command> [options]
   start                  Start every service
   stop                   Stop every service (mail is not accepted while stopped)
   restart [service]      Restart everything, or one service
-  update [--ref <ref>]   Back up the database, fetch a newer version, rebuild, check health
+  update                 Back up the database, fetch the latest signed release, check
+                         its signature, rebuild, check health (--ref <ref> for a
+                         particular version; only release tags are verified)
   backup                 Save the database, all mail, the DKIM keys, calendars and
                          contacts to one archive
                          (--db-only for just the database, --offline to pause mail
@@ -72,12 +74,16 @@ Usage: rexo <command> [options]
                          Turn the daily backup on or off (with --keep N: how many
                          the daily backup keeps, 7 by default)
   restore <file>         Replace the current data with a backup archive
-  doctor                 Re-run the server checks and say how to fix what is wrong
+  restore --from-remote  Replace the current data with the newest remote backup (S3 or
+                         SFTP, set up in the admin panel); --remote-config <file>
+                         reads the repository details from a file, --snapshot <id>
+                         picks an older one
+  doctor                Re-run the server checks and say how to fix what is wrong
   setup-link             Show the one-time link that creates the owner account
   uninstall              Remove Rexo; mail and data are kept unless --purge-data is given
   help                   Show this help
 
-Services: postgres redis api admin webmail postfix dovecot rspamd clamav caddy radicale unbound postsrsd
+Services: postgres redis api admin webmail postfix dovecot rspamd clamav caddy radicale unbound postsrsd backup
 
 Documentation: https://docs.rexo.email
 USAGE
@@ -689,7 +695,13 @@ validate_archive_members() {
 }
 
 cmd_restore() {
-  local file="" skip_checksum=0 rc=0 stage image contents created from_host from_version backup_key current_key
+  local file="" skip_checksum=0 rc=0 stage image contents created from_host from_version backup_key current_key arg
+  for arg in "$@"; do
+    if [[ "$arg" == "--from-remote" ]]; then
+      cmd_restore_remote "$@"
+      return 0
+    fi
+  done
   while [[ "$#" -gt 0 ]]; do
     case "$1" in
       --skip-checksum) skip_checksum=1 ;;
@@ -760,35 +772,7 @@ cmd_restore() {
   compose_all stop api admin webmail postfix dovecot rspamd radicale </dev/null 2>&1 | log_stream || true
 
   step "Restoring the database"
-  compose exec -T postgres psql -U postgres -d postgres -Atc \
-    "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'rexo' and pid <> pg_backend_pid()" </dev/null >/dev/null 2>&1 || true
-  # The empty database is recreated by the superuser with the same rights the
-  # first install set up. The dump itself is then loaded as rexo_app, an
-  # ordinary role: a tampered backup cannot run anything a superuser could
-  # (such as COPY ... TO PROGRAM, which would give a shell).
-  if ! compose exec -T postgres psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q >"$stage/recreate.log" 2>&1 <<'SQL'
-DROP DATABASE IF EXISTS rexo;
-CREATE DATABASE rexo OWNER rexo_app ENCODING 'UTF8' TEMPLATE template0;
-REVOKE ALL ON DATABASE rexo FROM PUBLIC;
-GRANT CONNECT ON DATABASE rexo TO rexo_mail;
-\connect rexo
-ALTER SCHEMA public OWNER TO rexo_app;
-REVOKE ALL ON SCHEMA public FROM PUBLIC;
-GRANT USAGE ON SCHEMA public TO rexo_mail;
-SQL
-  then
-    redact <"$stage/recreate.log" | tail -n 20 >&2
-    err "The database could not be recreated, so Rexo has been left stopped. Nothing from the backup was loaded."
-    info "Go back to the safety backup in $REXO_BACKUP_DIR if needed. Start Rexo with: rexo start"
-    exit 1
-  fi
-  if ! compose exec -T postgres pg_restore -U postgres --role=rexo_app --no-owner --exit-on-error -d rexo <"$stage/db.dump" >"$stage/pg_restore.log" 2>&1; then
-    redact <"$stage/pg_restore.log" | tail -n 20 >&2
-    err "The database restore reported errors, so Rexo has been left stopped."
-    info "The database may be partly restored. Read the messages above, then either run the restore again"
-    info "or go back to the safety backup in $REXO_BACKUP_DIR. Start Rexo with: rexo start"
-    exit 1
-  fi
+  restore_database "$stage/db.dump" "$stage"
   ok "Database restored"
 
   if [[ -f "$stage/maildata.tar.gz" || -f "$stage/dkim.tar.gz" || -f "$stage/postfix-queue.tar.gz" || -f "$stage/dav.tar.gz" ]]; then
@@ -827,15 +811,293 @@ SQL
     fi
   fi
   if [[ -f "$stage/env" ]]; then
-    # Stored secrets in the database are encrypted with this key, so the key
-    # must travel with the database. Other passwords stay as they are here.
-    backup_key="$(env_get "$stage/env" REXO_SECRET_KEY)"
-    current_key="$(env_get "$REXO_ENV_FILE" REXO_SECRET_KEY)"
-    if [[ -n "$backup_key" && "$backup_key" != "$current_key" ]]; then
-      env_set_key REXO_SECRET_KEY "$backup_key"
-      load_redact_values "$REXO_ENV_FILE"
-      info "The secret key from the backup was put into $REXO_ENV_FILE so restored settings can be read."
+    restore_secret_key "$(env_get "$stage/env" REXO_SECRET_KEY)"
+  fi
+  rm -rf "$stage"
+
+  step "Starting Rexo"
+  start_and_wait || die "The data was restored but Rexo did not start cleanly. See the messages above."
+  say ""
+  ok "Restore finished."
+  if [[ -n "$from_host" && "$from_host" != "$HOSTNAME_FQDN" ]]; then
+    info "The backup came from $from_host and this server is $HOSTNAME_FQDN. Update DNS and mail apps to match."
+  fi
+}
+
+# Stored secrets in the database are encrypted with this key, so the key must
+# travel with the database. Other passwords stay as they are here.
+restore_secret_key() {
+  local backup_key="$1" current_key
+  current_key="$(env_get "$REXO_ENV_FILE" REXO_SECRET_KEY)"
+  if [[ -n "$backup_key" && "$backup_key" != "$current_key" ]]; then
+    [[ "$backup_key" =~ ^[0-9a-fA-F]{64}$ ]] || die "The secret key in the backup is not valid, so it was not used. The database was restored; settings stored in it may not be readable."
+    env_set_key REXO_SECRET_KEY "$backup_key"
+    load_redact_values "$REXO_ENV_FILE"
+    info "The secret key from the backup was put into $REXO_ENV_FILE so restored settings can be read."
+  fi
+}
+
+# Recreates the rexo database empty and loads a pg_dump file into it. Call
+# with Rexo's web and mail services stopped. Leaves Rexo stopped and exits
+# on failure. Args: dump file, folder for logs.
+restore_database() {
+  local dump="$1" stage="$2"
+  compose exec -T postgres psql -U postgres -d postgres -Atc \
+    "select pg_terminate_backend(pid) from pg_stat_activity where datname = 'rexo' and pid <> pg_backend_pid()" </dev/null >/dev/null 2>&1 || true
+  # The empty database is recreated by the superuser with the same rights the
+  # first install set up. The dump itself is then loaded as rexo_app, an
+  # ordinary role: a tampered backup cannot run anything a superuser could
+  # (such as COPY ... TO PROGRAM, which would give a shell).
+  if ! compose exec -T postgres psql -U postgres -d postgres -v ON_ERROR_STOP=1 -q >"$stage/recreate.log" 2>&1 <<'SQL'
+DROP DATABASE IF EXISTS rexo;
+CREATE DATABASE rexo OWNER rexo_app ENCODING 'UTF8' TEMPLATE template0;
+REVOKE ALL ON DATABASE rexo FROM PUBLIC;
+GRANT CONNECT ON DATABASE rexo TO rexo_mail;
+\connect rexo
+ALTER SCHEMA public OWNER TO rexo_app;
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+GRANT USAGE ON SCHEMA public TO rexo_mail;
+SQL
+  then
+    redact <"$stage/recreate.log" | tail -n 20 >&2
+    err "The database could not be recreated, so Rexo has been left stopped. Nothing from the backup was loaded."
+    info "Go back to the safety backup in $REXO_BACKUP_DIR if needed. Start Rexo with: rexo start"
+    exit 1
+  fi
+  if ! compose exec -T postgres pg_restore -U postgres --role=rexo_app --no-owner --exit-on-error -d rexo <"$dump" >"$stage/pg_restore.log" 2>&1; then
+    redact <"$stage/pg_restore.log" | tail -n 20 >&2
+    err "The database restore reported errors, so Rexo has been left stopped."
+    info "The database may be partly restored. Read the messages above, then either run the restore again"
+    info "or go back to the safety backup in $REXO_BACKUP_DIR. Start Rexo with: rexo start"
+    exit 1
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# restore --from-remote (restic repository set up in the admin panel)
+# ---------------------------------------------------------------------------
+
+# Volumes a remote backup may write. The backup service mounts the volumes it
+# saves under /volumes/<name> (deployment/compose.yaml is the one list); here
+# a name is only accepted when Rexo's Compose project owns rexo_<name> and it
+# is not one that must never be overwritten from a backup.
+REMOTE_NEVER_RESTORE="pgdata redis caddy_data caddy_config postfix_spool backups backup_cache restore rspamd clamav usage"
+REMOTE_REPO_RE='^(s3:https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*|sftp:[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+:/?[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*)$'
+
+REMOTE_REPOSITORY=""
+REMOTE_ACCESS_KEY_ID=""
+REMOTE_SECRET_ACCESS_KEY=""
+REMOTE_REGION=""
+REMOTE_PASSWORD=""
+REMOTE_SSH_KEY=""
+REMOTE_SSH_PORT=""
+REMOTE_SNAPSHOT=""
+
+# Reads "name = value" lines; parsed, never executed.
+load_remote_config() {
+  local file="$1" line key value n=0
+  [[ -r "$file" ]] || die "Cannot read $file."
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    n=$((n + 1))
+    line="${line%$'\r'}"
+    if [[ -z "$(trim "$line")" || "$(trim "$line")" == \#* ]]; then continue; fi
+    [[ "$line" == *=* ]] || die "$file line $n: expected 'name = value'."
+    key="$(lower "$(trim "${line%%=*}")")"
+    value="$(trim "${line#*=}")"
+    case "$key" in
+      repository) REMOTE_REPOSITORY="$value" ;;
+      access_key_id) REMOTE_ACCESS_KEY_ID="$value" ;;
+      secret_access_key) REMOTE_SECRET_ACCESS_KEY="$value" ;;
+      region) REMOTE_REGION="$value" ;;
+      password) REMOTE_PASSWORD="$value" ;;
+      ssh_key) REMOTE_SSH_KEY="$value" ;;
+      ssh_port) REMOTE_SSH_PORT="$value" ;;
+      snapshot) [[ -n "$REMOTE_SNAPSHOT" ]] || REMOTE_SNAPSHOT="$value" ;;
+      *) die "$file line $n: unknown setting '$key'." ;;
+    esac
+  done <"$file"
+}
+
+# Reads a secret from the terminal without showing it.
+ask_secret() {
+  local question="$1" reply=""
+  tty_available || return 2
+  prompt_text "$question: "
+  IFS= read -r -s reply <"$REXO_TTY" || reply=""
+  prompt_text $'\n'
+  printf '%s' "$reply"
+}
+
+ask_remote_details() {
+  if [[ -z "$REMOTE_REPOSITORY" ]]; then
+    say "Where are the backups? Copy the repository address from the admin panel"
+    say "(Remote backups), for example s3:https://s3.eu-central-1.amazonaws.com/my-bucket/rexo"
+    REMOTE_REPOSITORY="$(ask "Repository" "")" || die "No terminal is attached. Use --remote-config <file>."
+  fi
+  if [[ "$REMOTE_REPOSITORY" == s3:* ]]; then
+    if [[ -z "$REMOTE_ACCESS_KEY_ID" ]]; then
+      REMOTE_ACCESS_KEY_ID="$(ask "Access key ID" "")" || die "No terminal is attached. Use --remote-config <file>."
     fi
+    if [[ -z "$REMOTE_SECRET_ACCESS_KEY" ]]; then
+      REMOTE_SECRET_ACCESS_KEY="$(ask_secret "Secret access key")" || die "No terminal is attached. Use --remote-config <file>."
+    fi
+  elif [[ "$REMOTE_REPOSITORY" == sftp:* && -z "$REMOTE_SSH_KEY" ]]; then
+    REMOTE_SSH_KEY="$(ask "Path to the SSH private key file for the backup server" "")" || die "No terminal is attached. Use --remote-config <file>."
+  fi
+  if [[ -z "$REMOTE_PASSWORD" ]]; then
+    REMOTE_PASSWORD="$(ask_secret "Repository password (shown once when remote backups were set up)")" || die "No terminal is attached. Use --remote-config <file>."
+  fi
+}
+
+validate_remote_details() {
+  [[ "$REMOTE_REPOSITORY" =~ $REMOTE_REPO_RE && "$REMOTE_REPOSITORY" != *..* ]] ||
+    die "\"$REMOTE_REPOSITORY\" is not a repository address Rexo understands. It starts with s3:https:// or sftp:"
+  [[ -n "$REMOTE_PASSWORD" ]] || die "The repository password is needed. Without it the backups cannot be read."
+  case "${REMOTE_SNAPSHOT:-latest}" in
+    latest) REMOTE_SNAPSHOT="latest" ;;
+    *) [[ "$REMOTE_SNAPSHOT" =~ ^[0-9a-f]{8,64}$ ]] || die "--snapshot takes a snapshot id (8 to 64 characters, 0-9 and a-f) or latest." ;;
+  esac
+  if [[ "$REMOTE_REPOSITORY" == s3:* ]]; then
+    [[ -n "$REMOTE_ACCESS_KEY_ID" && -n "$REMOTE_SECRET_ACCESS_KEY" ]] || die "S3 storage needs an access key ID and a secret access key."
+    [[ -z "$REMOTE_REGION" || "$REMOTE_REGION" =~ ^[a-z0-9-]{1,40}$ ]] || die "The region \"$REMOTE_REGION\" is not valid."
+  else
+    [[ -n "$REMOTE_SSH_KEY" && -r "$REMOTE_SSH_KEY" ]] || die "SFTP needs the SSH private key file the backups were made with (ssh_key = /path/to/key)."
+    [[ -z "$REMOTE_SSH_PORT" || "$REMOTE_SSH_PORT" =~ ^[0-9]{1,5}$ ]] || die "ssh_port must be a number."
+  fi
+  REXO_REDACT_VALUES="${REXO_REDACT_VALUES}${REMOTE_PASSWORD}"$'\n'"${REMOTE_SECRET_ACCESS_KEY}"$'\n'
+}
+
+# Runs restic in a throwaway container of the backup image. Secrets reach it
+# through the environment (named with -e, never written on the command line).
+# Args: host folder mounted at /out (or ""), restic arguments.
+remote_restic() {
+  local out="$1" host_part
+  shift
+  local -a mounts=() opts=()
+  if [[ -n "$out" ]]; then mounts+=(-v "$out:/out"); fi
+  if [[ "$REMOTE_REPOSITORY" == sftp:* ]]; then
+    host_part="${REMOTE_REPOSITORY#sftp:}"
+    host_part="${host_part%%:*}"
+    mounts+=(-v "$REMOTE_SSH_KEY:/run/rexo/ssh-key:ro")
+    opts+=(-o "sftp.command=ssh -i /run/rexo/ssh-key -p ${REMOTE_SSH_PORT:-22} -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts $host_part -s sftp")
+  fi
+  (
+    export RESTIC_REPOSITORY="$REMOTE_REPOSITORY" RESTIC_PASSWORD="$REMOTE_PASSWORD"
+    export AWS_ACCESS_KEY_ID="$REMOTE_ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$REMOTE_SECRET_ACCESS_KEY" AWS_DEFAULT_REGION="${REMOTE_REGION:-us-east-1}"
+    compose run --rm --no-deps -T \
+      -e RESTIC_REPOSITORY -e RESTIC_PASSWORD -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION \
+      ${mounts[@]+"${mounts[@]}"} --entrypoint restic backup ${opts[@]+"${opts[@]}"} "$@" </dev/null
+  )
+}
+
+# Copies a restored folder into a volume, replacing what is there.
+dir_to_volume() {
+  local src="$1" volume="$2" image="$3"
+  tar -C "$src" -cf - . | docker run --rm -i --network none --user 0:0 -v "$volume:/data" --entrypoint sh "$image" \
+    -c 'find /data -mindepth 1 -delete && tar -C /data -xpf -'
+}
+
+cmd_restore_remote() {
+  local config="" stage listing name vol image restored="" rc=0 from_host
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --from-remote) : ;;
+      --remote-config)
+        [[ "$#" -ge 2 ]] || die "--remote-config needs a file, for example: rexo restore --from-remote --remote-config /root/rexo-remote.conf"
+        config="$2"
+        shift
+        ;;
+      --remote-config=*) config="${1#*=}" ;;
+      --snapshot)
+        [[ "$#" -ge 2 ]] || die "--snapshot needs a snapshot id."
+        REMOTE_SNAPSHOT="$2"
+        shift
+        ;;
+      --snapshot=*) REMOTE_SNAPSHOT="${1#*=}" ;;
+      *) die "Unknown option for restore --from-remote: $1" ;;
+    esac
+    shift
+  done
+  require_installed
+  if [[ -n "$config" ]]; then load_remote_config "$config"; fi
+  ask_remote_details
+  validate_remote_details
+
+  step "Looking at the remote backups"
+  if ! listing="$(remote_restic "" snapshots --tag rexo --compact 2>&1)"; then
+    printf '%s\n' "$listing" | redact | tail -n 15 >&2
+    die "Could not read the remote backups. Check the repository address, the access keys and the password. Nothing was changed."
+  fi
+  printf '%s\n' "$listing" | redact
+  say ""
+  say "Restoring replaces what is on this server now with the remote backup ($REMOTE_SNAPSHOT):"
+  say "  - the whole database (accounts, domains, mailboxes, settings)"
+  say "  - all mail, the DKIM keys and the other saved volumes"
+  say "Anything created since that backup was made will be lost. Mail is paused during the restore."
+  say ""
+  confirm_typed "restore" "Type restore to continue:" || die "Nothing was changed."
+
+  begin_change "restore --from-remote"
+  load_settings_from_env
+  mkdir -p "$REXO_BACKUP_DIR"
+  chmod 700 "$REXO_BACKUP_DIR"
+  stage="$REXO_BACKUP_DIR/.remote-restore-$$"
+  (umask 077 && mkdir -p "$stage/out")
+  remember_cleanup "$stage"
+
+  step "Downloading the backup (this can take a long time for a lot of mail)"
+  if ! remote_restic "$stage/out" restore "$REMOTE_SNAPSHOT" --tag rexo --target /out >"$stage/restic.log" 2>&1; then
+    rc=1
+  fi
+  redact <"$stage/restic.log" | tail -n 5
+  [[ "$rc" -eq 0 && -s "$stage/out/staging/db/rexo.dump" ]] ||
+    die "The backup could not be downloaded completely (no database dump in it). Nothing on this server was changed."
+  ok "Backup downloaded"
+
+  if confirm "Make a local backup of the current data first? (recommended)" y; then
+    if (do_backup full 0); then
+      ok "Current data saved in $REXO_BACKUP_DIR"
+    else
+      confirm "The safety backup failed. Restore anyway?" n || die "Nothing was changed."
+    fi
+  fi
+
+  ensure_postgres || die "The database could not be started. Nothing was changed. See: rexo logs postgres"
+  step "Pausing Rexo"
+  compose_all stop api admin webmail postfix dovecot rspamd backup </dev/null 2>&1 | log_stream || true
+
+  step "Restoring the database"
+  restore_database "$stage/out/staging/db/rexo.dump" "$stage"
+  ok "Database restored"
+
+  if [[ -d "$stage/out/volumes" ]]; then
+    image="$(helper_image)" || die "Could not find the database container, which is needed to write the volumes."
+    while IFS= read -r name; do
+      [[ -n "$name" ]] || continue
+      if ! [[ "$name" =~ ^[a-z0-9_]{1,40}$ ]]; then
+        warn "Skipped \"$name\" in the backup: not a volume name."
+        continue
+      fi
+      # shellcheck disable=SC2086  # a word list
+      if word_in_list "$name" $REMOTE_NEVER_RESTORE; then
+        warn "Skipped \"$name\" in the backup: it is never restored from a backup."
+        continue
+      fi
+      vol="${REXO_PROJECT}_$name"
+      if ! volume_exists "$vol" || ! volume_is_ours "$vol"; then
+        warn "Skipped \"$name\" in the backup: this server has no Rexo volume called $vol."
+        continue
+      fi
+      step "Restoring $name"
+      dir_to_volume "$stage/out/volumes/$name" "$vol" "$image" || die "Restoring $name failed. Rexo has been left stopped; run the restore again."
+      restored="$restored $name"
+    done < <(ls -1 "$stage/out/volumes" 2>/dev/null || true)
+  fi
+  if [[ -n "$restored" ]]; then ok "Restored:$restored"; fi
+
+  from_host="$(env_get "$stage/out/staging/db/server.env" REXO_HOSTNAME)"
+  if [[ -f "$stage/out/staging/db/server.env" ]]; then
+    restore_secret_key "$(env_get "$stage/out/staging/db/server.env" REXO_SECRET_KEY)"
   fi
   rm -rf "$stage"
 
@@ -871,13 +1133,18 @@ cmd_update() {
   load_settings_from_env
   old_version="$SOURCE_VERSION"
   old_ref="$(state_get ref)"
-  if [[ -z "$ref" ]]; then
-    ref="$old_ref"
-    if [[ -z "$ref" || "$ref" == "local" ]]; then ref="$REXO_DEFAULT_REF"; fi
+  if [[ -n "$ref" ]]; then
+    validate_ref "$ref" || die "\"$ref\" is not a valid version name. Use a tag, branch or commit."
   fi
-  validate_ref "$ref" || die "\"$ref\" is not a valid version name. Use a tag, branch or commit."
 
-  say "This will update Rexo to \"$ref\" (installed now: ${old_version:-unknown})."
+  # Without --ref: the latest signed release (or main while there is none).
+  step "Choosing the version"
+  choose_remote_source "$ref"
+  if [[ "$SOURCE_MODE" == "release" && "$old_ref" =~ $REXO_RELEASE_TAG_RE && -z "$ref" ]] && version_lt "${SOURCE_REF#v}" "${old_ref#v}"; then
+    die "The latest release ($SOURCE_REF) is older than the version installed here ($old_ref). Nothing was changed. To go back on purpose, use: rexo update --ref $SOURCE_REF"
+  fi
+
+  say "This will update Rexo to \"$SOURCE_REF\" (installed now: ${old_version:-unknown})."
   say "The database is backed up first. Mail services restart, which takes a minute or two."
   confirm "Update now?" y || die "Nothing was changed."
 
@@ -887,11 +1154,14 @@ cmd_update() {
   db_backup="$BACKUP_FILE"
   ok "Saved: $db_backup"
 
-  step "Getting version \"$ref\""
-  SOURCE_REF="$ref"
-  SOURCE_MODE="remote"
-  fetch_source_remote "$ref" || die "Could not get the new version. Nothing was changed; Rexo is still running the old one."
-  ok "Source ready (version $SOURCE_VERSION)"
+  step "Getting version \"$SOURCE_REF\""
+  if [[ "$SOURCE_MODE" == "release" ]]; then
+    fetch_source_release || die "Could not get the new version. Nothing was changed; Rexo is still running the old one."
+    ok "Source ready (version $SOURCE_VERSION, signature and checksum checked)"
+  else
+    fetch_source_remote "$SOURCE_REF" || die "Could not get the new version. Nothing was changed; Rexo is still running the old one."
+    ok "Source ready (version $SOURCE_VERSION)"
+  fi
   write_env_file
   write_state_file
   install_cli

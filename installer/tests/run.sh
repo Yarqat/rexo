@@ -99,17 +99,35 @@ echo "${STUB_UID:-0}"
 EOF
 stub "$STUBS" curl <<'EOF'
 #!/bin/sh
-url=""; six=0; out=""; prev=""
+url=""; six=0; out=""; prev=""; status=0
 for a in "$@"; do
   case "$a" in
     -6) six=1 ;;
     https://*) url="$a" ;;
   esac
   [ "$prev" = "-o" ] && out="$a"
+  [ "$prev" = "-w" ] && status=1
   prev="$a"
 done
 echo "curl $url" >>"$STUB_LOG"
 case "$url" in
+  # Published releases, served from STUB_RELEASE_DIR/<tag>/<file>; "latest"
+  # is STUB_RELEASE_LATEST. Anything missing is a 404.
+  */releases/*)
+    rest="${url#*/releases/}"
+    case "$rest" in
+      latest/download/*) tag="${STUB_RELEASE_LATEST:-}"; file="${rest#latest/download/}" ;;
+      download/*) rest="${rest#download/}"; tag="${rest%%/*}"; file="${rest#*/}" ;;
+      *) tag=""; file="" ;;
+    esac
+    [ "${STUB_RELEASE_OFFLINE:-0}" = 1 ] && exit 6
+    if [ -n "$tag" ] && [ -n "${STUB_RELEASE_DIR:-}" ] && [ -f "$STUB_RELEASE_DIR/$tag/$file" ]; then
+      cp "$STUB_RELEASE_DIR/$tag/$file" "$out"
+      [ "$status" = 1 ] && printf '200'
+      exit 0
+    fi
+    if [ "$status" = 1 ]; then printf '404'; exit 0; fi
+    exit 22 ;;
   */archive/*)
     [ -n "${STUB_TARBALL:-}" ] || exit 22
     cp "$STUB_TARBALL" "$out"; exit 0 ;;
@@ -192,6 +210,27 @@ stub "$DOCKER_STUBS" docker <<'EOF'
 echo "docker $*" >>"$STUB_LOG"
 all="$*"
 case "$all" in
+  # restic in a throwaway backup container (rexo restore --from-remote).
+  *"--entrypoint restic backup"*)
+    [ -n "${RESTIC_PASSWORD:-}" ] && echo "restic saw a password in its environment" >>"$STUB_LOG"
+    [ "${RESTIC_PASSWORD:-}" = "${STUB_RESTIC_PASSWORD:-}" ] || { echo "Fatal: wrong password or no key found" >&2; exit 12; }
+    out=""; prev=""
+    for a in "$@"; do
+      case "$a" in *:/out) [ "$prev" = "-v" ] && out="${a%:/out}" ;; esac
+      prev="$a"
+    done
+    case "$all" in
+      *" snapshots "*) echo "ID        Time                 Host  Tags"; echo "4f2a9c1e  2026-12-10 03:30:12  rexo  rexo"; exit 0 ;;
+      *" restore "*)
+        [ -n "$out" ] || exit 1
+        mkdir -p "$out/staging/db" "$out/volumes/maildata/d1/m1/Maildir/cur" "$out/volumes/dkim" "$out/volumes/pgdata"
+        printf 'PGDMP-remote-dump' >"$out/staging/db/rexo.dump"
+        printf 'REXO_SECRET_KEY=%s\nREXO_HOSTNAME=old.example.org\n' "${STUB_REMOTE_KEY:-}" >"$out/staging/db/server.env"
+        printf 'remote message\n' >"$out/volumes/maildata/d1/m1/Maildir/cur/1.eml"
+        printf 'key\n' >"$out/volumes/dkim/example.org.rexo202612.key"
+        exit 0 ;;
+    esac
+    exit 0 ;;
   info*) exit 0 ;;
   --version) echo "Docker version 27.0.0, build stub"; exit 0 ;;
   "compose version --short") echo "2.29.0"; exit 0 ;;
@@ -203,12 +242,15 @@ case "$all" in
   "inspect --format {{.Image}} abc123") echo sha256:helperimage; exit 0 ;;
   # STUB_NO_DAV=1: a server installed before calendars and contacts existed.
   "volume inspect rexo_dav") [ "${STUB_NO_DAV:-0}" = 1 ] && exit 1; exit 0 ;;
+  "volume inspect --format"*) echo "${STUB_VOLUME_PROJECT:-rexo}"; exit 0 ;;
   "volume inspect"*) exit 0 ;;
   run*"rexo_postfix_spool:/data:ro"*)
     [ -d "${STUB_SPOOL_DIR:-}" ] && tar -C "$STUB_SPOOL_DIR" -cf - deferred; exit 0 ;;
   run*"rexo_postfix_spool:/data "*) cat >"$STUB_LOG.queue-restore"; exit 0 ;;
   run*"--entrypoint tar"*) tar -C "$STUB_VOLUME_DIR" -cf - . ; exit 0 ;;
-  run*"--entrypoint sh"*) cat >/dev/null; exit 0 ;;
+  run*"--entrypoint sh"*)
+    vol="$(printf '%s\n' "$all" | sed -n 's/.*-v \(rexo_[a-z_]*\):\/data .*/\1/p')"
+    cat >"$STUB_LOG.write-${vol:-unknown}"; exit 0 ;;
   "ps -aq --filter"*) echo c1; exit 0 ;;
   inspect*"compose.service"*) echo "${STUB_HEALTH:-postgres running healthy 0}"; exit 0 ;;
   "ps --filter"*) exit 0 ;;
@@ -246,8 +288,9 @@ run_installer() {
     REXO_PERIODIC_DIR="${TEST_PERIODIC_DIR:-$WORK/periodic/daily}" \
     REXO_BACKUP_LOG="$WORK/backup.log" \
     REXO_TTY="${TEST_TTY:-$WORK/no-tty}" \
+    REXO_RELEASE_PUBKEY_OVERRIDE="${TEST_PUBKEY-$RELEASE_PUBKEY_B64}" \
     NO_COLOR=1 \
-    bash "$INSTALLER_DIR/install.sh" "$@" 2>&1 | tee -a "$TRANSCRIPT"
+    bash "${TEST_INSTALLER:-$INSTALLER_DIR/install.sh}" "$@" 2>&1 | tee -a "$TRANSCRIPT"
 }
 
 run_cli() {
@@ -266,8 +309,38 @@ run_cli() {
     REXO_PERIODIC_DIR="${TEST_PERIODIC_DIR:-$WORK/periodic/daily}" \
     REXO_BACKUP_LOG="$WORK/backup.log" \
     REXO_TTY="${TEST_TTY:-$WORK/no-tty}" \
+    REXO_RELEASE_PUBKEY_OVERRIDE="${TEST_PUBKEY-$RELEASE_PUBKEY_B64}" \
     NO_COLOR=1 \
     bash "$INSTALLER_DIR/rexo" "$@" 2>&1 | tee -a "$TRANSCRIPT"
+}
+
+# A throwaway Ed25519 key standing in for the release signing key: the
+# installer is pointed at its public half, and make_release signs with it.
+RELEASE_KEY="$WORK/release-key.pem"
+TEST_RELEASES="$WORK/releases"
+# install.sh on its own, as `curl | bash` has it: not inside a checkout, so
+# it does not copy a local source tree.
+STANDALONE="$WORK/standalone/install.sh"
+mkdir -p "$WORK/standalone"
+cp "$INSTALLER_DIR/install.sh" "$STANDALONE"
+openssl genpkey -algorithm ed25519 -out "$RELEASE_KEY" 2>/dev/null
+RELEASE_PUBKEY_B64="$(openssl pkey -in "$RELEASE_KEY" -pubout -outform DER 2>/dev/null | base64 | tr -d '\n')"
+
+# Publishes a fake release the way .github/workflows/release.yml does:
+# rexo-<tag>.tar.gz, SHA256SUMS naming it, SHA256SUMS.sig signing that.
+# Usage: make_release <tag> <marker>
+make_release() {
+  local tag="$1" marker="$2" tree dir
+  tree="$WORK/release-tree-$tag-$marker"
+  dir="$TEST_RELEASES/$tag"
+  rm -rf "$tree" "$dir"
+  mkdir -p "$tree/rexo-$tag/deployment" "$tree/rexo-$tag/installer" "$dir"
+  printf 'services: {}\n# %s\n' "$marker" >"$tree/rexo-$tag/deployment/compose.yaml"
+  cp "$INSTALLER_DIR/install.sh" "$INSTALLER_DIR/rexo" "$tree/rexo-$tag/installer/"
+  tar -C "$tree" -czf "$dir/rexo-$tag.tar.gz" "rexo-$tag"
+  cp "$INSTALLER_DIR/install.sh" "$dir/install.sh"
+  (cd "$dir" && printf '%s  %s\n%s  %s\n' "$(sha256_of "rexo-$tag.tar.gz")" "rexo-$tag.tar.gz" "$(sha256_of install.sh)" install.sh >SHA256SUMS)
+  openssl pkeyutl -sign -inkey "$RELEASE_KEY" -rawin -in "$dir/SHA256SUMS" -out "$dir/SHA256SUMS.sig" 2>/dev/null
 }
 
 # Load the installer as a library for the unit tests, pointed away from the
@@ -823,7 +896,7 @@ test_requires_root() {
 
 test_dry_run_ubuntu() {
   local out rc=0 home="$WORK/h-ubuntu"
-  rm -f "$WORK/install.log"
+  rm -rf "$WORK/install.log" "${WORK:?}/bin"
   out="$(run_installer ubuntu-24.04 "$home" --dry-run --yes --hostname mail.example.org --email admin@example.org --ref v1.0.0)" || rc=$?
   assert_eq "$rc" 0 "dry run exit status; output: $out"
   assert_contains "$out" "Ubuntu 24.04.1 LTS (debian family, amd64, packages with apt, services with systemd)"
@@ -1750,6 +1823,261 @@ test_postfix_config_sets_each_parameter_once() {
   # The parameter's line and its indented continuation lines, joined.
   value="$(awk '/^[a-z]/{p=($1=="sender_dependent_default_transport_maps")} /^#/{next} p' "$postfix_dir/main.cf" | tr '\n' ' ' | tr -s ' ')"
   assert_contains "$value" "pgsql:/etc/postfix/pgsql/srs-forward.cf, regexp:/var/lib/rexo/mail-ops/relay/transport.regexp"
+}
+
+# ---------------------------------------------------------------------------
+# Signed releases: choosing, checking and refusing
+# ---------------------------------------------------------------------------
+
+test_release_tarball_entry() {
+  local f="$WORK/sums-test" sum
+  sum="$(printf 'a%.0s' $(seq 1 64))"
+  printf '%s  rexo-v1.2.0.tar.gz\n%s  install.sh\n' "$sum" "$sum" >"$f"
+  assert_eq "$(release_tarball_entry "$f")" "$sum rexo-v1.2.0.tar.gz v1.2.0"
+  printf '%s *rexo-v2.0.0-rc.1.tar.gz\n' "$sum" >"$f"
+  assert_eq "$(release_tarball_entry "$f")" "$sum rexo-v2.0.0-rc.1.tar.gz v2.0.0-rc.1"
+  # Two archives, a bad checksum, or a name that is not a release tag: refused.
+  printf '%s  rexo-v1.2.0.tar.gz\n%s  rexo-v1.3.0.tar.gz\n' "$sum" "$sum" >"$f"
+  if release_tarball_entry "$f" >/dev/null; then fail "two archives were accepted"; fi
+  printf 'xyz  rexo-v1.2.0.tar.gz\n' >"$f"
+  if release_tarball_entry "$f" >/dev/null; then fail "a malformed checksum was accepted"; fi
+  printf '%s  rexo-main.tar.gz\n' "$sum" >"$f"
+  if release_tarball_entry "$f" >/dev/null; then fail "a branch archive was accepted as a release"; fi
+  printf '%s  rexo-v1.2.0;rm.tar.gz\n' "$sum" >"$f"
+  if release_tarball_entry "$f" >/dev/null; then fail "a tag with shell characters was accepted"; fi
+}
+
+test_release_signature_verification() {
+  local dir="$WORK/sig-test" rc=0
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  printf 'abc  rexo-v1.0.0.tar.gz\n' >"$dir/SHA256SUMS"
+  openssl pkeyutl -sign -inkey "$RELEASE_KEY" -rawin -in "$dir/SHA256SUMS" -out "$dir/SHA256SUMS.sig" 2>/dev/null
+  REXO_RELEASE_PUBKEY_OVERRIDE="$RELEASE_PUBKEY_B64"
+  release_verify_signature "$dir" || fail "a good signature was refused"
+  # One changed byte in the checksums breaks it.
+  printf 'abd  rexo-v1.0.0.tar.gz\n' >"$dir/SHA256SUMS"
+  release_verify_signature "$dir" || rc=$?
+  assert_eq "$rc" 1 "changed checksums"
+  # Signed by a different key: refused.
+  openssl genpkey -algorithm ed25519 -out "$dir/other.pem" 2>/dev/null
+  openssl pkeyutl -sign -inkey "$dir/other.pem" -rawin -in "$dir/SHA256SUMS" -out "$dir/SHA256SUMS.sig" 2>/dev/null
+  rc=0
+  release_verify_signature "$dir" || rc=$?
+  assert_eq "$rc" 1 "signature by another key"
+  # No public key at all: cannot check, which is not the same as passing.
+  REXO_RELEASE_PUBKEY_OVERRIDE=""
+  REXO_RELEASE_PUBKEY=""
+  rc=0
+  release_verify_signature "$dir" || rc=$?
+  assert_eq "$rc" 2 "no key"
+}
+
+test_release_public_key_line_is_one_the_workflow_can_read() {
+  # .github/workflows/release.yml compares its key with exactly this line.
+  grep -Eq '^REXO_RELEASE_PUBKEY="[A-Za-z0-9+/=]*"$' "$INSTALLER_DIR/install.sh" || fail "REXO_RELEASE_PUBKEY line has changed shape"
+  [[ -f "$INSTALLER_DIR/../.github/workflows/release.yml" ]] || fail "the release workflow is missing"
+  assert_contains "$(cat "$INSTALLER_DIR/../.github/workflows/release.yml")" "REXO_RELEASE_PUBKEY="
+}
+
+test_install_latest_release_verified() {
+  local out home="$WORK/h-release"
+  rm -rf "$home" "${WORK:?}/bin"
+  make_release v1.2.0 released
+  out="$(TEST_INSTALLER="$STANDALONE" EXTRA_STUBS="$DOCKER_STUBS" STUB_RELEASE_DIR="$TEST_RELEASES" STUB_RELEASE_LATEST=v1.2.0 \
+    run_installer debian-12 "$home" --yes --hostname mail.example.org)" || fail "install failed: $out"
+  assert_contains "$out" "Latest release: v1.2.0 (signature checked)"
+  assert_contains "$out" "Rexo v1.2.0, the signed release"
+  assert_contains "$out" "Source ready (version v1.2.0, signature and checksum checked)"
+  assert_contains "$(cat "$home/src/deployment/compose.yaml")" "# released"
+  assert_eq "$(env_get "$home/.install-state" ref)" v1.2.0
+  assert_eq "$(env_get "$home/.install-state" source)" release
+  assert_eq "$(env_get "$home/.install-state" verified)" 1
+  assert_eq "$(env_get "$home/.env" REXO_VERSION)" v1.2.0
+  assert_contains "$(cat "$STUB_LOG")" "curl https://github.com/Yarqat/rexo/releases/latest/download/SHA256SUMS.sig"
+  assert_contains "$(cat "$STUB_LOG")" "curl https://github.com/Yarqat/rexo/releases/download/v1.2.0/rexo-v1.2.0.tar.gz"
+  assert_not_contains "$(cat "$STUB_LOG")" "/archive/"
+}
+
+test_install_refuses_changed_tarball() {
+  local out rc=0 home="$WORK/h-badsum"
+  rm -rf "$home"
+  make_release v1.2.1 good
+  # Swapped after the checksums were signed, as a tampered mirror would.
+  cp "$TEST_RELEASES/v1.2.1/rexo-v1.2.1.tar.gz" "$WORK/keep.tar.gz"
+  make_source_tarball "$TEST_RELEASES/v1.2.1/rexo-v1.2.1.tar.gz" evil
+  out="$(TEST_INSTALLER="$STANDALONE" EXTRA_STUBS="$DOCKER_STUBS" STUB_RELEASE_DIR="$TEST_RELEASES" STUB_RELEASE_LATEST=v1.2.1 \
+    run_installer debian-12 "$home" --yes --hostname mail.example.org)" || rc=$?
+  assert_eq "$rc" 1 "a changed archive must stop the install"
+  assert_contains "$out" "does not match its signed checksum"
+  [[ ! -e "$home/src" ]] || fail "the changed archive was unpacked"
+  assert_not_contains "$(cat "$STUB_LOG")" "up -d"
+}
+
+test_install_refuses_bad_signature() {
+  local out rc=0 home="$WORK/h-badsig"
+  rm -rf "$home"
+  make_release v1.2.2 good
+  printf '%s  rexo-v1.2.2.tar.gz\n' "$(sha256_of "$WORK/keep.tar.gz" 2>/dev/null || echo 0)" >"$TEST_RELEASES/v1.2.2/SHA256SUMS"
+  out="$(TEST_INSTALLER="$STANDALONE" EXTRA_STUBS="$DOCKER_STUBS" STUB_RELEASE_DIR="$TEST_RELEASES" STUB_RELEASE_LATEST=v1.2.2 \
+    run_installer debian-12 "$home" --yes --hostname mail.example.org)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "The release signature does not match"
+  assert_not_contains "$(cat "$STUB_LOG")" "rexo-v1.2.2.tar.gz"
+  [[ ! -e "$home/.env" ]] || fail "settings were written before the release was trusted"
+
+  # A release without a signature file is not trusted either.
+  make_release v1.2.3 good
+  rm -f "$TEST_RELEASES/v1.2.3/SHA256SUMS.sig"
+  rc=0
+  out="$(TEST_INSTALLER="$STANDALONE" EXTRA_STUBS="$DOCKER_STUBS" STUB_RELEASE_DIR="$TEST_RELEASES" STUB_RELEASE_LATEST=v1.2.3 \
+    run_installer debian-12 "$home" --yes --hostname mail.example.org)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "no signature"
+
+  # An installer without the public key cannot vouch for anything.
+  make_release v1.2.4 good
+  rc=0
+  out="$(TEST_INSTALLER="$STANDALONE" TEST_PUBKEY="" EXTRA_STUBS="$DOCKER_STUBS" STUB_RELEASE_DIR="$TEST_RELEASES" STUB_RELEASE_LATEST=v1.2.4 \
+    run_installer debian-12 "$home" --yes --hostname mail.example.org)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "no release public key"
+}
+
+test_install_without_any_release_uses_main_with_warning() {
+  local out home="$WORK/h-norelease"
+  rm -rf "$home"
+  make_source_tarball "$WORK/main.tar.gz" main
+  out="$(TEST_INSTALLER="$STANDALONE" EXTRA_STUBS="$DOCKER_STUBS" STUB_TARBALL="$WORK/main.tar.gz" STUB_RELEASE_DIR="$TEST_RELEASES" STUB_RELEASE_LATEST="" \
+    run_installer debian-12 "$home" --yes --hostname mail.example.org)" || fail "install failed: $out"
+  assert_contains "$out" "No release of Rexo has been published yet"
+  assert_contains "$out" "not signed and cannot be verified"
+  assert_contains "$(cat "$STUB_LOG")" "curl https://github.com/Yarqat/rexo/archive/main.tar.gz"
+  assert_eq "$(env_get "$home/.install-state" verified)" 0
+  assert_eq "$(env_get "$home/.install-state" ref)" main
+}
+
+test_install_release_check_offline_stops() {
+  local out rc=0
+  out="$(TEST_INSTALLER="$STANDALONE" STUB_RELEASE_OFFLINE=1 run_installer debian-12 "$WORK/h-offline" --dry-run --yes --hostname mail.example.org)" || rc=$?
+  assert_eq "$rc" 1 "an unanswered release check must not fall back to main"
+  assert_contains "$out" "Could not ask https://github.com/Yarqat/rexo/releases"
+  assert_not_contains "$out" "archive/main"
+}
+
+test_install_ref_is_warned_and_verified_when_a_release() {
+  local out
+  make_release v1.1.0 older
+  out="$(STUB_RELEASE_DIR="$TEST_RELEASES" run_installer debian-12 "$WORK/h-ref" --dry-run --yes --hostname mail.example.org --ref v1.1.0)" || fail "dry run failed: $out"
+  assert_contains "$out" "Release v1.1.0 (signature checked)"
+  assert_contains "$out" "--ref was given: installing v1.1.0 instead of the latest release"
+  assert_contains "$out" "would download https://github.com/Yarqat/rexo/releases/download/v1.1.0/rexo-v1.1.0.tar.gz, check it against the signed checksum"
+  out="$(run_installer debian-12 "$WORK/h-ref" --dry-run --yes --hostname mail.example.org --ref feature/x)" || fail "dry run failed: $out"
+  assert_contains "$out" "\"feature/x\" is not a signed release, so it is downloaded without a signature check"
+  assert_contains "$out" "not a signed release: not verified"
+}
+
+setup_cli_release_home() {
+  setup_cli_home
+  cp "$INSTALLER_DIR/install.sh" "$INSTALLER_DIR/rexo" "$CLI_HOME/src/"
+  printf 'ref=%s\nversion=%s\nsource=release\nverified=1\nscheduled_backups=0\nbackup_keep=7\n' "$1" "$1" >"$CLI_HOME/.install-state"
+}
+
+test_cli_update_moves_to_latest_release() {
+  local out
+  setup_cli_release_home v1.1.0
+  make_release v1.3.0 newer
+  out="$(STUB_RELEASE_DIR="$TEST_RELEASES" STUB_RELEASE_LATEST=v1.3.0 run_cli update --yes)" || fail "update failed: $out"
+  assert_contains "$out" "Latest release: v1.3.0 (signature checked)"
+  assert_contains "$out" "Source ready (version v1.3.0, signature and checksum checked)"
+  assert_contains "$(cat "$CLI_HOME/src/deployment/compose.yaml")" "# newer"
+  assert_eq "$(env_get "$CLI_HOME/.install-state" ref)" v1.3.0
+  assert_eq "$(env_get "$CLI_HOME/.env" REXO_VERSION)" v1.3.0
+  assert_contains "$out" "rexo update --ref v1"
+}
+
+test_cli_update_refuses_tampered_or_older_release() {
+  local out rc=0
+  setup_cli_release_home v1.5.0
+  make_release v1.6.0 good
+  make_source_tarball "$TEST_RELEASES/v1.6.0/rexo-v1.6.0.tar.gz" evil
+  out="$(STUB_RELEASE_DIR="$TEST_RELEASES" STUB_RELEASE_LATEST=v1.6.0 run_cli update --yes)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "does not match its signed checksum"
+  assert_contains "$out" "Rexo is still running the old one"
+  [[ ! -e "$CLI_HOME/src.previous" ]] || fail "the source was swapped despite the bad checksum"
+
+  # A "latest" older than what is installed is not a silent downgrade.
+  make_release v1.4.0 older
+  rc=0
+  out="$(STUB_RELEASE_DIR="$TEST_RELEASES" STUB_RELEASE_LATEST=v1.4.0 run_cli update --yes)" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "older than the version installed here"
+
+  # --ref with something that is not a release warns and goes unverified.
+  make_source_tarball "$WORK/branch.tar.gz" branch
+  out="$(STUB_TARBALL="$WORK/branch.tar.gz" run_cli update --yes --ref main)" || fail "update --ref main failed: $out"
+  assert_contains "$out" "\"main\" is not a signed release"
+  assert_eq "$(env_get "$CLI_HOME/.install-state" verified)" 0
+}
+
+test_cli_restore_from_remote() {
+  local out tty="$WORK/remote-tty" conf="$WORK/remote.conf" key
+  setup_cli_home
+  key="$(printf 'cd%.0s' $(seq 1 32))"
+  cat >"$conf" <<'EOF'
+# copied from the admin panel
+repository = s3:https://s3.eu-central-1.example.com/rexo-backups/server1
+access_key_id = AKIAEXAMPLE
+secret_access_key = remote-secret-access-key-123
+region = eu-central-1
+password = correct-repository-password-1
+EOF
+  printf 'restore\n' >"$tty"
+  out="$(TEST_TTY="$tty" STUB_RESTIC_PASSWORD=correct-repository-password-1 STUB_REMOTE_KEY="$key" \
+    run_cli restore --from-remote --remote-config "$conf")" || fail "remote restore failed: $out"
+  assert_contains "$out" "4f2a9c1e"
+  assert_contains "$out" "Backup downloaded"
+  assert_contains "$out" "Database restored"
+  assert_contains "$out" "Restored: dkim maildata"
+  assert_contains "$out" "Skipped \"pgdata\" in the backup: it is never restored from a backup."
+  assert_contains "$out" "The backup came from old.example.org"
+  assert_contains "$(tar -tf "$STUB_LOG.write-rexo_maildata")" "d1/m1/Maildir/cur/1.eml"
+  assert_eq "$(env_get "$CLI_HOME/.env" REXO_SECRET_KEY)" "$key" "the secret key travels with the database"
+  # Secrets went through the environment only, never the command line or the log.
+  assert_contains "$(cat "$STUB_LOG")" "restic saw a password in its environment"
+  assert_not_contains "$(cat "$STUB_LOG")" "correct-repository-password-1"
+  assert_not_contains "$(cat "$STUB_LOG")" "remote-secret-access-key-123"
+  assert_not_contains "$(cat "$WORK/cli.log")" "correct-repository-password-1"
+  assert_contains "$(cat "$STUB_LOG")" "--entrypoint restic backup restore latest --tag rexo --target /out"
+  assert_contains "$(cat "$STUB_LOG")" "pg_restore -U postgres --role=rexo_app"
+  [[ -z "$(ls -A "$CLI_HOME/backups" | grep remote-restore || true)" ]] || fail "the download folder was left behind"
+}
+
+test_cli_restore_from_remote_refusals() {
+  local out rc=0 tty="$WORK/remote-tty2" conf="$WORK/remote2.conf"
+  setup_cli_home
+  printf 'restore\n' >"$tty"
+  printf 'repository = local:/etc\npassword = x\n' >"$conf"
+  out="$(TEST_TTY="$tty" run_cli restore --from-remote --remote-config "$conf")" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "not a repository address Rexo understands"
+  # A wrong password: nothing is touched.
+  printf 'repository = s3:https://s3.example.com/b/p\naccess_key_id = a\nsecret_access_key = b\npassword = wrong-password-xyz\n' >"$conf"
+  rc=0
+  out="$(TEST_TTY="$tty" STUB_RESTIC_PASSWORD=right run_cli restore --from-remote --remote-config "$conf")" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "Could not read the remote backups"
+  if grep -q pg_restore "$STUB_LOG"; then fail "the database was touched after a failed listing"; fi
+  rc=0
+  out="$(TEST_TTY="$tty" run_cli restore --from-remote --remote-config "$conf" --snapshot 'x;y')" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "--snapshot takes a snapshot id"
+  printf 'repository = s3:https://s3.example.com/b/p\nbogus = 1\n' >"$conf"
+  rc=0
+  out="$(run_cli restore --from-remote --remote-config "$conf")" || rc=$?
+  assert_eq "$rc" 1
+  assert_contains "$out" "unknown setting 'bogus'"
 }
 
 # ---------------------------------------------------------------------------

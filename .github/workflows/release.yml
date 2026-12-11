@@ -1,0 +1,144 @@
+# Rexo.email release: runs when a tag such as v1.2.0 is pushed.
+#
+# Publishes a GitHub Release with:
+#   rexo-<tag>.tar.gz   the source of the tagged commit
+#   install.sh          the installer of that commit
+#   SHA256SUMS          SHA-256 of both files
+#   SHA256SUMS.sig      Ed25519 signature of SHA256SUMS
+#
+# The installer and `rexo update` download SHA256SUMS and SHA256SUMS.sig,
+# check the signature with the public key written in installer/install.sh
+# (the REXO_RELEASE_PUBKEY line), then check the tarball against SHA256SUMS,
+# and only then unpack it.
+#
+# Why a plain Ed25519 key and not keyless signing: a server can check an
+# Ed25519 signature with the openssl command it already has, offline and in
+# one line of the installer. Keyless signatures need an extra verification
+# tool downloaded onto every server and a connection to the signing service's
+# transparency log at install time.
+#
+# One-time setup by the repository owner:
+#
+#   1. On a trusted computer:
+#        openssl genpkey -algorithm ed25519 -out rexo-release-key.pem
+#        openssl pkey -in rexo-release-key.pem -pubout -outform DER | base64
+#   2. Repository settings > Secrets and variables > Actions > New repository
+#      secret. Name: REXO_RELEASE_SIGNING_KEY. Value: the whole content of
+#      rexo-release-key.pem, including the BEGIN and END lines.
+#   3. Put the base64 line from step 1 into installer/install.sh:
+#        REXO_RELEASE_PUBKEY="MCowBQYDK2VwAyEA..."
+#      and commit it to main.
+#   4. Keep rexo-release-key.pem offline. Tag and push: git tag v0.1.0 &&
+#      git push origin v0.1.0
+#
+# This workflow stops with a clear error, and publishes nothing, when the
+# secret is missing, is not an Ed25519 private key, or does not match the
+# public key in the tagged installer.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, sign and publish
+    runs-on: ubuntu-24.04
+    permissions:
+      # Creating the release and uploading its files.
+      contents: write
+    steps:
+      - name: Check out the tagged commit
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Check the tag name
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'; then
+            echo "::error title=Tag name::Release tags look like v1.2.3 or v1.2.3-rc.1. \"$TAG\" is not one, so nothing was published."
+            exit 1
+          fi
+
+      - name: Check the signing key
+        env:
+          REXO_RELEASE_SIGNING_KEY: ${{ secrets.REXO_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${REXO_RELEASE_SIGNING_KEY:-}" ]; then
+            echo "::error title=Signing key missing::The repository secret REXO_RELEASE_SIGNING_KEY is not set. Create an Ed25519 key with 'openssl genpkey -algorithm ed25519 -out rexo-release-key.pem' and add the file's whole content as that secret (Settings > Secrets and variables > Actions). See the comment at the top of .github/workflows/release.yml. Nothing was published."
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$REXO_RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/release-key.pem"
+          if ! openssl pkey -in "$RUNNER_TEMP/release-key.pem" -noout -text 2>/dev/null | grep -q 'ED25519 Private-Key'; then
+            echo "::error title=Signing key not usable::REXO_RELEASE_SIGNING_KEY is not an Ed25519 private key in PEM form. Nothing was published."
+            exit 1
+          fi
+          derived="$(openssl pkey -in "$RUNNER_TEMP/release-key.pem" -pubout -outform DER | base64 -w0)"
+          committed="$(sed -n 's/^REXO_RELEASE_PUBKEY="\([A-Za-z0-9+/=]*\)"$/\1/p' installer/install.sh)"
+          if [ -z "$committed" ]; then
+            echo "::error title=Public key missing::installer/install.sh has no public key (REXO_RELEASE_PUBKEY is empty), so installers could not check this release. Set it to: $derived and tag again. Nothing was published."
+            exit 1
+          fi
+          if [ "$derived" != "$committed" ]; then
+            echo "::error title=Public key mismatch::The public key in installer/install.sh does not belong to REXO_RELEASE_SIGNING_KEY. Installers would refuse this release. The key in the secret has public key $derived. Nothing was published."
+            exit 1
+          fi
+
+      - name: Run the installer tests
+        run: bash installer/tests/run.sh
+
+      - name: Build the source tarball and checksums
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          # The tagged commit exactly, with one top folder, rexo-<tag>/.
+          git archive --format=tar.gz --prefix="rexo-${TAG}/" -o "dist/rexo-${TAG}.tar.gz" "$GITHUB_SHA"
+          cp installer/install.sh dist/install.sh
+          (cd dist && sha256sum "rexo-${TAG}.tar.gz" install.sh > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Sign the checksums
+        run: |
+          set -euo pipefail
+          openssl pkeyutl -sign -inkey "$RUNNER_TEMP/release-key.pem" -rawin -in dist/SHA256SUMS -out dist/SHA256SUMS.sig
+          # Check the signature the way the installer will, with the
+          # committed public key, before anything is published.
+          committed="$(sed -n 's/^REXO_RELEASE_PUBKEY="\([A-Za-z0-9+/=]*\)"$/\1/p' installer/install.sh)"
+          { echo '-----BEGIN PUBLIC KEY-----'; echo "$committed"; echo '-----END PUBLIC KEY-----'; } > "$RUNNER_TEMP/release.pub"
+          openssl pkeyutl -verify -pubin -inkey "$RUNNER_TEMP/release.pub" -rawin -in dist/SHA256SUMS -sigfile dist/SHA256SUMS.sig
+
+      - name: Remove the signing key from the runner
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release-key.pem"
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          prerelease=""
+          case "$TAG" in *-*) prerelease="--prerelease" ;; esac
+          notes="Install or update with the signed installer:
+
+            curl -fsSL https://rexo.email/install.sh | sudo bash
+            sudo rexo update
+
+          Both check SHA256SUMS.sig with the key in installer/install.sh, then the tarball against SHA256SUMS, before anything is unpacked."
+          gh release create "$TAG" dist/* --verify-tag --title "Rexo.email $TAG" --notes "$notes" $prerelease

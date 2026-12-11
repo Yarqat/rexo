@@ -36,11 +36,21 @@ REXO_OS_RELEASE="${REXO_OS_RELEASE:-/etc/os-release}"
 REXO_MEMINFO="${REXO_MEMINFO:-/proc/meminfo}"
 REXO_TTY="${REXO_TTY:-/dev/tty}"
 REXO_REPO_URL="${REXO_REPO_URL:-https://github.com/Yarqat/rexo}"
+# Used only while no release has been published yet, with a warning.
 REXO_DEFAULT_REF="main"
+# Published releases: a source tarball, SHA256SUMS listing it, and
+# SHA256SUMS.sig, an Ed25519 signature of that file (.github/workflows/release.yml).
+REXO_RELEASES_URL="${REXO_RELEASES_URL:-$REXO_REPO_URL/releases}"
+# The public half of the release signing key: base64 of the DER form, as
+# printed by `openssl pkey -in key.pem -pubout -outform DER | base64`. The
+# release workflow refuses to publish when its key does not match this line.
+REXO_RELEASE_PUBKEY=""
+# Release tags look like v1.2.3 or v1.2.3-rc.1.
+REXO_RELEASE_TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 REXO_PROJECT="rexo"
 REXO_COMPOSE_REL="deployment/compose.yaml"
 REXO_PORTS="25 80 443 465 587 993 4190"
-REXO_SERVICES="postgres redis api admin webmail postfix dovecot rspamd clamav caddy radicale unbound postsrsd"
+REXO_SERVICES="postgres redis api admin webmail postfix dovecot rspamd clamav caddy radicale unbound postsrsd backup"
 REXO_HEALTH_TIMEOUT="${REXO_HEALTH_TIMEOUT:-600}"
 REXO_DOCS_URL="https://docs.rexo.email"
 REXO_ISSUES_URL="https://github.com/Yarqat/rexo/issues"
@@ -121,6 +131,8 @@ SOURCE_REF=""
 SOURCE_MODE="remote"
 SOURCE_LOCAL_DIR=""
 SOURCE_VERSION=""
+# 1 when the source came from a signed release whose signature and checksum were checked.
+SOURCE_VERIFIED=0
 INSTALL_MODE="fresh"
 SCHEDULED_BACKUPS_VALUE=""
 BACKUP_KEEP_VALUE=""
@@ -562,7 +574,9 @@ Usage:
 Options:
   --hostname <name>   Full name of this server, e.g. mail.example.org
   --email <address>   Contact address for Let's Encrypt certificate notices
-  --ref <ref>         Version to install: a tag, branch or commit (default: main)
+  --ref <ref>         For advanced users: install this tag, branch or commit instead
+                      of the latest signed release. Only a release tag is checked
+                      against its signature; anything else is installed unverified
   --antivirus         Turn on virus scanning (ClamAV). Needs 4 GB of memory
   --no-antivirus      Turn virus scanning off
   --no-scheduled-backups
@@ -578,7 +592,6 @@ Options:
 Config file (one setting per line, # starts a comment):
   hostname = mail.example.org
   email = admin@example.org
-  ref = main
   antivirus = no
   scheduled_backups = yes
   yes = true
@@ -1984,6 +1997,8 @@ missing_base_packages() {
   if ! have curl && ! have wget; then out="$out curl"; fi
   if ! have tar; then out="$out tar"; fi
   if ! have gzip; then out="$out gzip"; fi
+  # Checks the signature of a release before it is unpacked.
+  if ! have openssl; then out="$out openssl"; fi
   if [[ ! -d /etc/ssl/certs && ! -d /etc/pki/tls/certs ]]; then out="$out ca-certificates"; fi
   trim "$out"
 }
@@ -2303,19 +2318,54 @@ swap_source_into_place() {
   mv "$new" "$REXO_SRC_DIR" || return 1
 }
 
-# Fetches a ref as a tarball. Sets SOURCE_VERSION to the commit when known.
+# A fresh download folder under REXO_HOME, removed on exit. Prints its path.
+new_fetch_dir() {
+  local work
+  mkdir -p "$REXO_HOME" || return 1
+  work="$REXO_HOME/.fetch.$$"
+  rm -rf "$work"
+  mkdir -p "$work/unpack" || return 1
+  printf '%s' "$work"
+}
+
+# Unpacks a downloaded tarball (already in $work/source.tar.gz) and puts it
+# in place. Every member must stay inside the unpack folder.
+unpack_source_into_place() {
+  local work="$1" top entry
+  if ! gzip -t "$work/source.tar.gz" 2>/dev/null; then
+    err "The downloaded source archive is damaged. Try again."
+    return 1
+  fi
+  while IFS= read -r entry; do
+    case "$entry" in
+      /* | ../* | */../* | *"/.." | "..")
+        err "The downloaded source archive holds a file outside its own folder ($entry). It was not unpacked."
+        return 1
+        ;;
+    esac
+  done < <(tar -tzf "$work/source.tar.gz" 2>/dev/null || true)
+  tar -xzf "$work/source.tar.gz" -C "$work/unpack" || return 1
+  top="$(find "$work/unpack" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+  if [[ -z "$top" ]]; then
+    err "The downloaded source archive is empty."
+    return 1
+  fi
+  swap_source_into_place "$top"
+}
+
+# Fetches any ref as GitHub's own archive, without a signature check (--ref
+# for something that is not a release). Sets SOURCE_VERSION to the commit
+# when known.
 fetch_source_remote() {
-  local ref="$1" url work top commit
+  local ref="$1" url work commit
   url="$(source_tarball_url "$ref")"
+  SOURCE_VERIFIED=0
   if is_dry; then
     printf '    %s[dry run]%s would download %s and unpack it into %s\n' "$C_DIM" "$C_RESET" "$url" "$REXO_SRC_DIR"
     SOURCE_VERSION="$ref"
     return 0
   fi
-  mkdir -p "$REXO_HOME"
-  work="$REXO_HOME/.fetch.$$"
-  rm -rf "$work"
-  mkdir -p "$work/unpack" || return 1
+  work="$(new_fetch_dir)" || return 1
   remember_cleanup "$work"
   log_line "download $url"
   if ! http_get "$url" "$work/source.tar.gz"; then
@@ -2323,20 +2373,236 @@ fetch_source_remote() {
     info "Check the version name and that this server can reach github.com."
     return 1
   fi
-  if ! gzip -t "$work/source.tar.gz" 2>/dev/null; then
-    err "The downloaded source archive is damaged. Try again."
-    return 1
-  fi
-  tar -xzf "$work/source.tar.gz" -C "$work/unpack" || return 1
-  top="$(find "$work/unpack" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-  if [[ -z "$top" ]]; then
-    err "The downloaded source archive is empty."
-    return 1
-  fi
   commit="$(tarball_commit "$work/source.tar.gz")"
+  unpack_source_into_place "$work" || return 1
   SOURCE_VERSION="${commit:-$ref}"
-  swap_source_into_place "$top" || return 1
   rm -rf "$work"
+}
+
+# --- Signed releases ----------------------------------------------------------
+
+# Downloads a URL and prints the HTTP status: 200, 404, ... A transfer that
+# failed before any answer (no network) returns 1.
+http_status_get() {
+  local url="$1" dest="$2" code rc=0
+  if have curl; then
+    code="$(curl -sSL --retry 2 --retry-delay 2 --connect-timeout 15 --proto '=https' --proto-redir '=https' -o "$dest" -w '%{http_code}' "$url" 2>/dev/null)" || rc=$?
+    code="${code:-000}"
+    if [[ "$rc" -ne 0 && "$code" == "000" ]]; then return 1; fi
+    printf '%s' "$code"
+  elif have wget; then
+    wget -q -T 30 -O "$dest" "$url" || rc=$?
+    # wget's 8 means "the server answered with an error", most often 404.
+    case "$rc" in
+      0) printf '200' ;;
+      8) printf '404' ;;
+      *) return 1 ;;
+    esac
+  else
+    return 127
+  fi
+}
+
+# Downloads SHA256SUMS and SHA256SUMS.sig for a release into <dir>. <tag> is
+# a release tag, or "latest" for the newest published release. Returns 0
+# when found, 3 when there is no such release, 1 when it could not be asked.
+release_fetch_sums() {
+  local tag="$1" dir="$2" base code
+  if [[ "$tag" == "latest" ]]; then
+    base="$REXO_RELEASES_URL/latest/download"
+  else
+    base="$REXO_RELEASES_URL/download/$tag"
+  fi
+  log_line "download $base/SHA256SUMS"
+  code="$(http_status_get "$base/SHA256SUMS" "$dir/SHA256SUMS")" || return 1
+  case "$code" in
+    200) : ;;
+    404) return 3 ;;
+    *) return 1 ;;
+  esac
+  code="$(http_status_get "$base/SHA256SUMS.sig" "$dir/SHA256SUMS.sig")" || return 1
+  case "$code" in
+    200) return 0 ;;
+    # A release with checksums but no signature is not one this installer trusts.
+    404) return 4 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Checks SHA256SUMS against SHA256SUMS.sig with the release public key.
+# Returns 0 good, 1 bad signature, 2 cannot check (no key or no openssl).
+release_verify_signature() {
+  local dir="$1" key="${REXO_RELEASE_PUBKEY_OVERRIDE:-$REXO_RELEASE_PUBKEY}"
+  [[ -n "$key" ]] || return 2
+  have openssl || return 2
+  {
+    printf -- '-----BEGIN PUBLIC KEY-----\n'
+    printf '%s\n' "$key"
+    printf -- '-----END PUBLIC KEY-----\n'
+  } >"$dir/release.pub"
+  openssl pkeyutl -verify -pubin -inkey "$dir/release.pub" -rawin -in "$dir/SHA256SUMS" -sigfile "$dir/SHA256SUMS.sig" >/dev/null 2>&1 || return 1
+}
+
+# The tarball named in SHA256SUMS ("<sha256>  rexo-<tag>.tar.gz"), printed as
+# "<sha256> <file> <tag>". Returns 1 if there is not exactly one.
+release_tarball_entry() {
+  local sums="$1" line sum file tag found="" count=0
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    sum="${line%% *}"
+    file="${line##* }"
+    file="${file#\*}"
+    case "$file" in
+      rexo-v*.tar.gz) : ;;
+      *) continue ;;
+    esac
+    tag="${file#rexo-}"
+    tag="${tag%.tar.gz}"
+    [[ "$sum" =~ ^[0-9a-f]{64}$ && "$tag" =~ $REXO_RELEASE_TAG_RE ]] || continue
+    found="$sum $file $tag"
+    count=$((count + 1))
+  done <"$sums"
+  [[ "$count" -eq 1 ]] || return 1
+  printf '%s' "$found"
+}
+
+RELEASE_TAG=""
+RELEASE_SUM=""
+RELEASE_FILE=""
+RELEASE_DIR=""
+
+# Finds and checks a release (tag or "latest"): downloads its checksums and
+# signature into a new folder, verifies the signature, and sets RELEASE_TAG,
+# RELEASE_FILE, RELEASE_SUM and RELEASE_DIR. Returns 0 on success, 3 when
+# there is no such release, 1 for anything else (after saying why).
+release_lookup() {
+  local want="$1" dir rc=0 entry
+  RELEASE_TAG=""
+  RELEASE_SUM=""
+  RELEASE_FILE=""
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/rexo-release.XXXXXX")" || return 1
+  remember_cleanup "$dir"
+  RELEASE_DIR="$dir"
+  release_fetch_sums "$want" "$dir" || rc=$?
+  case "$rc" in
+    0) : ;;
+    3) return 3 ;;
+    4)
+      err "The release has checksums but no signature (SHA256SUMS.sig), so it cannot be trusted. Nothing was installed."
+      return 1
+      ;;
+    *)
+      err "Could not ask $REXO_RELEASES_URL for the release. Check that this server can reach github.com, then try again."
+      return 1
+      ;;
+  esac
+  rc=0
+  release_verify_signature "$dir" || rc=$?
+  case "$rc" in
+    0) : ;;
+    2)
+      if ! have openssl; then
+        err "openssl is needed to check the release signature and is not installed. Install it (package openssl) and try again."
+      else
+        err "This installer has no release public key, so it cannot check the release signature. Use the installer from https://rexo.email/install.sh."
+      fi
+      return 1
+      ;;
+    *)
+      err "The release signature does not match. The download may have been tampered with, so nothing was installed."
+      info "Try again later. If it keeps happening, report it at $REXO_ISSUES_URL"
+      return 1
+      ;;
+  esac
+  if ! entry="$(release_tarball_entry "$dir/SHA256SUMS")"; then
+    err "The release's SHA256SUMS does not name exactly one source archive. Nothing was installed."
+    return 1
+  fi
+  RELEASE_SUM="${entry%% *}"
+  entry="${entry#* }"
+  RELEASE_FILE="${entry%% *}"
+  RELEASE_TAG="${entry#* }"
+  if [[ "$want" != "latest" && "$RELEASE_TAG" != "$want" ]]; then
+    err "The checksums published for $want are for $RELEASE_TAG instead. Nothing was installed."
+    return 1
+  fi
+  return 0
+}
+
+# Downloads the release tarball found by release_lookup, checks it against
+# the signed checksum, and only then unpacks it.
+fetch_source_release() {
+  local url work actual
+  url="$REXO_RELEASES_URL/download/$RELEASE_TAG/$RELEASE_FILE"
+  if is_dry; then
+    printf '    %s[dry run]%s would download %s, check it against the signed checksum and unpack it into %s\n' "$C_DIM" "$C_RESET" "$url" "$REXO_SRC_DIR"
+    SOURCE_VERSION="$RELEASE_TAG"
+    SOURCE_VERIFIED=1
+    return 0
+  fi
+  work="$(new_fetch_dir)" || return 1
+  remember_cleanup "$work"
+  log_line "download $url"
+  if ! http_get "$url" "$work/source.tar.gz"; then
+    err "Could not download $url"
+    info "Check that this server can reach github.com, then try again."
+    return 1
+  fi
+  actual="$(sha256_of "$work/source.tar.gz")" || {
+    err "Could not calculate a checksum (sha256sum, shasum and openssl are all missing)."
+    return 1
+  }
+  if [[ "$actual" != "$RELEASE_SUM" ]]; then
+    err "The downloaded release does not match its signed checksum. It was not unpacked, and nothing was changed."
+    return 1
+  fi
+  unpack_source_into_place "$work" || return 1
+  SOURCE_VERSION="$RELEASE_TAG"
+  SOURCE_VERIFIED=1
+  rm -rf "$work"
+}
+
+# Decides what to install, for the installer and `rexo update`. With no ref:
+# the latest signed release, or main (with a warning) while none has been
+# published. With a ref: that release if it is one, otherwise GitHub's
+# archive of it, unverified and with a warning. Sets SOURCE_MODE and
+# SOURCE_REF. Stops with a message on any failure.
+choose_remote_source() {
+  local ref="$1" rc=0
+  if [[ -z "$ref" ]]; then
+    release_lookup latest || rc=$?
+    case "$rc" in
+      0)
+        SOURCE_MODE="release"
+        SOURCE_REF="$RELEASE_TAG"
+        ok "Latest release: $RELEASE_TAG (signature checked)"
+        ;;
+      3)
+        SOURCE_MODE="remote"
+        SOURCE_REF="$REXO_DEFAULT_REF"
+        warn "No release of Rexo has been published yet, so the development version ($REXO_DEFAULT_REF) will be installed. It is not signed and cannot be verified."
+        ;;
+      *) die "Could not find a release of Rexo to install." ;;
+    esac
+    return 0
+  fi
+  if [[ "$ref" =~ $REXO_RELEASE_TAG_RE ]]; then
+    release_lookup "$ref" || rc=$?
+    case "$rc" in
+      0)
+        SOURCE_MODE="release"
+        SOURCE_REF="$RELEASE_TAG"
+        ok "Release $RELEASE_TAG (signature checked)"
+        warn "--ref was given: installing $RELEASE_TAG instead of the latest release."
+        return 0
+        ;;
+      3) : ;;
+      *) die "Release $ref could not be verified." ;;
+    esac
+  fi
+  SOURCE_MODE="remote"
+  SOURCE_REF="$ref"
+  warn "--ref was given: \"$ref\" is not a signed release, so it is downloaded without a signature check. Only do this if you know why you need it."
 }
 
 fetch_source_local() {
@@ -2367,6 +2633,7 @@ write_state_file() {
     printf 'ref=%s\n' "$SOURCE_REF"
     printf 'version=%s\n' "$SOURCE_VERSION"
     printf 'source=%s\n' "$SOURCE_MODE"
+    printf 'verified=%s\n' "$SOURCE_VERIFIED"
     printf 'installer=%s\n' "$REXO_INSTALLER_VERSION"
     printf 'scheduled_backups=%s\n' "${scheduled:-1}"
     printf 'backup_keep=%s\n' "${keep:-$REXO_BACKUP_KEEP_DEFAULT}"
@@ -2786,9 +3053,10 @@ resolve_settings() {
   BACKUP_KEEP_VALUE="$(env_get "$REXO_STATE_FILE" backup_keep)"
   if ! valid_keep "$BACKUP_KEEP_VALUE"; then BACKUP_KEEP_VALUE="$REXO_BACKUP_KEEP_DEFAULT"; fi
 
-  # Source: a local checkout when run from one and no version was asked for.
+  # Source: a local checkout when run from one and no version was asked for;
+  # otherwise decided later by choose_remote_source (needs the network).
   if [[ -n "$OPT_REF" ]]; then
-    validate_ref "$OPT_REF" || die "\"$OPT_REF\" is not a valid version name. Use a tag, branch or commit, for example --ref main."
+    validate_ref "$OPT_REF" || die "\"$OPT_REF\" is not a valid version name. Use a tag, branch or commit, for example --ref v1.2.0."
     SOURCE_REF="$OPT_REF"
     SOURCE_MODE="remote"
   elif SOURCE_LOCAL_DIR="$(local_checkout_dir)"; then
@@ -2796,9 +3064,18 @@ resolve_settings() {
     SOURCE_REF="local"
   else
     SOURCE_LOCAL_DIR=""
-    SOURCE_MODE="remote"
-    SOURCE_REF="$REXO_DEFAULT_REF"
+    SOURCE_MODE="release"
+    SOURCE_REF=""
   fi
+}
+
+# Fetches whatever choose_remote_source or resolve_settings picked.
+fetch_chosen_source() {
+  case "$SOURCE_MODE" in
+    local) fetch_source_local "$SOURCE_LOCAL_DIR" || die "Could not copy the source from $SOURCE_LOCAL_DIR." ;;
+    release) fetch_source_release || die "Could not get the Rexo release. Nothing was changed." ;;
+    *) fetch_source_remote "$SOURCE_REF" || die "Could not get the Rexo source." ;;
+  esac
 }
 
 print_plan() {
@@ -2826,13 +3103,13 @@ print_plan() {
     plan="$(docker_install_plan "$OS_FAMILY" "$OS_ID" "$OS_CODENAME" "$OS_UBUNTU_CODENAME" "$OS_DEBIAN_CODENAME")"
     say "    - Docker Engine and the Compose plugin, from $(describe_docker_plan "$plan")"
   fi
-  if [[ "$SOURCE_MODE" == "local" ]]; then
-    say "    - Rexo source copied from this checkout: $SOURCE_LOCAL_DIR"
-  else
-    say "    - Rexo source, version \"$SOURCE_REF\", from $REXO_REPO_URL"
-  fi
+  case "$SOURCE_MODE" in
+    local) say "    - Rexo source copied from this checkout: $SOURCE_LOCAL_DIR" ;;
+    release) say "    - Rexo $SOURCE_REF, the signed release from $REXO_RELEASES_URL (checked before it is unpacked)" ;;
+    *) say "    - Rexo source, version \"$SOURCE_REF\", from $REXO_REPO_URL (not a signed release: not verified)" ;;
+  esac
   say "    - Rexo's containers, built on this server (the first build takes several minutes):"
-  say "      PostgreSQL, Redis, API, admin panel, webmail, Postfix, Dovecot, Rspamd, Caddy, Radicale"
+  say "      PostgreSQL, Redis, API, admin panel, webmail, Postfix, Dovecot, Rspamd, Caddy, Radicale, backups"
   if [[ "$ANTIVIRUS_VALUE" == "1" ]]; then
     say "      and ClamAV virus scanning"
   fi
@@ -3019,6 +3296,11 @@ main() {
     fi
   fi
 
+  if [[ "$SOURCE_MODE" != "local" ]]; then
+    step "Choosing the version"
+    choose_remote_source "$OPT_REF"
+  fi
+
   print_plan
   say ""
   if is_dry; then
@@ -3036,12 +3318,12 @@ main() {
 
   step "Getting the Rexo source"
   if ! is_dry; then mkdir -p "$REXO_HOME" && chmod 755 "$REXO_HOME"; fi
-  if [[ "$SOURCE_MODE" == "local" ]]; then
-    fetch_source_local "$SOURCE_LOCAL_DIR" || die "Could not copy the source from $SOURCE_LOCAL_DIR."
+  fetch_chosen_source
+  if [[ "$SOURCE_VERIFIED" == "1" ]]; then
+    ok "Source ready (version $SOURCE_VERSION, signature and checksum checked)"
   else
-    fetch_source_remote "$SOURCE_REF" || die "Could not get the Rexo source."
+    ok "Source ready (version $SOURCE_VERSION)"
   fi
-  ok "Source ready (version $SOURCE_VERSION)"
 
   step "Writing settings"
   write_env_file
