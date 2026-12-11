@@ -7,6 +7,7 @@
  */
 
 import {
+  ArchiveRestore,
   AtSign,
   FingerprintPattern,
   // campaigns
@@ -22,6 +23,7 @@ import {
   Inbox,
   KeyRound,
   Forward,
+  MailPlus,
   LayoutDashboard,
   Mails,
   MailSearch,
@@ -74,6 +76,8 @@ export const NAV: NavSection[] = [
       { id: "ai", href: "/ai", label: "AI drafting", icon: Sparkles, requires: "mail" },
       // mail-ops
       { id: "held-mail", href: "/held-mail", label: "Held mail", icon: ShieldAlert, requires: "mail" },
+      // migration-backup-release: copying mail in from another provider.
+      { id: "migrations", href: "/migrations", label: "Move mail in", icon: MailPlus, requires: "mail" },
     ],
   },
   {
@@ -85,6 +89,8 @@ export const NAV: NavSection[] = [
       { id: "services", href: "/services", label: "Services", icon: HeartPulse, requires: "services" },
       // mail-ops
       { id: "relay", href: "/relay", label: "Outbound relay", icon: Forward, requires: "relay" },
+      // migration-backup-release: remote backups are owner-only, like services.
+      { id: "backups", href: "/backups", label: "Remote backups", icon: ArchiveRestore, requires: "services" },
     ],
   },
   {

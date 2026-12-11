@@ -202,10 +202,12 @@ describe("permissions", () => {
       "delivery",
       "ai",
       "held-mail",
+      "migrations",
       "organizations",
       "queue",
       "services",
       "relay",
+      "backups",
       "admins",
       "tokens",
       "audit",
@@ -218,7 +220,7 @@ describe("permissions", () => {
     expect(visibleNav(owner).length).toBeLessThanOrEqual(6);
   });
   it("hides server-wide pages from an organisation administrator", () => {
-    expect(ids(orgAdmin)).toEqual(["overview", "domains", "mailboxes", "aliases", "shared-mailboxes", "groups", "delivery", "ai", "held-mail", "admins", "tokens", "audit", "webhooks", "account", ...campaigns]);
+    expect(ids(orgAdmin)).toEqual(["overview", "domains", "mailboxes", "aliases", "shared-mailboxes", "groups", "delivery", "ai", "held-mail", "migrations", "admins", "tokens", "audit", "webhooks", "account", ...campaigns]);
     expect(can(orgAdmin, "webhooks")).toBe(true);
     expect(can(orgAdmin, "sso")).toBe(false);
     expect(can(owner, "sso")).toBe(true);
@@ -226,7 +228,7 @@ describe("permissions", () => {
     expect(visibleNav(orgAdmin).some((section) => section.id === "server")).toBe(false);
   });
   it("gives a domain administrator only mail and their own account", () => {
-    expect(ids(domainAdmin)).toEqual(["overview", "domains", "mailboxes", "aliases", "shared-mailboxes", "groups", "delivery", "ai", "held-mail", "tokens", "account"]);
+    expect(ids(domainAdmin)).toEqual(["overview", "domains", "mailboxes", "aliases", "shared-mailboxes", "groups", "delivery", "ai", "held-mail", "migrations", "tokens", "account"]);
     expect(can(domainAdmin, "relay")).toBe(false);
     expect(can(domainAdmin, "domains.manage")).toBe(false);
     expect(can(orgAdmin, "domains.manage")).toBe(true);

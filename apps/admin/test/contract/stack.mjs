@@ -275,7 +275,9 @@ export class FakeQueueAgent {
 
 /**
  * @param {{ port?: number, cookieSecure?: boolean, env?: Record<string, string> }} [options]
- *   `env` adds or overrides API settings (campaigns: the SMTP listener and verification service addresses).
+ *   `env` adds or overrides API settings (campaigns: the SMTP listener and
+ *   verification service addresses; migration-backup-release: where stand-ins
+ *   for the migration and backup agents listen).
  * @returns {Promise<Stack>}
  */
 export async function startStack(options = {}) {
