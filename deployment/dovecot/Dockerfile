@@ -60,9 +60,10 @@ RUN set -eux; \
     chmod 770 /var/vmail
 
 # 143 IMAP (internal, STARTTLS), 993 IMAPS, 24 LMTP, 12345 sign-in for
-# Postfix, 4190 ManageSieve, 8026 migration agent (API only). Only 993 and
+# Postfix, 4190 ManageSieve, 8028 migration agent (API only; 8026 is the
+# mail-ops agent in the Postfix container). Only 993 and
 # 4190 are published by Compose.
-EXPOSE 143 993 24 12345 4190 8026
+EXPOSE 143 993 24 12345 4190 8028
 
 VOLUME ["/var/vmail"]
 

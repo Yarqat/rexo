@@ -64,7 +64,7 @@ describe('agent configuration', () => {
   it('defaults to the agents on their private networks, off without tokens', () => {
     const config = loadConfig(base);
     expect(config).toMatchObject({
-      migrationAgentUrl: 'http://dovecot-migrate:8026',
+      migrationAgentUrl: 'http://dovecot-migrate:8028',
       migrationAgentToken: '',
       backupAgentUrl: 'http://backup-agent:8027',
       backupAgentToken: '',

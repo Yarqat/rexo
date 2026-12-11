@@ -769,7 +769,8 @@ cmd_restore() {
 
   ensure_postgres || die "The database could not be started. Nothing was changed. See: rexo logs postgres"
   step "Pausing Rexo"
-  compose_all stop api admin webmail postfix dovecot rspamd radicale </dev/null 2>&1 | log_stream || true
+  # shellcheck disable=SC2086  # a word list
+  compose_all stop $RESTORE_STOP_SERVICES </dev/null 2>&1 | log_stream || true
 
   step "Restoring the database"
   restore_database "$stage/db.dump" "$stage"
@@ -881,7 +882,13 @@ SQL
 # saves under /volumes/<name> (deployment/compose.yaml is the one list); here
 # a name is only accepted when Rexo's Compose project owns rexo_<name> and it
 # is not one that must never be overwritten from a backup.
-REMOTE_NEVER_RESTORE="pgdata redis caddy_data caddy_config postfix_spool backups backup_cache restore rspamd clamav usage"
+REMOTE_NEVER_RESTORE="pgdata redis caddy_data caddy_config postfix_spool backups backup_cache restore rspamd clamav usage postfix_log mailops_maps mailops_postfix"
+
+# Every service that writes to the database or a volume a restore replaces
+# (local and remote): the apps, the mail services, Radicale (calendars and
+# contacts) and the backup agent, so nothing writes while data is put back.
+# Caddy keeps answering, and the resolver and sender rewriting keep no data.
+RESTORE_STOP_SERVICES="api admin webmail postfix dovecot rspamd radicale backup"
 REMOTE_REPO_RE='^(s3:https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*|sftp:[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+:/?[A-Za-z0-9._~-]+(/[A-Za-z0-9._~-]+)*)$'
 
 REMOTE_REPOSITORY=""
@@ -1064,7 +1071,8 @@ cmd_restore_remote() {
 
   ensure_postgres || die "The database could not be started. Nothing was changed. See: rexo logs postgres"
   step "Pausing Rexo"
-  compose_all stop api admin webmail postfix dovecot rspamd backup </dev/null 2>&1 | log_stream || true
+  # shellcheck disable=SC2086  # a word list
+  compose_all stop $RESTORE_STOP_SERVICES </dev/null 2>&1 | log_stream || true
 
   step "Restoring the database"
   restore_database "$stage/out/staging/db/rexo.dump" "$stage"

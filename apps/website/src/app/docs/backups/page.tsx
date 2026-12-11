@@ -94,8 +94,8 @@ export default function Backups() {
         can read the backups. Keep it in a password manager or on paper, not only on this server.
       </Callout>
       <P>
-        Each remote backup holds a consistent copy of the database, all mail, the DKIM keys, and the server&apos;s
-        secret key (needed to read the settings stored in the database on a new server). Old backups are removed by
+        Each remote backup holds a consistent copy of the database, all mail, the DKIM keys, everyone&apos;s calendars
+        and address books, and the server&apos;s secret key (needed to read the settings stored in the database on a new server). Old backups are removed by
         the retention you choose, for example 7 daily, 4 weekly and 6 monthly.
       </P>
       <List
@@ -131,7 +131,7 @@ export default function Backups() {
       <P>
         It asks for the repository address (shown in the panel under Remote backups; note it down), the storage keys
         and the repository password, lists the backups, asks you to type{" "}
-        <Mono>restore</Mono>, downloads the newest one and replaces the database, mail and DKIM keys. Add{" "}
+        <Mono>restore</Mono>, downloads the newest one and replaces the database, mail, DKIM keys, calendars and contacts. Add{" "}
         <Mono>--snapshot &lt;id&gt;</Mono> for an older backup. To avoid typing, put the details in a file:
       </P>
       <Code label="Details in a file" copy={remoteConfig}>

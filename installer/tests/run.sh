@@ -223,11 +223,12 @@ case "$all" in
       *" snapshots "*) echo "ID        Time                 Host  Tags"; echo "4f2a9c1e  2026-12-10 03:30:12  rexo  rexo"; exit 0 ;;
       *" restore "*)
         [ -n "$out" ] || exit 1
-        mkdir -p "$out/staging/db" "$out/volumes/maildata/d1/m1/Maildir/cur" "$out/volumes/dkim" "$out/volumes/pgdata"
+        mkdir -p "$out/staging/db" "$out/volumes/maildata/d1/m1/Maildir/cur" "$out/volumes/dkim" "$out/volumes/dav/collections" "$out/volumes/pgdata" "$out/volumes/postfix_log"
         printf 'PGDMP-remote-dump' >"$out/staging/db/rexo.dump"
         printf 'REXO_SECRET_KEY=%s\nREXO_HOSTNAME=old.example.org\n' "${STUB_REMOTE_KEY:-}" >"$out/staging/db/server.env"
         printf 'remote message\n' >"$out/volumes/maildata/d1/m1/Maildir/cur/1.eml"
         printf 'key\n' >"$out/volumes/dkim/example.org.rexo202612.key"
+        printf 'BEGIN:VCALENDAR\n' >"$out/volumes/dav/collections/cal.ics"
         exit 0 ;;
     esac
     exit 0 ;;
@@ -1315,7 +1316,7 @@ test_cli_restore_runs() {
   assert_contains "$out" "Calendars and contacts restored"
   assert_contains "$out" "Restore finished"
   assert_contains "$(cat "$STUB_LOG")" "pg_restore -U postgres --role=rexo_app --no-owner --exit-on-error -d rexo"
-  assert_contains "$(cat "$STUB_LOG")" "stop api admin webmail postfix dovecot rspamd radicale"
+  assert_contains "$(cat "$STUB_LOG")" "stop api admin webmail postfix dovecot rspamd radicale backup"
   assert_contains "$(cat "$STUB_LOG")" "-v rexo_dav:/data --entrypoint sh"
   assert_eq "$(env_get "$CLI_HOME/.env" POSTGRES_PASSWORD)" "$key_before" "passwords untouched by a restore"
   [[ -z "$(ls -A "$CLI_HOME/backups" | grep '^\.restore' || true)" ]] || fail "restore folder left behind"
@@ -2039,7 +2040,9 @@ EOF
   assert_contains "$out" "4f2a9c1e"
   assert_contains "$out" "Backup downloaded"
   assert_contains "$out" "Database restored"
-  assert_contains "$out" "Restored: dkim maildata"
+  assert_contains "$out" "Restored: dav dkim maildata"
+  assert_contains "$out" "Skipped \"postfix_log\" in the backup: it is never restored from a backup."
+  assert_contains "$(cat "$STUB_LOG")" "stop api admin webmail postfix dovecot rspamd radicale backup"
   assert_contains "$out" "Skipped \"pgdata\" in the backup: it is never restored from a backup."
   assert_contains "$out" "The backup came from old.example.org"
   assert_contains "$(tar -tf "$STUB_LOG.write-rexo_maildata")" "d1/m1/Maildir/cur/1.eml"

@@ -168,7 +168,7 @@ rm -f /run/dovecot/master.pid
 dovecot -F &
 pids+=("$!")
 
-# Wait until the first of the two ends, whichever it is.
+# Wait until the first of these processes ends, whichever it is.
 status=0
 wait -n || status=$?
 log "a process ended (status ${status}); stopping the container so it restarts cleanly"

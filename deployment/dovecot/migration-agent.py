@@ -7,7 +7,7 @@ provider's IMAP server into a Rexo mailbox with Dovecot's own sync
 a remote backup back next to the live mail (`doveadm import`). The API never
 gets a shell, the Docker socket or the mail volume.
 
-It listens on port 8026 on the private network it shares only with the API
+It listens on port 8028 on the private network it shares only with the API
 (the address of the name in REXO_MIGRATION_AGENT_BIND, default
 "dovecot-migrate"). Every request except /health needs
 `Authorization: Bearer $REXO_MIGRATION_AGENT_TOKEN`.
@@ -54,7 +54,7 @@ DOVECOT_CONF = os.environ.get("REXO_DOVECOT_CONF", "/etc/dovecot/dovecot.conf")
 RUN_DIR = os.environ.get("REXO_MIGRATION_RUN_DIR", "/run/rexo-migrate")
 RESTORE_ROOT = os.environ.get("REXO_RESTORE_ROOT", "/var/lib/rexo/restore")
 BIND_NAME = os.environ.get("REXO_MIGRATION_AGENT_BIND", "dovecot-migrate")
-PORT = int(os.environ.get("REXO_MIGRATION_AGENT_PORT", "8026"))
+PORT = int(os.environ.get("REXO_MIGRATION_AGENT_PORT", "8028"))
 
 MIN_TOKEN_LENGTH = 16
 MAX_BODY_BYTES = 64 * 1024
