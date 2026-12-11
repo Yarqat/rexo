@@ -149,6 +149,11 @@ export interface ComposePayload {
   draft?: { folder: string; uid: number } | null;
   /** The message being answered or forwarded, so it can be marked. */
   source?: { folder: string; uid: number; kind: "reply" | "forward" } | null;
+  // --- delivery ---
+  /** Ask for a read receipt. */
+  readReceipt?: boolean;
+  /** Add the opt-in "opened" signal (formatted messages only). */
+  readSignal?: boolean;
 }
 
 export interface DraftState {

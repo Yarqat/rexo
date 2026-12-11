@@ -41,6 +41,24 @@ export interface BuildOptions {
    * out, the message is from the signed-in mailbox.
    */
   identity?: SendIdentity;
+  // --- delivery ---
+  /** Use this Message-ID (from newMessageId) instead of making one, so it can be registered first. */
+  messageId?: string;
+  /** Ask the recipients' mail apps for a read receipt (Disposition-Notification-To). */
+  readReceipt?: boolean;
+  /** The "opened" signal's image address. Added to the copy that is sent only, never to the copy in Sent. */
+  readSignalUrl?: string;
+}
+
+/** A new Message-ID on the sender's domain. */
+export function newMessageId(address: string): string {
+  return `<${randomToken(18)}@${address.slice(address.lastIndexOf("@") + 1)}>`;
+}
+
+/** The invisible image for the "opened" signal; only an https address from the API is accepted. */
+export function readSignalImage(url: string): string {
+  if (!/^https:\/\/[A-Za-z0-9.-]+(:\d+)?\/[A-Za-z0-9_./-]+$/.test(url)) throw new Error("Unexpected read signal address.");
+  return `<img src="${url}" width="1" height="1" alt="" style="display:block;width:1px;height:1px;border:0">`;
 }
 
 /**
@@ -100,8 +118,7 @@ export async function buildMessage(
   const from: Address = identity ? { name: identity.displayName || settings.displayName, address: identity.address } : me;
   // On behalf: the mailbox is the author, the person who actually sent it is named in Sender (RFC 5322 3.6.2).
   const sender: Address | undefined = identity?.onBehalf ? me : undefined;
-  const domain = from.address.slice(from.address.lastIndexOf("@") + 1);
-  const messageId = `<${randomToken(18)}@${domain}>`;
+  const messageId = (options.messageId ? cleanMessageId(options.messageId) : null) ?? newMessageId(from.address);
   const inReplyTo = payload.inReplyTo ? cleanMessageId(String(payload.inReplyTo)) : null;
   const references = (Array.isArray(payload.references) ? payload.references : [])
     .slice(-50)
@@ -123,7 +140,13 @@ export async function buildMessage(
 
   const date = new Date();
   const boundary = randomToken(12);
-  const compile = (keepBcc: boolean) => {
+  const headers: Record<string, string> = {};
+  if (draftHeader) headers[DRAFT_HEADER] = draftHeader;
+  // The receipt goes to the signed-in mailbox itself, never to an address from the browser.
+  if (options.readReceipt && !options.draft) headers["Disposition-Notification-To"] = `<${session.address}>`;
+  const signal = isHtml && !options.draft && options.readSignalUrl ? readSignalImage(options.readSignalUrl) : "";
+
+  const compile = (keepBcc: boolean, withSignal = false) => {
     const composer = new MailComposer({
       from,
       sender,
@@ -136,14 +159,14 @@ export async function buildMessage(
       inReplyTo: inReplyTo ?? undefined,
       references: references.length > 0 ? references : undefined,
       text,
-      html: isHtml ? html : undefined,
+      html: isHtml ? (withSignal ? `${html}${signal}` : html) : undefined,
       attachments: attachments.map((a) => ({
         filename: a.info.filename,
         contentType: a.info.contentType,
         content: a.body,
         contentDisposition: "attachment",
       })),
-      headers: draftHeader ? { [DRAFT_HEADER]: draftHeader } : undefined,
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
       // Both copies must be byte-identical apart from Bcc, so the boundary is fixed up front.
       baseBoundary: boundary,
       xMailer: false,
@@ -155,7 +178,7 @@ export async function buildMessage(
     node.keepBcc = keepBcc;
     return node.build();
   };
-  const [stored, wire] = await Promise.all([compile(true), compile(false)]);
+  const [stored, wire] = await Promise.all([compile(true), compile(false, signal !== "")]);
 
   return {
     stored,

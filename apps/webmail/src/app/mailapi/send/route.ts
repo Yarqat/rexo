@@ -1,5 +1,6 @@
 import type { ComposePayload } from "@/lib/shared/types";
-import { buildMessage, sendMessage } from "@/lib/server/compose";
+import { buildMessage, newMessageId, sendMessage } from "@/lib/server/compose";
+import { createReadSignal } from "@/lib/server/delivery";
 import { authed, json, readJson, requireFolder, requireUid } from "@/lib/server/http";
 import { addFlags, appendMessage, deleteMessages, folderForRole } from "@/lib/server/imap";
 import { loadSettings } from "@/lib/server/settings";
@@ -11,7 +12,16 @@ export const POST = authed(async ({ request, session, imap }) => {
   const settings = await loadSettings(session.address);
   // Checked here, before anything is sent, against what the API allows this mailbox now.
   const identity = await resolveIdentity(session.address, payload.from);
-  const built = await buildMessage(session, settings, payload, { draft: false, identity });
+  // delivery: the Message-ID is chosen first so the "opened" signal can be registered for it.
+  const messageId = newMessageId(identity?.address ?? session.address);
+  const readSignalUrl = payload.readSignal === true && payload.format === "html" ? await createReadSignal(session.address, messageId) : undefined;
+  const built = await buildMessage(session, settings, payload, {
+    draft: false,
+    identity,
+    messageId,
+    readReceipt: payload.readReceipt === true,
+    readSignalUrl,
+  });
 
   await sendMessage(session, built);
 

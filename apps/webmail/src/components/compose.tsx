@@ -7,6 +7,7 @@ import { api, ApiError, fetcher, messageOf, uploadFile } from "@/lib/client/api"
 import { escapeHtml, fileSize, startDraft, textToHtml, type ComposeKind } from "@/lib/client/format";
 import { identityLabel, type Identity } from "@/lib/shared/sharing";
 import type { ComposePayload, DraftState, MessageDetail, SessionInfo, UploadInfo } from "@/lib/shared/types";
+import { ComposeTrackingOptions, NO_TRACKING, TrackingIcon, type TrackingChoice, useDeliveryOptions } from "./delivery/compose-options";
 import { Button, ConfirmDialog, cx, ErrorState, IconButton, InlineError, Spinner } from "./ui";
 
 export interface ComposeRequest {
@@ -70,6 +71,14 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
   const [hasDraft, setHasDraft] = useState(request.draft !== undefined);
   // Addresses this mailbox may send from. The server checks the choice again when sending.
   const identities = useSWR<{ items: Identity[] }, ApiError>("/mailapi/sharing/identities", fetcher, { revalidateOnFocus: false, shouldRetryOnError: false });
+  // delivery: read receipt and "opened" signal, both off until ticked.
+  const deliveryOptions = useDeliveryOptions();
+  const [tracking, setTracking] = useState<TrackingChoice>(NO_TRACKING);
+  const [trackingOpen, setTrackingOpen] = useState(false);
+  const trackingRef = useRef<TrackingChoice>(NO_TRACKING);
+  useEffect(() => {
+    trackingRef.current = tracking;
+  });
 
   // The values asynchronous work (autosave, send) needs at the moment it runs, not when it was scheduled.
   const html = useRef("");
@@ -160,6 +169,8 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
       references: threading.current.references,
       draft: draft.current,
       source: request.original && request.kind !== "new" ? { ...request.original, kind: request.kind === "forward" ? "forward" : "reply" } : null,
+      readReceipt: trackingRef.current.readReceipt,
+      readSignal: trackingRef.current.readSignal && f.format === "html",
     };
   }, [request]);
 
@@ -622,6 +633,8 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
             </div>
           )}
 
+          {trackingOpen && <ComposeTrackingOptions value={tracking} onChange={setTracking} format={fields.format} options={deliveryOptions} />}
+
           {sendError && (
             <div className="shrink-0 border-t border-line px-4 py-2">
               <InlineError>{sendError}</InlineError>
@@ -650,6 +663,14 @@ export function ComposeWindow({ request, session, onClose }: { request: ComposeR
             </IconButton>
             <IconButton label={fields.format === "html" ? "Switch to plain text" : "Switch to rich text"} aria-pressed={fields.format === "text"} active={fields.format === "text"} onClick={switchFormat}>
               <Type className="size-4" aria-hidden />
+            </IconButton>
+            <IconButton
+              label={tracking.readReceipt || tracking.readSignal ? "Read receipt options (on)" : "Read receipt options"}
+              aria-expanded={trackingOpen}
+              active={trackingOpen || tracking.readReceipt || tracking.readSignal}
+              onClick={() => setTrackingOpen((v) => !v)}
+            >
+              <TrackingIcon active={tracking.readReceipt || tracking.readSignal} />
             </IconButton>
             <IconButton label="Discard" onClick={() => (hasContent ? setConfirmDiscard(true) : onClose("closed"))} className="ml-auto">
               <Trash2 className="size-4" aria-hidden />

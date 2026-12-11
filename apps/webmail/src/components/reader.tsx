@@ -26,6 +26,8 @@ import { displayName, fileSize, folderLabel, fullDate, shortDate, type ComposeKi
 import { formatAddress } from "@/lib/shared/format";
 import { buildFrameDocument } from "@/lib/shared/frame";
 import type { Folder, FolderRole, MessageAction, MessageDetail, MessageSummary } from "@/lib/shared/types";
+import { DeliveryPanel } from "./delivery/delivery-status";
+import { ReceiptRequestBanner } from "./delivery/receipt-request";
 import { folderIcon } from "./folder-rail";
 import { Avatar, Button, cx, EmptyState, ErrorState, IconButton, Menu, Spinner } from "./ui";
 
@@ -282,6 +284,12 @@ function MessageCard({
               <dd>{detail.data.folder}</dd>
             </dl>
           )}
+
+          {/* delivery */}
+          {detail.data && fromMe && !summary.flags.draft && (
+            <DeliveryPanel messageId={summary.messageId} recipients={[...detail.data.to, ...detail.data.cc, ...detail.data.bcc]} />
+          )}
+          {detail.data && !fromMe && <ReceiptRequestBanner folder={summary.folder} uid={summary.uid} />}
 
           {detail.error && !detail.data ? (
             <ErrorState message={detail.error.message} onRetry={() => void detail.mutate()} />

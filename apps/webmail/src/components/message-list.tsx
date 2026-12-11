@@ -24,6 +24,7 @@ import { useState } from "react";
 import { api, messageOf } from "@/lib/client/api";
 import { displayName, folderLabel, messageCount, shortDate, type ThreadRow } from "@/lib/client/format";
 import type { Folder, MessageAction, MessageSummary, SearchQuery } from "@/lib/shared/types";
+import { SentBadgeIcon, useSentStatuses } from "./delivery/delivery-status";
 import { folderIcon } from "./folder-rail";
 import { Avatar, Button, ConfirmDialog, cx, EmptyState, ErrorState, IconButton, InlineError, inputClass, Menu, useToast } from "./ui";
 
@@ -96,6 +97,8 @@ export function MessageList({ searchInput, ...props }: Props) {
 
   const searching = isSearching(search);
   const outgoing = folder?.role === "sent" || folder?.role === "drafts";
+  // delivery: one status icon per message in Sent.
+  const deliveries = useSentStatuses(rows.map((r) => r.latest.messageId), folder?.role === "sent");
   const selectedRows = rows.filter((r) => selected.has(r.id));
   const selectedMessages = selectedRows.flatMap((r) => r.messages);
   const allSelected = rows.length > 0 && selectedRows.length === rows.length;
@@ -344,7 +347,12 @@ export function MessageList({ searchInput, ...props }: Props) {
                           <span className="sr-only">Unread.</span>
                         </>
                       )}
-                      <time dateTime={m.date} className="ml-auto shrink-0 text-[0.7rem] tabular-nums text-muted">
+                      {folder?.role === "sent" && (
+                        <span className="ml-auto">
+                          <SentBadgeIcon item={deliveries.get(m.messageId)} />
+                        </span>
+                      )}
+                      <time dateTime={m.date} className={cx("shrink-0 text-[0.7rem] tabular-nums text-muted", folder?.role !== "sent" && "ml-auto")}>
                         {shortDate(m.date)}
                       </time>
                     </span>
