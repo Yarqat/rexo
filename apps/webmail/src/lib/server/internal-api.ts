@@ -162,3 +162,48 @@ export interface InternalMe {
   usedMb: number | null;
   usageUpdatedAt: string | null;
 }
+
+// --- AI drafting ---
+
+/**
+ * Like internalApi, for a POST whose successful answer is streamed (AI
+ * drafts): returns the open response for the caller to pass on as it
+ * arrives. A refusal before the stream starts (switched off, limit reached,
+ * invalid request) is thrown as InternalApiError, exactly as internalApi
+ * would. `signal` aborts the upstream request, e.g. when the person cancels.
+ */
+export async function internalApiStream(address: string, path: string, body: unknown, signal: AbortSignal, connectTimeoutMs = DEFAULT_TIMEOUT_MS): Promise<Response> {
+  const token = internalApiToken();
+  if (!token) throw unavailable(0);
+  const mailbox = address.trim().toLowerCase();
+  if (!/^[^\s@]{1,64}@[^\s@]{1,253}$/.test(mailbox)) throw new Error("internalApiStream needs the signed-in mailbox address.");
+  // The time limit covers getting an answer started, not the whole stream: a long draft may take a while to write.
+  const connect = new AbortController();
+  const timer = setTimeout(() => connect.abort(), connectTimeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(buildUrl(path, undefined), {
+      method: "POST",
+      headers: { accept: "application/x-ndjson, application/json", "content-type": "application/json", [INTERNAL_TOKEN_HEADER]: token, [MAILBOX_HEADER]: mailbox },
+      body: JSON.stringify(body),
+      signal: AbortSignal.any([signal, connect.signal]),
+      redirect: "error",
+      cache: "no-store",
+    });
+  } catch (err) {
+    if (signal.aborted) throw err;
+    if (connect.signal.aborted) throw new InternalApiError(504, "internal_api_timeout", "The server took too long to answer. Try again in a moment.", 0);
+    throw unavailable(0);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (response.ok) return response;
+  const text = await response.text().catch(() => "");
+  let parsed: unknown = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = null;
+  }
+  throw fromResponse(response.status, parsed, response.headers.get("retry-after"));
+}

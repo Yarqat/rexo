@@ -12,6 +12,8 @@ import { useInlineImages } from "./compose-images/use-inline-images";
 import { ComposeTrackingOptions, NO_TRACKING, TrackingIcon, type TrackingChoice, useDeliveryOptions } from "./delivery/compose-options";
 import { RecipientInput } from "./recipients/recipient-input";
 import { Button, ConfirmDialog, cx, ErrorState, IconButton, InlineError, Spinner } from "./ui";
+// --- AI drafting ---
+import { AiAssist, useAiStatus, useComposeAi } from "./ai/ai-assist";
 
 export interface ComposeRequest {
   key: number;
@@ -299,6 +301,16 @@ export function ComposeWindow({
     suggestionApplied.current = true;
     setFields((f) => (f && !f.from ? { ...f, from: suggested ?? "" } : f));
   }, [ready, suggestionAllowed, suggested, request.draft]);
+  // --- AI drafting ---
+  const aiStatus = useAiStatus();
+  const aiBridge = useComposeAi({
+    editor,
+    html,
+    format: () => latest.current.fields?.format ?? "html",
+    getText: () => latest.current.fields?.text ?? "",
+    setText: (text) => update({ text }),
+    touch,
+  });
 
   /* ------------------------------ Attachments ----------------------------- */
 
@@ -700,6 +712,17 @@ export function ComposeWindow({
               />
             )}
           </div>
+
+          {/* --- AI drafting --- */}
+          {aiStatus && (
+            <AiAssist
+              status={aiStatus}
+              bridge={aiBridge}
+              csrf={session.csrf}
+              subject={fields.subject}
+              original={request.original && request.kind !== "new" ? request.original : undefined}
+            />
+          )}
 
           {(uploads.length > 0 || attachError) && (
             <div className="pane-scroll max-h-40 shrink-0 border-t border-line px-3 py-2">
