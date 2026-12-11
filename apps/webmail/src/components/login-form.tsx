@@ -3,6 +3,8 @@
 import { Eye, EyeOff, Info } from "lucide-react";
 import { useRef, useState } from "react";
 import { api, ApiError } from "@/lib/client/api";
+import type { PasskeyRequired } from "@/lib/shared/identity";
+import { PasskeyStep } from "./identity/passkey-step";
 import { Button, cx, Field, InlineError, inputClass } from "./ui";
 
 export function LoginForm({ expired }: { expired: boolean }) {
@@ -12,6 +14,8 @@ export function LoginForm({ expired }: { expired: boolean }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [fields, setFields] = useState<{ address?: string; password?: string }>({});
+  // Set when the password was right and the mailbox also needs one of its passkeys.
+  const [passkey, setPasskey] = useState<PasskeyRequired | null>(null);
   const addressRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
 
@@ -27,7 +31,13 @@ export function LoginForm({ expired }: { expired: boolean }) {
 
     setBusy(true);
     try {
-      await api("/mailapi/auth/login", { method: "POST", body: { address: address.trim(), password } });
+      const result = await api<{ address: string } | PasskeyRequired>("/mailapi/auth/login", { method: "POST", body: { address: address.trim(), password } });
+      if ("passkeyRequired" in result && result.passkeyRequired) {
+        setBusy(false);
+        setPassword("");
+        setPasskey(result);
+        return;
+      }
       // A full page load, so the mail app starts from a clean state with the new cookie.
       // eslint-disable-next-line @next/next/no-location-assign-relative-destination
       window.location.assign("/");
@@ -39,6 +49,20 @@ export function LoginForm({ expired }: { expired: boolean }) {
         passwordRef.current?.focus();
       }
     }
+  }
+
+  if (passkey) {
+    return (
+      <PasskeyStep
+        address={address.trim()}
+        options={passkey.options}
+        onRestart={(message) => {
+          setPasskey(null);
+          setError(message ?? "");
+          window.setTimeout(() => passwordRef.current?.focus(), 0);
+        }}
+      />
+    );
   }
 
   return (

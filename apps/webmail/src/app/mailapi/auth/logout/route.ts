@@ -1,10 +1,9 @@
 import { authed, clearSessionCookie, json } from "@/lib/server/http";
-import { closeImapSession } from "@/lib/server/imap";
-import { destroySession } from "@/lib/server/session";
+import { endSession } from "@/lib/server/sign-in";
 
 export const POST = authed(async ({ session }) => {
-  await destroySession(session.id);
-  await closeImapSession(session.id);
+  // Also withdraws the sign-in credential the API issued for this session, if any.
+  await endSession(session);
   await clearSessionCookie();
   return json({ ok: true });
 });

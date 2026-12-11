@@ -39,18 +39,23 @@ export class InternalApiError extends HttpError {
     readonly upstreamStatus: number,
     fields?: Record<string, string>,
     headers?: Record<string, string>,
+    /** The API's own error code, kept even when the status is translated (e.g. 401). */
+    readonly upstreamCode?: string,
   ) {
     super(status, code, message, fields, headers);
     this.name = "InternalApiError";
   }
 }
 
-const unavailable = (upstreamStatus: number) =>
+const unavailable = (upstreamStatus: number, upstreamCode?: string) =>
   new InternalApiError(
     503,
     "internal_api_unavailable",
     "This part of webmail is not available right now. Try again later; if it continues, tell your administrator.",
     upstreamStatus,
+    undefined,
+    undefined,
+    upstreamCode,
   );
 
 function buildUrl(path: string, query: InternalApiInit["query"]): string {
@@ -77,14 +82,14 @@ function fromResponse(status: number, body: unknown, retryAfter: string | null):
     error?.fields && typeof error.fields === "object" ? (error.fields as Record<string, string>) : undefined;
   // A refused token is a server set-up problem, not the person's: never
   // answer 401, which the page would read as "your session ended".
-  if (status === 401) return unavailable(status);
+  if (status === 401) return unavailable(status, code);
   if (status === 429) {
-    return new InternalApiError(429, code, message, status, fields, retryAfter ? { "retry-after": retryAfter } : undefined);
+    return new InternalApiError(429, code, message, status, fields, retryAfter ? { "retry-after": retryAfter } : undefined, code);
   }
   if (status >= 500) {
-    return new InternalApiError(502, code, "The server could not finish this request. Try again in a moment.", status);
+    return new InternalApiError(502, code, "The server could not finish this request. Try again in a moment.", status, undefined, undefined, code);
   }
-  return new InternalApiError(status, code, message, status, fields);
+  return new InternalApiError(status, code, message, status, fields, undefined, code);
 }
 
 /**

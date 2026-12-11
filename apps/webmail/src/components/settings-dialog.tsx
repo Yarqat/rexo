@@ -4,6 +4,8 @@ import { Check, Copy, Monitor, Moon, Smartphone, Sun } from "lucide-react";
 import { useState } from "react";
 import { api, ApiError } from "@/lib/client/api";
 import { DEFAULT_UNDO_SEND_DELAY, UNDO_SEND_DELAYS, type Density, type SessionInfo, type Settings, type Theme, type UndoSendDelay } from "@/lib/shared/types";
+import { AppPasswordsSection } from "./identity/app-passwords";
+import { PasskeysSection } from "./identity/passkeys";
 import { Button, cx, Field, InlineError, inputClass, Modal } from "./ui";
 import { DelegationSection } from "./sharing/delegation-section";
 import { SyncCard } from "./workspace/sync-card";
@@ -133,9 +135,12 @@ function SettingsForm({ session, onClose, onSaved }: { session: SessionInfo; onC
         <MailAppCard session={session} />
         <SyncCard session={session} />
       </form>
-      {/* Outside the form: each change here is saved on its own, straight away. */}
-      <div className="mt-7 border-t border-line pt-6">
+
+      {/* Outside the form: each change here is saved on its own, straight away, and must not submit the settings. */}
+      <div className="mt-7 grid gap-7 border-t border-line pt-6">
         <DelegationSection address={session.address} />
+        <AppPasswordsSection />
+        <PasskeysSection />
       </div>
     </Modal>
   );
@@ -212,7 +217,7 @@ function MailAppCard({ session }: { session: SessionInfo }) {
               <CopyValue label="Username" value={session.address} />
               <div className="flex items-center gap-2 py-1.5">
                 <dt className="w-24 shrink-0 text-xs text-muted">Password</dt>
-                <dd className="text-sm">The same password you use here</dd>
+                <dd className="text-sm">An app password from below, or your own password if your organisation allows it</dd>
               </div>
             </dl>
           </div>

@@ -11,6 +11,11 @@ export interface Session {
   password: string;
   csrf: string;
   createdAt: number;
+  /**
+   * Set when `password` is a sign-in credential the API issued for this
+   * session (the organisation requires app passwords); revoked at sign-out.
+   */
+  credentialId?: string;
 }
 
 interface Stored {
@@ -18,6 +23,7 @@ interface Stored {
   password: string;
   csrf: string;
   createdAt: number;
+  credentialId?: string;
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -35,9 +41,9 @@ function sessionKey(id: string): Buffer {
   return deriveKey("session/v1", Buffer.from(id, "utf8"));
 }
 
-export async function createSession(address: string, password: string): Promise<Session> {
+export async function createSession(address: string, password: string, extra: { credentialId?: string } = {}): Promise<Session> {
   const id = randomBytes(32).toString("base64url");
-  const stored: Stored = { address, password, csrf: randomToken(), createdAt: Date.now() };
+  const stored: Stored = { address, password, csrf: randomToken(), createdAt: Date.now(), ...(extra.credentialId ? { credentialId: extra.credentialId } : {}) };
   const key = redisKey(id);
   const sealed = seal(sessionKey(id), Buffer.from(JSON.stringify(stored), "utf8"), key);
   await redis().set(key, sealed, "EX", SESSION_TTL_SECONDS);
@@ -61,6 +67,7 @@ export async function loadSession(id: string | undefined): Promise<Session | nul
     if (typeof stored.address !== "string" || typeof stored.password !== "string" || typeof stored.csrf !== "string") {
       return null;
     }
+    if (stored.credentialId !== undefined && typeof stored.credentialId !== "string") return null;
     return { id, ...stored };
   } catch {
     return null;

@@ -1,9 +1,20 @@
 import { cookies } from "next/headers";
 import { normaliseLogin } from "@/lib/server/addresses";
+import { cookieSecure } from "@/lib/server/env";
 import { HttpError } from "@/lib/server/errors";
 import { assertSameOrigin, clientIp, json, open, readJson, setSessionCookie } from "@/lib/server/http";
-import { closeImapSession, verifyCredentials } from "@/lib/server/imap";
-import { createSession, destroySession, SESSION_COOKIE } from "@/lib/server/session";
+import { InternalApiError } from "@/lib/server/internal-api";
+import { replacePreviousSession } from "@/lib/server/previous-session";
+import {
+  checkPassword,
+  createPending,
+  finishSignIn,
+  passkeyChallenge,
+  PENDING_COOKIE,
+  PENDING_COOKIE_PATH,
+  PENDING_TTL_SECONDS,
+  type SignInMode,
+} from "@/lib/server/sign-in";
 import { recordSuccess, releaseAttempt, reserveAttempt } from "@/lib/server/throttle";
 
 // One message for every kind of wrong sign-in, so the form cannot be used to find out which mailboxes exist.
@@ -36,25 +47,40 @@ export const POST = open(async (request) => {
     throw new HttpError(401, "invalid_credentials", WRONG);
   }
 
-  let ok: boolean;
+  let mode: SignInMode | null;
   try {
-    ok = await verifyCredentials(address, password);
-  } catch {
+    mode = await checkPassword(address, password);
+  } catch (err) {
     await releaseAttempt(ip, throttleKey);
+    if (err instanceof InternalApiError && err.status === 429) {
+      throw new HttpError(429, "too_many_attempts", "Too many sign-in attempts. Wait a few minutes and try again.", undefined, err.headers);
+    }
     throw new HttpError(503, "mail_server_unavailable", "The mail server is not answering, so you cannot be signed in right now. Try again in a moment.");
   }
-  if (!ok) {
+  if (!mode) {
     throw new HttpError(401, "invalid_credentials", WRONG);
   }
 
   await recordSuccess(ip, address);
-  // Signing in again on the same browser replaces the old session instead of leaving it behind.
-  const previous = (await cookies()).get(SESSION_COOKIE)?.value;
-  if (previous) {
-    await destroySession(previous);
-    await closeImapSession(previous);
+
+  // A mailbox with passkeys needs one of them as well. The checked password
+  // waits, sealed, for a few minutes; the browser only gets the challenge.
+  const options = await passkeyChallenge(address);
+  if (options) {
+    const pendingId = await createPending(address, password, mode);
+    (await cookies()).set(PENDING_COOKIE, pendingId, {
+      httpOnly: true,
+      secure: cookieSecure(),
+      sameSite: "lax",
+      path: PENDING_COOKIE_PATH,
+      maxAge: PENDING_TTL_SECONDS,
+    });
+    return json({ passkeyRequired: true, options });
   }
-  const session = await createSession(address, password);
+
+  const session = await finishSignIn(address, password, mode);
+  // Signing in again on the same browser replaces the old session instead of leaving it behind.
+  await replacePreviousSession();
   await setSessionCookie(session.id);
   return json({ address });
 });
