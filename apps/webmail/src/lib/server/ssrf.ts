@@ -262,3 +262,91 @@ export async function fetchRemoteImage(raw: string, options: FetchImageOptions =
   }
   throw new UnsafeUrlError("Too many redirects.");
 }
+
+/* ------------------------- One-click unsubscribe ------------------------- */
+
+const ONE_CLICK_TIMEOUT_MS = 10_000;
+const ONE_CLICK_BODY = "List-Unsubscribe=One-Click";
+
+/** The part of `https.request` the one-click request uses; replaceable in tests. */
+export type HttpsRequest = (url: URL, options: https.RequestOptions, callback: (response: http.IncomingMessage) => void) => http.ClientRequest;
+
+export interface OneClickOptions {
+  resolver?: Resolver;
+  timeoutMs?: number;
+  request?: HttpsRequest;
+}
+
+/**
+ * Sends an RFC 8058 one-click unsubscribe: a single HTTPS POST of
+ * "List-Unsubscribe=One-Click" to the address in the message's header. The
+ * same checks as for images apply (public addresses only, the connection
+ * pinned to the address that was checked), and more: HTTPS only, a redirect
+ * is never followed, no cookies or anything else about the person is sent,
+ * and the whole exchange is cut off after ten seconds. Resolves when the
+ * other server answered with a 2xx status.
+ */
+export async function postOneClick(raw: string, options: OneClickOptions = {}): Promise<void> {
+  const url = parseSafeUrl(raw);
+  if (url.protocol !== "https:") throw new UnsafeUrlError("One-click unsubscribe needs an https address.");
+  const target = await resolvePublic(url, options.resolver);
+  const timeoutMs = options.timeoutMs ?? ONE_CLICK_TIMEOUT_MS;
+  const send: HttpsRequest = options.request ?? ((u, o, cb) => https.request(u, o, cb));
+
+  await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const clock: { timer?: ReturnType<typeof setTimeout> } = {};
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (clock.timer) clearTimeout(clock.timer);
+      if (err) reject(err);
+      else resolve();
+    };
+    const request = send(
+      url,
+      {
+        method: "POST",
+        lookup: (_hostname, opts, callback) => {
+          if (typeof opts === "object" && opts.all) {
+            (callback as unknown as (err: null, list: ResolvedAddress[]) => void)(null, [target]);
+          } else {
+            (callback as (err: null, address: string, family: number) => void)(null, target.address, target.family);
+          }
+        },
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          "content-length": String(Buffer.byteLength(ONE_CLICK_BODY)),
+          "user-agent": "Mozilla/5.0 (compatible; webmail unsubscribe)",
+          accept: "*/*",
+        },
+        timeout: timeoutMs,
+        agent: false,
+      },
+      (response) => {
+        const status = response.statusCode ?? 0;
+        // Nothing in the answer is needed; it is drained (up to a limit) so the socket can close.
+        let size = 0;
+        response.on("data", (chunk: Buffer) => {
+          size += chunk.length;
+          if (size > 64 * 1024) response.destroy();
+        });
+        response.on("error", () => {});
+        response.resume();
+        if (status >= 200 && status < 300) finish();
+        else if (status >= 300 && status < 400) finish(new UnsafeUrlError("The sender's server answered with a redirect, which is not followed."));
+        else finish(new UnsafeUrlError(`The sender's server answered with status ${status}.`));
+      },
+    );
+    clock.timer = setTimeout(() => {
+      request.destroy();
+      finish(new UnsafeUrlError("The sender's server took too long."));
+    }, timeoutMs);
+    request.on("timeout", () => {
+      request.destroy();
+      finish(new UnsafeUrlError("The sender's server took too long."));
+    });
+    request.on("error", (err) => finish(err instanceof UnsafeUrlError ? err : new UnsafeUrlError("The sender's server could not be reached.")));
+    request.end(ONE_CLICK_BODY);
+  });
+}

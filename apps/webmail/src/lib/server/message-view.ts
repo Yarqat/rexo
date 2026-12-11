@@ -3,6 +3,7 @@ import type { MessageDetail } from "@/lib/shared/types";
 import { deriveKey, safeEqual, sign } from "./crypto";
 import type { RawMessage } from "./imap";
 import { htmlToText, sanitizeComposeHtml, sanitizeEmailHtml } from "./sanitize";
+import { unsubscribePlan } from "./unsubscribe";
 
 /**
  * Image proxy links are signed for the mailbox they were made for, so the
@@ -66,5 +67,12 @@ export function toDetail(address: string, raw: RawMessage, mode: ViewMode): Mess
     attachments,
     hasRemoteImages,
     remoteImagesLoaded: hasRemoteImages && mode === "proxy",
+    ...unsubscribeField(raw),
   };
+}
+
+/** How the message can be unsubscribed from, when it says. The address itself stays on the server. */
+function unsubscribeField(raw: Pick<RawMessage, "listUnsubscribe" | "listUnsubscribePost">): Pick<MessageDetail, "unsubscribe"> {
+  const plan = unsubscribePlan(raw.listUnsubscribe ?? "", raw.listUnsubscribePost ?? "");
+  return plan ? { unsubscribe: { method: plan.method } } : {};
 }
