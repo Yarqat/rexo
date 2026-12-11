@@ -28,10 +28,12 @@ model Organization {
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  domains Domain[]
-  roles   AdminRole[]
+  domains           Domain[]
+  roles             AdminRole[]
   // mail-rules
-  mailSettings OrganizationMailSettings?
+  mailSettings      OrganizationMailSettings?
+  // --- migration-backup-release
+  migrationSettings MigrationSettings?
 
   @@map("organizations")
 }
@@ -49,14 +51,14 @@ model Domain {
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Restrict)
-  mailboxes    Mailbox[]
-  aliases      Alias[]
-  dkimKeys     DkimKey[]
-  dnsChecks    DnsCheck[]
-  roles        AdminRole[]
+  organization           Organization            @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  mailboxes              Mailbox[]
+  aliases                Alias[]
+  dkimKeys               DkimKey[]
+  dnsChecks              DnsCheck[]
+  roles                  AdminRole[]
   // sharing
-  groups       DistributionGroup[]
+  groups                 DistributionGroup[]
   // campaigns: sending subdomains created under this domain
   campaignSendingDomains CampaignSendingDomain[]
 
@@ -84,7 +86,9 @@ model Mailbox {
   createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  domain     Domain          @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  // --- migration-backup-release
+  migrations MailMigration[]
 
   // --- sharing ---
   /// A shared mailbox (support@): nobody signs in to it; people reach it
@@ -1178,4 +1182,141 @@ model CampaignVerificationRun {
 
   @@index([listId])
   @@map("campaign_verification_runs")
+}
+
+// --- migration-backup-release ------------------------------------------------
+
+/// Copying mail into one Rexo mailbox from another provider's IMAP server.
+/// Re-runnable: each run catches up with what arrived at the old provider
+/// since the last one. The old server's password is stored encrypted only
+/// until the migration is finished (or forgotten after 30 idle days).
+model MailMigration {
+  id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId       String    @map("organization_id") @db.Uuid
+  domainId             String    @map("domain_id") @db.Uuid
+  mailboxId            String    @map("mailbox_id") @db.Uuid
+  /// Null when the mailbox's own user started it from webmail.
+  createdByAdminId     String?   @map("created_by_admin_id") @db.Uuid
+  createdBy            String    @map("created_by")
+  selfService          Boolean   @default(false) @map("self_service")
+  /// Preset id: gmail, microsoft, yahoo, icloud, zoho, other.
+  provider             String
+  host                 String
+  port                 Int
+  /// imaps or starttls.
+  tls                  String
+  username             String
+  /// AES-256-GCM (SecretBox, purpose migration-source). Null once finished.
+  passwordEnc          String?   @map("password_enc")
+  listPrefix           String    @default("") @map("list_prefix")
+  exclude              String[]  @default([])
+  /// [{ from, to }]: move mail from the old provider's folder into this one.
+  folderMap            Json      @default("[]") @map("folder_map")
+  /// ready, queued, running, synced, failed, cancelled, finished.
+  status               String    @default("ready")
+  cancelRequested      Boolean   @default(false) @map("cancel_requested")
+  finishAfterRun       Boolean   @default(false) @map("finish_after_run")
+  runs                 Int       @default(0)
+  /// The agent's job id for the run in progress (or the last one).
+  currentRunId         String?   @map("current_run_id") @db.Uuid
+  lastStartedAt        DateTime? @map("last_started_at") @db.Timestamptz(6)
+  lastFinishedAt       DateTime? @map("last_finished_at") @db.Timestamptz(6)
+  sourceMessages       Int?      @map("source_messages")
+  copiedMessages       Int       @default(0) @map("copied_messages")
+  totalCopied          Int       @default(0) @map("total_copied")
+  lastError            String?   @map("last_error")
+  lastNote             String?   @map("last_note")
+  credentialsDeletedAt DateTime? @map("credentials_deleted_at") @db.Timestamptz(6)
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  mailbox Mailbox @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+
+  @@index([mailboxId])
+  @@index([organizationId])
+  @@index([status])
+  @@map("mail_migrations")
+}
+
+/// Whether an organisation's mailbox users may move their own mail in from webmail.
+model MigrationSettings {
+  organizationId   String   @id @map("organization_id") @db.Uuid
+  allowSelfService Boolean  @default(false) @map("allow_self_service")
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("migration_settings")
+}
+
+/// Where remote backups go. One row for the whole server (owner only).
+model BackupConfig {
+  id                    String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  singleton             Boolean   @unique @default(true)
+  /// s3 or sftp.
+  storage               String
+  /// Preset id: aws, b2, wasabi, r2, minio, s3 (other), sftp.
+  provider              String
+  endpoint              String?
+  bucket                String?
+  prefix                String    @default("")
+  region                String?
+  accessKeyId           String?   @map("access_key_id")
+  /// AES-256-GCM (SecretBox, purpose backup-s3-secret).
+  secretAccessKeyEnc    String?   @map("secret_access_key_enc")
+  secretAccessKeyLast4  String?   @map("secret_access_key_last4")
+  sftpHost              String?   @map("sftp_host")
+  sftpPort              Int?      @map("sftp_port")
+  sftpUser              String?   @map("sftp_user")
+  sftpPath              String?   @map("sftp_path")
+  /// AES-256-GCM (SecretBox, purpose backup-sftp-key).
+  sftpKeyEnc            String?   @map("sftp_key_enc")
+  sftpPublicKey         String?   @map("sftp_public_key")
+  /// The backup server's host key, learned on first connection.
+  sftpKnownHosts        String?   @map("sftp_known_hosts")
+  /// AES-256-GCM (SecretBox, purpose backup-repository). Shown once.
+  repositoryPasswordEnc String    @map("repository_password_enc")
+  scheduleEnabled       Boolean   @default(true) @map("schedule_enabled")
+  /// Daily, at this time (UTC).
+  scheduleHour          Int       @default(2) @map("schedule_hour")
+  scheduleMinute        Int       @default(30) @map("schedule_minute")
+  keepDaily             Int       @default(7) @map("keep_daily")
+  keepWeekly            Int       @default(4) @map("keep_weekly")
+  keepMonthly           Int       @default(6) @map("keep_monthly")
+  /// Set when the repository was last reached successfully.
+  connectedAt           DateTime? @map("connected_at") @db.Timestamptz(6)
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("backup_config")
+}
+
+/// One backup, check, connection test or single-mailbox restore.
+model BackupRun {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// backup, check, connect, restore_mailbox.
+  kind           String
+  /// schedule or manual.
+  trigger        String
+  /// queued, running, succeeded, failed.
+  status         String    @default("queued")
+  /// For scheduled backups: the day it belongs to, so it runs once.
+  slot           String?   @unique
+  requestedBy    String    @map("requested_by")
+  snapshotId     String?   @map("snapshot_id")
+  filesNew       Int?      @map("files_new")
+  bytesAdded     BigInt?   @map("bytes_added")
+  totalBytes     BigInt?   @map("total_bytes")
+  mailboxId      String?   @map("mailbox_id") @db.Uuid
+  mailboxAddress String?   @map("mailbox_address")
+  restoreFolder  String?   @map("restore_folder")
+  error          String?
+  note           String?
+  startedAt      DateTime? @map("started_at") @db.Timestamptz(6)
+  finishedAt     DateTime? @map("finished_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([createdAt])
+  @@index([kind, status])
+  @@map("backup_runs")
 }

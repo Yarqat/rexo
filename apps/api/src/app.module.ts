@@ -7,6 +7,7 @@ import { AliasesService } from './aliases/aliases.service';
 import { ApiTokensController } from './api-tokens/api-tokens.controller';
 import { ApiTokensService } from './api-tokens/api-tokens.service';
 import { AuditController } from './audit/audit.controller';
+import { BackupsModule } from './backups/backups.module';
 import { AccessGuard } from './auth/access.guard';
 import { AuthController } from './auth/auth.controller';
 import { AuthService } from './auth/auth.service';
@@ -36,6 +37,7 @@ import { JobsModule } from './jobs/jobs.module';
 import { MailOpsModule } from './mail-ops/mail-ops.module';
 import { MailRulesModule } from './mail-rules/mail-rules.module';
 import { MailboxesController } from './mailboxes/mailboxes.controller';
+import { MigrationModule } from './migration/migration.module';
 import { MailboxesService } from './mailboxes/mailboxes.service';
 import { UsageService } from './mailboxes/usage.service';
 import { OrganizationsController } from './organizations/organizations.controller';
@@ -79,6 +81,9 @@ export class AppModule {
         MailRulesModule,
         // campaigns
         CampaignsModule,
+        // --- migration-backup-release
+        MigrationModule,
+        BackupsModule,
       ],
       controllers: [
         ServicesController,

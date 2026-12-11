@@ -58,6 +58,13 @@ export interface AppConfig {
   resolverAddr: string;
   // --- campaigns ---
   campaigns: CampaignsConfig;
+  // --- migration-backup-release ---
+  /** The migration agent in the Dovecot container. An empty token turns moving mail in off. */
+  migrationAgentUrl: string;
+  migrationAgentToken: string;
+  /** The backup agent in the backup container. An empty token turns remote backups off. */
+  backupAgentUrl: string;
+  backupAgentToken: string;
 }
 
 /** Settings for campaigns (apps/api/src/campaigns/). */
@@ -260,8 +267,26 @@ export function loadConfig(env: Env = process.env): AppConfig {
       neverBounceUrl: url('REXO_NEVERBOUNCE_URL', optional('REXO_NEVERBOUNCE_URL', 'https://api.neverbounce.com'), ['http:', 'https:']).replace(/\/+$/, ''),
       engineTimer: flag('REXO_CAMPAIGNS_ENGINE_TIMER', true),
     },
+    // --- migration-backup-release ---
+    // Optional so an older .env still starts the API; the two features then
+    // say they are unavailable until `rexo update` adds the tokens.
+    migrationAgentUrl: url(
+      'REXO_MIGRATION_AGENT_URL',
+      optional('REXO_MIGRATION_AGENT_URL', 'http://dovecot-migrate:8028'),
+      ['http:', 'https:'],
+    ).replace(/\/+$/, ''),
+    migrationAgentToken: optional('REXO_MIGRATION_AGENT_TOKEN', ''),
+    backupAgentUrl: url('REXO_BACKUP_AGENT_URL', optional('REXO_BACKUP_AGENT_URL', 'http://backup-agent:8027'), [
+      'http:',
+      'https:',
+    ]).replace(/\/+$/, ''),
+    backupAgentToken: optional('REXO_BACKUP_AGENT_TOKEN', ''),
   };
   if (!config.mailOpsDir.startsWith('/')) problems.push('REXO_MAILOPS_DIR must be an absolute path.');
+  for (const name of ['REXO_MIGRATION_AGENT_TOKEN', 'REXO_BACKUP_AGENT_TOKEN']) {
+    const value = env[name]?.trim();
+    if (value && value.length < 16) problems.push(`${name} must be at least 16 characters.`);
+  }
 
   if (problems.length > 0) throw new ConfigError(problems);
   return config;
