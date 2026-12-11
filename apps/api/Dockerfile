@@ -65,7 +65,10 @@ RUN groupadd --gid "${REXO_GID}" rexo \
  && useradd --uid "${REXO_UID}" --gid "${REXO_GID}" --create-home --shell /usr/sbin/nologin rexo \
  && mkdir -p /var/lib/rexo/dkim \
  && chown rexo:rexo /var/lib/rexo/dkim \
- && chmod 2750 /var/lib/rexo/dkim
+ && chmod 2750 /var/lib/rexo/dkim \
+ && mkdir -p /var/lib/rexo/mail-ops \
+ && chown rexo:rexo /var/lib/rexo/mail-ops \
+ && chmod 2750 /var/lib/rexo/mail-ops
 
 WORKDIR /app
 COPY --from=prod-deps --chown=root:root /app/node_modules ./node_modules
@@ -76,7 +79,7 @@ COPY --chown=root:root --chmod=0755 docker-entrypoint.sh ./
 
 # The application files stay owned by root and read-only to the service user.
 USER rexo
-VOLUME ["/var/lib/rexo/dkim"]
+VOLUME ["/var/lib/rexo/dkim", "/var/lib/rexo/mail-ops"]
 EXPOSE 4000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||4000)+'/api/v1/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"

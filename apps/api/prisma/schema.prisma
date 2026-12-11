@@ -705,3 +705,151 @@ model AiUsage {
   @@index([month])
   @@map("ai_usage")
 }
+
+// --- mail-ops -----------------------------------------------------------------
+// Created by migration 20261212700100_mail_ops. The foreign keys to domains
+// (ON DELETE CASCADE) exist in the database; they are left out of these
+// models so the Domain model stays as it is.
+
+model MtaStsPolicy {
+  domainId  String   @id @map("domain_id") @db.Uuid
+  /// off | testing | enforce | none
+  mode      String   @default("off")
+  /// MX host names (or *.example.net patterns) besides this server's.
+  extraMx   String[] @default([]) @map("extra_mx")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("mta_sts_policies")
+}
+
+model DmarcReport {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId       String   @map("domain_id") @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  reporterOrg    String   @map("reporter_org")
+  reporterEmail  String   @default("") @map("reporter_email")
+  reportId       String   @map("report_id")
+  rangeBegin     DateTime @map("range_begin") @db.Timestamptz(6)
+  rangeEnd       DateTime @map("range_end") @db.Timestamptz(6)
+  policyDomain   String   @map("policy_domain")
+  policyP        String   @default("") @map("policy_p")
+  policySp       String   @default("") @map("policy_sp")
+  policyAdkim    String   @default("") @map("policy_adkim")
+  policyAspf     String   @default("") @map("policy_aspf")
+  policyPct      Int?     @map("policy_pct")
+  messages       Int      @default(0)
+  passed         Int      @default(0)
+  failed         Int      @default(0)
+  receivedAt     DateTime @default(now()) @map("received_at") @db.Timestamptz(6)
+
+  records DmarcReportRecord[]
+
+  @@unique([domainId, reporterOrg, reportId])
+  @@index([domainId, rangeBegin])
+  @@index([receivedAt])
+  @@map("dmarc_reports")
+}
+
+model DmarcReportRecord {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportId     String   @map("report_id") @db.Uuid
+  domainId     String   @map("domain_id") @db.Uuid
+  day          DateTime @db.Date
+  sourceIp     String   @map("source_ip")
+  count        Int
+  disposition  String   @default("")
+  dkimAligned  Boolean  @default(false) @map("dkim_aligned")
+  spfAligned   Boolean  @default(false) @map("spf_aligned")
+  headerFrom   String   @default("") @map("header_from")
+  envelopeFrom String   @default("") @map("envelope_from")
+  dkimDomain   String   @default("") @map("dkim_domain")
+  dkimResult   String   @default("") @map("dkim_result")
+  spfDomain    String   @default("") @map("spf_domain")
+  spfResult    String   @default("") @map("spf_result")
+
+  report DmarcReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([domainId, day])
+  @@index([reportId])
+  @@map("dmarc_report_records")
+}
+
+model TlsReport {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId        String   @map("domain_id") @db.Uuid
+  organizationId  String   @map("organization_id") @db.Uuid
+  reporterOrg     String   @map("reporter_org")
+  reporterContact String   @default("") @map("reporter_contact")
+  reportId        String   @map("report_id")
+  rangeStart      DateTime @map("range_start") @db.Timestamptz(6)
+  rangeEnd        DateTime @map("range_end") @db.Timestamptz(6)
+  success         Int      @default(0)
+  failure         Int      @default(0)
+  /// Summary per policy: [{ type, domain, mxHost, success, failure, failures: [{ resultType, count, receivingMx }] }]
+  policies        Json     @default("[]")
+  receivedAt      DateTime @default(now()) @map("received_at") @db.Timestamptz(6)
+
+  @@unique([domainId, reporterOrg, reportId])
+  @@index([domainId, rangeStart])
+  @@index([receivedAt])
+  @@map("tls_reports")
+}
+
+model QuarantinePolicy {
+  domainId      String   @id @map("domain_id") @db.Uuid
+  /// refuse | hold
+  mode          String   @default("refuse")
+  userRelease   Boolean  @default(false) @map("user_release")
+  digest        Boolean  @default(false)
+  retentionDays Int      @default(14) @map("retention_days")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("quarantine_policies")
+}
+
+model QuarantineMessage {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Postfix queue id; unique among held messages only (partial index).
+  queueId        String    @map("queue_id")
+  domainId       String    @map("domain_id") @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  sender         String    @default("")
+  recipients     String[]  @default([])
+  subject        String    @default("")
+  score          Float?
+  size           Int       @default(0)
+  receivedAt     DateTime  @map("received_at") @db.Timestamptz(6)
+  /// held | released | deleted | expired | gone
+  status         String    @default("held")
+  decidedAt      DateTime? @map("decided_at") @db.Timestamptz(6)
+  decidedBy      String?   @map("decided_by")
+  digestSentAt   DateTime? @map("digest_sent_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([domainId, status, receivedAt])
+  @@index([organizationId, status])
+  @@map("quarantine_messages")
+}
+
+model RelayHost {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Null for the server-wide relay (at most one: partial unique index).
+  domainId        String?   @unique @map("domain_id") @db.Uuid
+  host            String
+  port            Int
+  /// starttls | tls
+  tlsMode         String    @map("tls_mode")
+  username        String?
+  /// SecretBox ciphertext (purpose "relay-password"); never returned.
+  passwordEnc     String?   @map("password_enc")
+  enabled         Boolean   @default(true)
+  lastTestAt      DateTime? @map("last_test_at") @db.Timestamptz(6)
+  lastTestOk      Boolean?  @map("last_test_ok")
+  lastTestMessage String?   @map("last_test_message")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("relay_hosts")
+}

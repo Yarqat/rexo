@@ -4,13 +4,13 @@ import { pageMeta } from "@/lib/seo";
 export const metadata = pageMeta({
   title: "API reference",
   description:
-    "The Rexo.email REST API: base URL, API tokens and browser sessions, errors, pagination, rate limits, and every endpoint for organisations, domains, mailboxes, aliases, shared mailboxes, the message trace, delegates, groups, administrators, tokens, the queue and the audit log, plus passkeys, app passwords, single sign-on and signed webhooks with signature checking examples.",
+    "The Rexo.email REST API: base URL, API tokens and browser sessions, errors, pagination, rate limits, and every endpoint for organisations, domains, mailboxes, aliases, shared mailboxes, the message trace, delegates, groups, administrators, tokens, the queue, the audit log, the outbound relay, MTA-STS, DMARC and TLS reports and held mail, plus passkeys, app passwords, single sign-on and signed webhooks with signature checking examples.",
   path: "/docs/api",
 });
 
 type Field = [name: string, type: string, note: string];
 type Endpoint = {
-  method: "GET" | "POST" | "PATCH" | "DELETE";
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   path: string;
   who: string;
   does: string;
@@ -44,7 +44,7 @@ const groups: Group[] = [
     endpoints: [
       { method: "GET", path: "/health", who: "Anyone", does: "Whether the API can reach its database and Redis.", returns: "{ status: \"ok\", version }. Answers 503 with status \"degraded\" when either is unreachable." },
       { method: "GET", path: "/openapi.json", who: "Anyone", does: "The OpenAPI 3.1 description of this API, generated from the running server.", returns: "The OpenAPI document." },
-      { method: "GET", path: "/services", who: OWNER, does: "Whether each mail service answers.", returns: "An array of { name, status (\"up\" or \"down\"), state, detail, checkedAt } for postgres, redis, postfix, dovecot, rspamd and clamav. state is \"up\", \"down\" or \"disabled\": disabled (only ever clamav) means virus scanning is turned off on this server, where status still says \"down\"." },
+      { method: "GET", path: "/services", who: OWNER, does: "Whether each mail service answers.", returns: "An array of { name, status (\"up\" or \"down\"), state, detail, checkedAt } for postgres, redis, postfix, dovecot, rspamd, clamav and resolver (the local DNS resolver; its detail says whether a blocklist test query works). state is \"up\", \"down\" or \"disabled\": disabled (only ever clamav) means virus scanning is turned off on this server, where status still says \"down\"." },
       { method: "GET", path: "/stats/overview", who: ANY, does: "Totals over what the caller administers, or over one organisation.", query: [["organizationId", "uuid", "Count only this organisation, still limited to what the caller administers. 404 when it is not one the caller can see"]], returns: "{ organizationId, organizations, domains, mailboxes, storageUsedMb, usageUpdatedAt, queueSize }. organizationId echoes the filter, or is null. storageUsedMb is null when usage figures are missing or more than 30 minutes old; null never means empty. queueSize counts the whole server's queue whatever the filter, and is null for anyone but a server owner, or when the queue cannot be reached." },
     ],
     example: { label: "Check the API", code: `curl https://mail.example.org/api/v1/health` },
@@ -115,7 +115,7 @@ const groups: Group[] = [
       { method: "PATCH", path: "/domains/{id}", who: MANAGERS, does: "Change settings, suspend or resume.", body: [["defaultQuotaMb", "integer", "0 to 1048576"], ["suspended", "boolean", "Suspend (true) or resume (false). Data is kept"], ["status", "string", "Another way to suspend (\"suspended\") or resume (\"verified\" or \"pending\"). Cannot mark a domain verified"], ["catchAllEnabled", "boolean", "Allow a catch-all alias. Off by default"]], returns: "The domain." },
       { method: "DELETE", path: "/domains/{id}", who: MANAGERS, does: "Delete a domain. Refused while it has mailboxes or aliases unless force=true. Stored mail stays on the server's disk.", query: [["force", "boolean", "Also delete its mailboxes and aliases"]], returns: "{ ok, mailKeptOnDisk, maildir, mailboxesDeleted, message }. maildir is the folder under /var/vmail that still holds the mail: <domain id>/. 409 domain_not_empty." },
       { method: "POST", path: "/domains/{id}/verify", who: ANY, does: "Check the ownership record now.", returns: "The domain plus { verified, found, message }. Always 200; read verified for the outcome." },
-      { method: "GET", path: "/domains/{id}/dns", who: ANY, does: "Live check of MX, SPF, DKIM, DMARC and reverse DNS.", returns: "{ records: [{ type, recordType, name, expected, found, status (ok, missing or mismatch), help, lookupFailed }], checkedAt }" },
+      { method: "GET", path: "/domains/{id}/dns", who: ANY, does: "Live check of MX, SPF, DKIM, DMARC (with the rua report address), reverse DNS and TLS reporting, plus the MTA-STS policy record and host when MTA-STS is on.", returns: "{ records: [{ type (MX, SPF, DKIM, DMARC, PTR, MTA-STS, MTA-STS host or TLS-RPT), recordType, name, expected, found, status (ok, missing or mismatch), help, lookupFailed }], checkedAt }" },
       { method: "POST", path: "/domains/{id}/dkim/rotate", who: MANAGERS, does: "Create a new DKIM key and selector. The old key is kept for 7 days.", returns: "{ selector, record: { name, value }, previousSelector, previousExpiresAt, message }" },
     ],
     example: { label: "Add a domain, then check its DNS", code: `curl -X POST https://mail.example.org/api/v1/domains \\
@@ -414,6 +414,73 @@ curl -X POST https://mail.example.org/api/v1/shared-mailboxes/<id>/members \\
        "oidc": {"issuer": "https://id.example.com", "clientId": "rexo", "clientSecret": "..."}}'` },
   },
   {
+    id: "relay",
+    title: "Outbound relay",
+    intro: "Send outgoing mail through another mail service, for the whole server or for one domain. A domain's relay wins over the server-wide one. Passwords are stored encrypted and never returned. A relay only affects sending, never receiving.",
+    object: { name: "Relay", fields: [["id", "uuid", ""], ["scope", "string", "server or domain"], ["domainId", "uuid | null", ""], ["domainName", "string | null", ""], ["host", "string", "Relay host name"], ["port", "integer", "1 to 65535"], ["tlsMode", "string", "starttls (encryption required after connecting, usually port 587) or tls (from the first byte, usually 465)"], ["username", "string | null", ""], ["passwordSet", "boolean", ""], ["passwordHint", "string | null", "The last four characters of the password"], ["enabled", "boolean", ""], ["lastTest", "object | null", "{ at, ok, message } from the last test"], ["updatedAt", "date-time", ""]] },
+    endpoints: [
+      { method: "GET", path: "/relay", who: OWNER, does: "The server-wide relay, every domain's relay, and whether the mail server has the latest settings.", returns: "{ server: relay | null, domains: [relay], sync }" },
+      { method: "PUT", path: "/relay", who: OWNER, does: "Set the server-wide relay.", body: [["host", "string", "Required"], ["port", "integer", "Required"], ["tlsMode", "string", "Required. starttls or tls"], ["username", "string", "Needed with a password"], ["password", "string", "Leave out to keep the stored one"], ["clearCredentials", "boolean", "Remove the stored user name and password"], ["enabled", "boolean", "Default true"]], returns: "The relay." },
+      { method: "DELETE", path: "/relay", who: OWNER, does: "Remove the server-wide relay. Mail is then delivered directly.", returns: "{ ok: true }" },
+      { method: "POST", path: "/relay/test", who: OWNER, does: "Connect to the server-wide relay now, sign in and send one test message.", body: [["to", "string", "Required. Where to send the test"], ["from", "string", "Sender address. Defaults to postmaster at the server's hostname"]], returns: "{ ok, stage (connect, tls, auth, send or done), message, testedAt }" },
+      { method: "GET", path: "/domains/{id}/relay", who: ANY, does: "This domain's relay, and the server-wide relay's host and port.", returns: "{ relay: relay | null, server: { host, port } | null }" },
+      { method: "PUT", path: "/domains/{id}/relay", who: MANAGERS, does: "Set this domain's relay. Same body as PUT /relay.", returns: "The relay." },
+      { method: "DELETE", path: "/domains/{id}/relay", who: MANAGERS, does: "Remove this domain's relay.", returns: "{ ok: true }" },
+      { method: "POST", path: "/domains/{id}/relay/test", who: MANAGERS, does: "Test this domain's relay. Same body as POST /relay/test; the sender defaults to postmaster at the domain.", returns: "{ ok, stage, message, testedAt }" },
+    ],
+    example: { label: "Use a relay on port 587", code: `curl -X PUT https://mail.example.org/api/v1/relay \\
+  -H "Authorization: Bearer $REXO_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"host": "smtp.relay.example.net", "port": 587, "tlsMode": "starttls", "username": "apikey", "password": "…"}'` },
+  },
+  {
+    id: "mta-sts",
+    title: "MTA-STS",
+    intro: "Ask other servers to deliver to a domain only over encrypted connections. Rexo serves the policy file at https://mta-sts.<domain>/.well-known/mta-sts.txt.",
+    object: { name: "MTA-STS settings", fields: [["mode", "string", "off, testing, enforce or none (withdrawing)"], ["extraMx", "array", "Other mail servers that receive for the domain; *.example.net style names allowed"], ["policy", "string | null", "The policy file exactly as served, or null when off"], ["policyUrl", "string", ""], ["policyId", "string | null", "The id for the _mta-sts TXT record; changes when the policy changes"], ["maxAgeSeconds", "integer", "86400 for testing, 604800 otherwise"], ["records", "object", "{ txt, host, tlsRpt }, each { name, type, value } to publish"], ["updatedAt", "date-time | null", ""]] },
+    endpoints: [
+      { method: "GET", path: "/domains/{id}/mta-sts", who: ANY, does: "The domain's MTA-STS settings, policy and DNS records.", returns: "The MTA-STS settings." },
+      { method: "PUT", path: "/domains/{id}/mta-sts", who: MANAGERS, does: "Change the mode or the extra mail servers.", body: [["mode", "string", "Required. off, testing, enforce or none"], ["extraMx", "array", "Up to 10 host names"]], returns: "The MTA-STS settings." },
+      { method: "GET", path: "/mta-sts/policy", who: "Anyone", does: "The policy file for the domain named in the Host header (mta-sts.<domain>). Used by the web server.", returns: "text/plain policy, or 404." },
+      { method: "GET", path: "/mta-sts/allow", who: "Anyone", does: "Whether the web server may get a certificate for a name. Says yes only for mta-sts.<verified domain> with MTA-STS on whose address points at this server.", query: [["domain", "string", "The host name"]], returns: "200 { ok: true }, or 404." },
+    ],
+    example: { label: "Start testing", code: `curl -X PUT https://mail.example.org/api/v1/domains/<id>/mta-sts \\
+  -H "Authorization: Bearer $REXO_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"mode": "testing"}'` },
+  },
+  {
+    id: "reports",
+    title: "DMARC and TLS reports",
+    intro: "Summaries of the reports other providers send to dmarc-reports@<domain> and tls-reports@<domain>. Kept for 180 days.",
+    endpoints: [
+      { method: "GET", path: "/domains/{id}/dmarc", who: ANY, does: "DMARC summary for the domain.", query: [["days", "integer", "7, 30 or 90. Default 30"]], returns: "{ domainId, rua, days, totals: { messages, passed, failed, dkimAligned, spfAligned }, daily: [{ date, messages, passed, failed }], sources: [{ sourceIp, messages, passed, failed, dkimAligned, spfAligned, thisServer, headerFrom, reporters }], unknownSenders: [same as sources], reporters: [{ org, reports, messages }], lastReportAt }. unknownSenders are sources that fail both DKIM and SPF alignment and are not this server." },
+      { method: "GET", path: "/domains/{id}/dmarc/reports", who: ANY, does: "The individual DMARC reports, newest first.", query: PAGING, returns: "A page of { id, reporter, reporterEmail, reportId, rangeBegin, rangeEnd, messages, passed, failed, policy: { p, sp, adkim, aspf, pct }, receivedAt }." },
+      { method: "GET", path: "/domains/{id}/tls-reports", who: ANY, does: "TLS report summary for the domain.", query: [["days", "integer", "7, 30 or 90. Default 30"]], returns: "{ domainId, rua, days, totals: { sessions, success, failure }, failures: [{ resultType, sessions, receivingMx, reporters }], reports: [{ id, reporter, reportId, rangeStart, rangeEnd, success, failure, policyTypes }], lastReportAt }" },
+    ],
+    example: { label: "Last week's DMARC results", code: `curl "https://mail.example.org/api/v1/domains/<id>/dmarc?days=7" \\
+  -H "Authorization: Bearer $REXO_TOKEN"` },
+  },
+  {
+    id: "quarantine",
+    title: "Held mail",
+    intro: "When a domain holds spam for review, mail the spam filter would refuse is kept on the server instead. Viruses and strict DMARC failures are always refused.",
+    object: { name: "Held message", fields: [["id", "uuid", ""], ["domainId", "uuid", ""], ["domainName", "string", ""], ["sender", "string", ""], ["recipients", "array", ""], ["subject", "string", ""], ["score", "number | null", "Spam score"], ["size", "integer", "Bytes"], ["receivedAt", "date-time", ""], ["status", "string", "held, released, deleted, expired or gone (removed outside Rexo)"], ["decidedAt", "date-time | null", ""], ["decidedBy", "string | null", ""], ["expiresAt", "date-time", "When it is deleted if nobody acts"]] },
+    endpoints: [
+      { method: "GET", path: "/domains/{id}/quarantine-policy", who: ANY, does: "The domain's held-mail policy.", returns: "{ mode, userRelease, digest, retentionDays, updatedAt }" },
+      { method: "PUT", path: "/domains/{id}/quarantine-policy", who: MANAGERS, does: "Change the policy.", body: [["mode", "string", "refuse (default) or hold"], ["userRelease", "boolean", "Recipients may deliver their own held mail from the daily summary"], ["digest", "boolean", "Send recipients a daily summary"], ["retentionDays", "integer", "1 to 30. Default 14"]], returns: "The policy." },
+      { method: "GET", path: "/quarantine", who: ANY, does: "Held messages on the domains the caller administers.", query: [...PAGING, ["domainId", "uuid", ""], ["organizationId", "uuid", ""], ["status", "string", "held, released, deleted or expired"]], returns: "A page of held messages." },
+      { method: "GET", path: "/quarantine/{id}", who: ANY, does: "One held message with its main headers and the start of its text.", returns: "The held message plus { headers: [{ name, value }], preview, symbols }." },
+      { method: "POST", path: "/quarantine/{id}/release", who: ANY, does: "Deliver the message to all its recipients.", returns: "The held message." },
+      { method: "DELETE", path: "/quarantine/{id}", who: ANY, does: "Delete the message. The sender is not told.", returns: "{ ok: true }" },
+      { method: "GET", path: "/quarantine/link/{token}", who: "Anyone with the link from a daily summary", does: "What the recipient's link refers to.", returns: "{ subject, sender, recipient, receivedAt, status, expiresAt }" },
+      { method: "POST", path: "/quarantine/link/{token}/release", who: "Anyone with the link", does: "Deliver the message, when the domain lets recipients do so.", returns: "{ ok, status }" },
+      { method: "POST", path: "/quarantine/link/{token}/delete", who: "Anyone with the link", does: "Delete the message.", returns: "{ ok, status }" },
+    ],
+    example: { label: "Deliver a held message", code: `curl -X POST https://mail.example.org/api/v1/quarantine/<id>/release \\
+  -H "Authorization: Bearer $REXO_TOKEN"` },
+  },
+  {
     id: "setup",
     title: "First-time setup",
     intro: "Used once by the setup wizard. The token is the one in the installer's setup link.",
@@ -428,6 +495,7 @@ curl -X POST https://mail.example.org/api/v1/shared-mailboxes/<id>/members \\
 const methodColour: Record<Endpoint["method"], string> = {
   GET: "bg-mint-tint text-mint",
   POST: "bg-brand-tint text-brand-text",
+  PUT: "bg-sun-tint text-warn",
   PATCH: "bg-sun-tint text-warn",
   DELETE: "bg-blush text-ink",
 };
@@ -747,7 +815,7 @@ def rexo():
         items={[
           <>Campaigns: subscriber lists and bulk sending through the API.<Later /></>,
           <>An HTTP endpoint for sending mail.<Later /></>,
-          <>Address verification connectors, DNS provider connectors and sending through a relay.<Later /></>,
+          <>Address verification connectors and DNS provider connectors.<Later /></>,
           <>Backups and restores through the API. Today they are made with the <A href="/docs/rexo-command">rexo command</A>.<Later /></>,
         ]}
       />

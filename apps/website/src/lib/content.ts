@@ -42,7 +42,7 @@ export const az: { letter: string; items: Feature[] }[] = [
       { name: "DNS health centre", body: "Expected and observed values side by side for MX, SPF, DKIM, DMARC and PTR, with copy buttons and plain-English fixes.", phase: "v1" },
       { name: "Domain warm-up", body: "A sending schedule for new domains: a daily cap that rises on its own, slows when a provider pushes back, and shows bounces and complaints beside it.", phase: "v2" },
       { name: "DKIM keys that rotate", body: "Per-domain keys are generated for you and rotated with an overlap so signed mail never breaks.", phase: "v1" },
-      { name: "DMARC report reader", body: "Aggregate reports are parsed into a dashboard instead of piling up as XML attachments.", phase: "v2" },
+      { name: "DMARC report reader", body: "Aggregate reports are parsed into a dashboard instead of piling up as XML attachments.", phase: "v1" },
     ],
   },
   {
@@ -100,7 +100,7 @@ export const az: { letter: string; items: Feature[] }[] = [
     letter: "M",
     items: [
       { name: "Multiple organisations", body: "Host separate clients on one server. Each sees only its own domains, users and logs.", phase: "v1" },
-      { name: "MTA-STS and TLS reports", body: "Guided setup that hosts the policy file for you and reads the reports that come back.", phase: "v2" },
+      { name: "MTA-STS and TLS reports", body: "Guided setup that hosts the policy file for you and reads the reports that come back.", phase: "v1" },
       { name: "Multi-factor sign-in", body: "Authenticator codes and recovery codes for every administrator from day one.", phase: "v1" },
     ],
   },
@@ -131,7 +131,7 @@ export const az: { letter: string; items: Feature[] }[] = [
     items: [
       { name: "Queue dashboard", body: "See what is waiting, how long, and why. Retry or cancel with a confirmation, never by accident.", phase: "v1" },
       { name: "Quotas", body: "Per mailbox, per domain and per organisation, with warnings before anything bounces.", phase: "v1" },
-      { name: "Quarantine", body: "Held messages can be reviewed and released, by admins or by users where policy allows.", phase: "v2" },
+      { name: "Quarantine", body: "Held messages can be reviewed and released, by admins or by users where policy allows.", phase: "v1" },
     ],
   },
   {
@@ -215,7 +215,7 @@ export const faqs: { q: string; a: string }[] = [
   },
   {
     q: "Will my mail land in the inbox?",
-    a: "Nobody can promise that, and you should distrust anyone who does. Delivery depends on your IP address's reputation, your DNS records and the receiving provider's rules. Rexo's job is to get every part you control right and show you what is wrong in plain language. If your provider blocks port 25, ask them to open it; sending through an authorised relay is planned for a later release.",
+    a: "Nobody can promise that, and you should distrust anyone who does. Delivery depends on your IP address's reputation, your DNS records and the receiving provider's rules. Rexo's job is to get every part you control right and show you what is wrong in plain language. If your provider blocks port 25, ask them to open it, or send through a relay you are authorised to use, for the whole server or for one domain. A relay only helps sending: receiving always needs port 25 open inward.",
   },
   {
     q: "Does it include a calendar and contacts?",

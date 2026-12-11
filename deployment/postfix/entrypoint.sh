@@ -3,11 +3,13 @@
 #
 # 1. Checks the environment and writes the settings that depend on it.
 # 2. Chooses a TLS certificate (Caddy's, or a self-signed fallback).
-# 3. Runs four processes and stops the container if any of them ends, so
+# 3. Runs these processes and stops the container if any of them ends, so
 #    Docker restarts everything together:
 #      - Postfix in the foreground
 #      - the queue agent on port 8025
+#      - the mail-ops agent on port 8026
 #      - the certificate watcher, which reloads Postfix after a renewal
+#      - the group policy service (sharing) on 127.0.0.1:10041
 #      - the delivery agent, which copies Postfix's log file to standard
 #        output and sends delivery results to the API
 set -Eeuo pipefail
@@ -65,6 +67,23 @@ chmod 750 "$pgsql_dir"
 )
 chown root:postfix "$pgsql_dir"/*.cf
 
+# --- mail-ops: relay maps and report spool -------------------------------------
+
+# On the rexo_mailops_postfix volume, so the relay settings survive a restart
+# and Postfix never starts with a missing map. Relay files are root-only
+# (they hold passwords); the report spool belongs to the pipe's user.
+mailops=/var/lib/rexo/mail-ops
+install -d -o root -g root -m 755 "$mailops"
+install -d -o root -g root -m 700 "$mailops/relay"
+for f in transport.regexp sasl_passwd; do
+  if [[ ! -f "$mailops/relay/$f" ]]; then
+    install -o root -g root -m 600 /dev/null "$mailops/relay/$f"
+  fi
+done
+chown root:root "$mailops"/relay/*
+chmod 600 "$mailops"/relay/*
+install -d -o rexo-reports -g rexo-reports -m 700 "$mailops/reports" "$mailops/reports/new" "$mailops/reports/tmp"
+
 # --- Host name ----------------------------------------------------------------
 
 postconf -e "myhostname = ${REXO_HOSTNAME}"
@@ -88,6 +107,10 @@ stop_all() {
 trap 'stop_all; exit 0' TERM INT
 
 /usr/local/bin/rexo-queue-agent &
+pids+=("$!")
+
+# mail-ops: reports, held mail and relay maps for the API (port 8026).
+/usr/local/bin/rexo-mailops-agent &
 pids+=("$!")
 
 /usr/local/bin/rexo-tls-sync watch postfix reload &

@@ -61,6 +61,9 @@ export const RESERVED_LOCAL_PARTS = new Set([
   'clamav',
   'vmail',
   'double-bounce',
+  // mail-ops: every domain's DMARC and TLS report addresses (postfix/rexo-mailops).
+  'dmarc-reports',
+  'tls-reports',
 ]);
 
 /**

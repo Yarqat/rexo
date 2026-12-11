@@ -49,6 +49,13 @@ export interface AppConfig {
   loginMaxFailures: number;
   loginWindowSeconds: number;
   loginLockoutSeconds: number;
+  // --- mail-ops ---
+  /** The mail-ops agent in the Postfix container (reports, held mail, relay maps). */
+  mailOpsAgentUrl: string;
+  /** Where the API writes maps for Rspamd (shared read-only with the rspamd container). */
+  mailOpsDir: string;
+  /** host:port of the local recursive resolver for GET /services; empty leaves the check out. */
+  resolverAddr: string;
 }
 
 export class ConfigError extends Error {
@@ -223,7 +230,15 @@ export function loadConfig(env: Env = process.env): AppConfig {
     loginMaxFailures: integer('REXO_LOGIN_MAX_FAILURES', 5, 1, 1000),
     loginWindowSeconds: integer('REXO_LOGIN_WINDOW_SECONDS', 900, 1, 86400),
     loginLockoutSeconds: integer('REXO_LOGIN_LOCKOUT_SECONDS', 900, 1, 86400),
+    // --- mail-ops ---
+    mailOpsAgentUrl: url('REXO_MAILOPS_AGENT_URL', optional('REXO_MAILOPS_AGENT_URL', 'http://postfix:8026'), [
+      'http:',
+      'https:',
+    ]).replace(/\/+$/, ''),
+    mailOpsDir: optional('REXO_MAILOPS_DIR', '/var/lib/rexo/mail-ops'),
+    resolverAddr: env.REXO_RESOLVER_ADDR?.trim() ? hostPort('REXO_RESOLVER_ADDR', '') : '',
   };
+  if (!config.mailOpsDir.startsWith('/')) problems.push('REXO_MAILOPS_DIR must be an absolute path.');
 
   if (problems.length > 0) throw new ConfigError(problems);
   return config;

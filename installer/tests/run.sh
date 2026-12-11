@@ -1590,6 +1590,128 @@ test_cli_uninstall_removes_schedule() {
 }
 
 # ---------------------------------------------------------------------------
+# mail-ops: the local DNS resolver
+# ---------------------------------------------------------------------------
+
+reset_findings() {
+  FIND_LEVEL=()
+  FIND_TITLE=()
+  FIND_FIX=()
+}
+
+test_resolver_net_setting() {
+  REXO_ENV_FILE="$WORK/resolver.env"
+  : >"$REXO_ENV_FILE"
+  assert_eq "$(resolver_net)" 10.201.53 "default"
+  printf 'REXO_RESOLVER_NET=10.123.45\n' >"$REXO_ENV_FILE"
+  assert_eq "$(resolver_net)" 10.123.45 "from the env file"
+  printf 'REXO_RESOLVER_NET=10.300.1\n' >"$REXO_ENV_FILE"
+  assert_eq "$(resolver_net)" 10.201.53 "out-of-range value falls back"
+  printf 'REXO_RESOLVER_NET=10.1.2.0/24\n' >"$REXO_ENV_FILE"
+  assert_eq "$(resolver_net)" 10.201.53 "a full range falls back"
+}
+
+test_cidr_overlap() {
+  cidr_overlaps_net24 10.201.53.0/24 10.201.53 || fail "same network"
+  cidr_overlaps_net24 10.0.0.0/8 10.201.53 || fail "a wider network covers it"
+  cidr_overlaps_net24 10.201.53.77 10.201.53 || fail "one address inside it"
+  cidr_overlaps_net24 10.201.53.128/25 10.201.53 || fail "half of it"
+  if cidr_overlaps_net24 10.201.54.0/24 10.201.53; then fail "the next network does not overlap"; fi
+  if cidr_overlaps_net24 192.168.1.0/24 10.201.53; then fail "unrelated network"; fi
+  if cidr_overlaps_net24 0.0.0.0/0 10.201.53; then fail "a /0 is not a clash"; fi
+  if cidr_overlaps_net24 999.1.1.1 10.201.53; then fail "not an address"; fi
+}
+
+test_resolver_network_preflight() {
+  REXO_ENV_FILE="$WORK/resolver.env"
+  : >"$REXO_ENV_FILE"
+  own_resolver_bridge() { printf 'br-0123456789ab'; }
+  STUB_ROUTES="default via 203.0.113.1 dev eth0
+203.0.113.0/24 dev eth0 proto kernel scope link src 203.0.113.25
+10.201.53.0/24 dev br-0123456789ab proto kernel scope link src 10.201.53.1"
+  ip() { [[ "$2" == "route" ]] && printf '%s\n' "$STUB_ROUTES"; [[ "$3" == "addr" ]] && printf '2: eth0    inet 203.0.113.25/24 brd 203.0.113.255 scope global eth0\n'; return 0; }
+  reset_findings
+  check_resolver_network
+  assert_eq "${FIND_LEVEL[0]}" ok "Rexo's own network is not a clash"
+  assert_contains "${FIND_TITLE[0]}" "10.201.53.0/24"
+
+  STUB_ROUTES="default via 203.0.113.1 dev eth0
+10.0.0.0/8 via 10.8.0.1 dev tun0"
+  reset_findings
+  check_resolver_network
+  assert_eq "${FIND_LEVEL[0]}" warn "a VPN route over 10.0.0.0/8 clashes"
+  assert_contains "${FIND_TITLE[0]}" "10.0.0.0/8"
+  assert_contains "${FIND_FIX[0]}" "REXO_RESOLVER_NET="
+
+  printf 'REXO_RESOLVER_NET=172.30.53\n' >"$REXO_ENV_FILE"
+  STUB_ROUTES="10.201.53.0/24 dev eth1"
+  reset_findings
+  check_resolver_network
+  assert_eq "${FIND_LEVEL[0]}" ok "the moved network is free"
+  assert_contains "${FIND_TITLE[0]}" "172.30.53.0/24"
+}
+
+DRILL_NS=';; ->>HEADER<<- opcode: QUERY, rcode: NOERROR, id: 1
+;; QUESTION SECTION:
+;; .	IN	NS
+;; ANSWER SECTION:
+.	518400	IN	NS	a.root-servers.net.
+.	518400	IN	NS	b.root-servers.net.'
+
+drill_reply() {
+  local rcode="$1" name="$2" answer="${3:-}"
+  printf ';; ->>HEADER<<- opcode: QUERY, rcode: %s, id: 2\n;; QUESTION SECTION:\n;; %s\tIN\tA\n;; ANSWER SECTION:\n' "$rcode" "$name"
+  if [[ -n "$answer" ]]; then printf '%s\t60\tIN\tA\t%s\n' "$name" "$answer"; fi
+  printf ';; SERVER: 127.0.0.1\n'
+}
+
+test_doctor_resolver_checks() {
+  resolver_drill() {
+    case "$2 $3" in
+      ". NS") printf '%s\n' "${STUB_DRILL_NS-$DRILL_NS}" ;;
+      "2.0.0.127.zen.spamhaus.org A") drill_reply NOERROR 2.0.0.127.zen.spamhaus.org. "${STUB_RBL_ANSWER-127.0.0.2}" ;;
+      "dnssec-failed.org A") drill_reply "${STUB_DNSSEC_RCODE:-SERVFAIL}" dnssec-failed.org. ;;
+    esac
+  }
+  reset_findings
+  doctor_check_resolver
+  assert_eq "${FIND_LEVEL[*]}" "ok ok ok" "all good"
+  assert_contains "${FIND_TITLE[1]}" "blocklist checks work"
+  assert_contains "${FIND_TITLE[2]}" "DNSSEC"
+
+  STUB_RBL_ANSWER=127.255.255.254 STUB_DNSSEC_RCODE=NOERROR
+  reset_findings
+  doctor_check_resolver
+  assert_eq "${FIND_LEVEL[*]}" "ok warn warn"
+  assert_contains "${FIND_TITLE[1]}" "refused this server's test query (answer: 127.255.255.254)"
+  assert_contains "${FIND_TITLE[2]}" "does not check DNSSEC"
+
+  STUB_RBL_ANSWER="" STUB_DNSSEC_RCODE=SERVFAIL
+  reset_findings
+  doctor_check_resolver
+  assert_eq "${FIND_LEVEL[1]}" warn
+  assert_contains "${FIND_TITLE[1]}" "got no answer"
+
+  STUB_DRILL_NS=""
+  reset_findings
+  doctor_check_resolver
+  assert_eq "${FIND_LEVEL[*]}" warn "a silent resolver stops the other checks"
+  assert_contains "${FIND_TITLE[0]}" "does not answer"
+  assert_contains "${FIND_FIX[0]}" "rexo logs unbound"
+}
+
+test_env_keeps_optional_resolver_setting() {
+  local existing="$WORK/optional.env" out
+  render_env "$WORK/none" mail.example.org v1 "" 0 >"$existing"
+  printf 'REXO_RESOLVER_NET=10.123.45\n' >>"$existing"
+  assert_eq "$(env_unknown_keys "$existing")" "" "not reported as unknown"
+  out="$(render_env "$existing" mail.example.org v2 "" 0)"
+  assert_contains "$out" "REXO_RESOLVER_NET=10.123.45"
+  out="$(render_env "$WORK/none" mail.example.org v2 "" 0)"
+  assert_not_contains "$out" "REXO_RESOLVER_NET" "never generated"
+}
+
+# ---------------------------------------------------------------------------
 # Run
 # ---------------------------------------------------------------------------
 

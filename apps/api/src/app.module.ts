@@ -31,6 +31,7 @@ import { DeliveryModule } from './delivery/delivery.module';
 import { InternalModule } from './internal/internal.module';
 import { InternalMeController } from './internal/me.controller';
 import { JobsModule } from './jobs/jobs.module';
+import { MailOpsModule } from './mail-ops/mail-ops.module';
 import { MailboxesController } from './mailboxes/mailboxes.controller';
 import { MailboxesService } from './mailboxes/mailboxes.service';
 import { UsageService } from './mailboxes/usage.service';
@@ -69,6 +70,8 @@ export class AppModule {
         IdentityModule,
         // --- AI drafting ---
         AiModule,
+        // mail-ops: reports, MTA-STS, held mail, outbound relay.
+        MailOpsModule,
       ],
       controllers: [
         ServicesController,

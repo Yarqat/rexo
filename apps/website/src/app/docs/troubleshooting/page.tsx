@@ -5,7 +5,7 @@ import { site } from "@/lib/site";
 export const metadata = pageMeta({
   title: "Troubleshooting",
   description:
-    "Fixes for common Rexo.email problems: port 25 blocked, missing reverse DNS, certificate not issued, mail in spam, unhealthy services, sign-in problems, refused sending, full mailboxes, lost admin access, app passwords, passkeys, single sign-on, webhooks and a full disk.",
+    "Fixes for common Rexo.email problems: port 25 blocked, relay tests, missing reverse DNS, certificate not issued, mail in spam, blocklist checks, MTA-STS, reports, held mail, unhealthy services, sign-in problems, refused sending, full mailboxes, lost admin access, app passwords, passkeys, single sign-on, webhooks and a full disk.",
   path: "/docs/troubleshooting",
 });
 
@@ -39,7 +39,26 @@ sudo rexo status`}</Code>
         around the block. Ask your provider&apos;s support to open outbound TCP port 25 for your server&apos;s IP address;
         many do for a genuine mail server. Some providers only open it after the account has been active for a while, and
         some never do, in which case you need another provider. Once it is open, retry the waiting messages from Mail
-        queue (Retry all now). Sending through a relay service is planned for a later release.
+        queue (Retry all now). If the provider will not open it, set up a relay you are authorised to use under
+        Server, Outbound relay (see <A href="/docs/deliverability#relay">Sending through a relay</A>). A relay only
+        fixes sending: receiving still needs port 25 open inward.
+      </P>
+
+      <H2 id="relay">The relay test fails</H2>
+      <P>
+        Send a test message on the relay settings says which step failed. What to check for each:
+      </P>
+      <List
+        items={[
+          <><strong>Finding or connecting</strong>: the host name is wrong, or this server may not connect out on that port. Try the relay&apos;s other port (587 or 465), and check your provider&apos;s firewall. Relays on private addresses are refused.</>,
+          <><strong>Encryption</strong>: the TLS mode does not match the port (STARTTLS for 587, TLS from the first byte for 465), or the relay&apos;s certificate is not valid for the host name you typed. Use the exact host name the relay documents.</>,
+          <><strong>Signing in</strong>: the user name or password is wrong, or the relay wants an API key or app password in place of your account password.</>,
+          <><strong>Sending</strong>: the relay does not accept the sender address. Confirm your domain with the relay first, or give a sender address it allows.</>,
+        ]}
+      />
+      <P>
+        Messages that waited while the relay was wrong stay in the Mail queue; Retry all now sends them through the
+        corrected relay.
       </P>
 
       <H2 id="ptr">Reverse DNS (PTR) is missing or wrong</H2>
@@ -87,6 +106,66 @@ sudo rexo status`}</Code>
       />
       <P>
         More in <A href="/docs/deliverability">Deliverability basics</A> and <A href="/docs/dns">DNS records</A>.
+      </P>
+
+      <H2 id="blocklists">Blocklist checks do not work</H2>
+      <P>
+        Symptoms: <Mono>rexo doctor</Mono> says the resolver does not answer, or that a blocklist refused its test
+        query; obvious spam gets through.
+      </P>
+      <P>
+        Rexo runs its own DNS resolver (the <Mono>unbound</Mono> service) so the spam filter can ask blocklists
+        directly. Check it with <Mono>sudo rexo status</Mono> and <Mono>sudo rexo logs unbound</Mono>.
+      </P>
+      <List
+        items={[
+          "If it does not answer, the server may not be allowed to send DNS questions out (UDP and TCP port 53). Allow outgoing port 53 in your provider's firewall.",
+          "If the blocklist refuses the query, the list does not accept questions from this server's address. This happens on some shared and cloud address ranges, and when a server asks very many questions. The other checks keep working; the list's website explains its access rules.",
+          <>If <Mono>rexo doctor</Mono> says DNSSEC checking is not working, look at <Mono>sudo rexo logs unbound</Mono> for errors about the root key or the clock: a wrong system time breaks DNSSEC.</>,
+        ]}
+      />
+      <H3 id="resolver-network">The resolver&apos;s network clashes with another network</H3>
+      <P>
+        The resolver lives on a private network, <Mono>10.201.53.0/24</Mono>. If your server already uses that range
+        (the installer and <Mono>rexo doctor</Mono> warn about it, and Docker may refuse to start the services), choose
+        another range by setting its first three numbers in <Mono>/opt/rexo/.env</Mono>, then restart:
+      </P>
+      <Code label="Move the resolver's network" copy={"REXO_RESOLVER_NET=10.123.45"}>{`# in /opt/rexo/.env
+REXO_RESOLVER_NET=10.123.45
+
+sudo rexo restart`}</Code>
+
+      <H2 id="mta-sts">The MTA-STS policy does not load</H2>
+      <P>
+        Symptoms: the domain&apos;s DNS records tab shows the MTA-STS host as missing, or{" "}
+        <Mono>https://mta-sts.&lt;domain&gt;/.well-known/mta-sts.txt</Mono> gives a certificate error.
+      </P>
+      <List
+        items={[
+          <>The name <Mono>mta-sts.&lt;domain&gt;</Mono> must point at this server: a CNAME to the server&apos;s hostname, or an A record with its address. The certificate for it is only requested once it does.</>,
+          "MTA-STS must be turned on for the domain (Testing, Enforce or Withdrawing), and the domain must be verified and not suspended.",
+          "Ports 80 and 443 must be open, as for the main certificate.",
+          <>The first visit after the DNS change takes a few seconds while the certificate is fetched. <Mono>sudo rexo logs caddy</Mono> shows any error.</>,
+          "If other servers keep an old policy, the _mta-sts TXT record still has the old id. Copy the current value from the DNS records tab.",
+        ]}
+      />
+
+      <H2 id="reports">DMARC or TLS reports do not arrive</H2>
+      <List
+        items={[
+          <>Reports are only sent if your DNS asks for them: the DMARC record needs <Mono>rua=mailto:dmarc-reports@&lt;domain&gt;</Mono> and the TLS record <Mono>rua=mailto:tls-reports@&lt;domain&gt;</Mono>. The DNS records tab shows both.</>,
+          "Providers send reports once a day, for the day before, and only after they have received mail from your domain. Allow two days.",
+          "If the API is stopped, reports wait in the mail server and are collected when it is back. A report that cannot be read (damaged, or larger than 10 MB) is dropped and noted in the API log.",
+        ]}
+      />
+
+      <H2 id="held-mail">A message was held for review</H2>
+      <P>
+        If a domain is set to hold spam for review, mail the spam filter would have refused is kept on the server
+        instead. Administrators find it under Held mail, where they can deliver it or delete it. If the domain allows
+        it, recipients get a daily summary with a link to deliver their own held mail. Held mail is deleted after the
+        number of days set for the domain (14 unless changed). Viruses and mail that fails the sender&apos;s strict
+        DMARC policy are always refused, never held.
       </P>
 
       <H2 id="unhealthy">A service is unhealthy</H2>

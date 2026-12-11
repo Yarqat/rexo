@@ -4,7 +4,7 @@ import { pageMeta } from "@/lib/seo";
 export const metadata = pageMeta({
   title: "Managing your server: the admin panel",
   description:
-    "A tour of the Rexo.email admin panel: organisations, domains, DNS checks, mailboxes, aliases, shared mailboxes, groups, administrators and roles, API tokens, the mail queue, services, the audit log, passkeys, app passwords, webhooks and single sign-on.",
+    "A tour of the Rexo.email admin panel: organisations, domains, DNS checks, DMARC and TLS reports, MTA-STS, held mail, mailboxes, aliases, shared mailboxes, groups, administrators and roles, API tokens, the mail queue, the outbound relay, services, the audit log, passkeys, app passwords, webhooks and single sign-on.",
   path: "/docs/admin-panel",
 });
 
@@ -21,8 +21,8 @@ export default function AdminPanel() {
         head={["Group", "Screens"]}
         rows={[
           ["Home", "Overview"],
-          ["Mail", "Domains, Mailboxes, Aliases, Shared mailboxes, Groups, Message trace"],
-          ["Server", "Organisations, Mail queue, Services (server owners only)"],
+          ["Mail", "Domains, Mailboxes, Aliases, Shared mailboxes, Groups, Message trace, Held mail"],
+          ["Server", "Organisations, Mail queue, Services, Outbound relay (server owners only)"],
           ["Access", "Administrators, API tokens, Audit log, Webhooks, Single sign-on (server owners only)"],
           ["You", "Account security"],
         ]}
@@ -90,9 +90,11 @@ export default function AdminPanel() {
       <List
         items={[
           <><strong>Overview</strong>: until the domain is verified, the ownership TXT record (<Mono>_rexo-verify.&lt;domain&gt;</Mono>) with copy buttons and a Check now button. Afterwards, a summary of its DNS state and its details.</>,
-          <><strong>DNS records</strong>: a live check of MX, SPF, DKIM, DMARC and reverse DNS, each with the expected value, what was found, and how to fix it. See <A href="/docs/dns">DNS records</A>.</>,
+          <><strong>DNS records</strong>: a live check of MX, SPF, DKIM, DMARC and reverse DNS, plus the TLS reporting record and, when MTA-STS is on, its two records, each with the expected value, what was found, and how to fix it. See <A href="/docs/dns">DNS records</A>.</>,
+          <><strong>Reports</strong>: the DMARC and TLS reports other providers sent about the domain. See <A href="#reports">Reports</A>.</>,
           <><strong>Mailboxes</strong> and <strong>Aliases</strong>: the ones on this domain.</>,
           <><strong>Settings</strong> (owners and organisation administrators): the default space for new mailboxes, Replace DKIM key, Suspend or Resume domain, and Delete domain.</>,
+          <><strong>MTA-STS</strong>, <strong>Held mail policy</strong> and <strong>Relay</strong>: the domain&apos;s mail security settings, described below. Domain administrators can see them; owners and organisation administrators change them.</>,
         ]}
       />
       <P>
@@ -103,6 +105,58 @@ export default function AdminPanel() {
       <P>
         <strong>Suspend domain</strong> stops sign-in, sending and delivery for the domain and keeps all its data.{" "}
         <strong>Delete domain</strong> asks you to type the domain name; delete its mailboxes and aliases first.
+      </P>
+
+      <H3 id="reports">Reports</H3>
+      <P>
+        Choose the last 7, 30 or 90 days. The DMARC part shows how many messages were sent as the domain, how many
+        passed DKIM and SPF in a way that matches the From address, a day-by-day count, and every sending address
+        with its results. Addresses that are not this server and fail both checks are listed as unknown senders:
+        either a service you use that still needs SPF or DKIM, or someone pretending to be you. The TLS part shows
+        how many connections to your server were encrypted successfully, and the reasons for any that failed. The
+        reports arrive at <Mono>dmarc-reports@</Mono> and <Mono>tls-reports@</Mono> the domain once the DNS records
+        ask for them, and are kept for 180 days.
+      </P>
+
+      <H3 id="mta-sts">MTA-STS</H3>
+      <Table
+        head={["Mode", "What it does"]}
+        rows={[
+          ["Off", "No policy is published. The default."],
+          ["Testing", "Other servers check encryption and report problems, but still deliver if it fails. Policy kept by them for a day."],
+          ["Enforce", "Other servers only deliver over a verified encrypted connection to the listed mail servers. Policy kept for a week."],
+          ["Withdrawing", "Tells other servers to forget the policy. Use it for a week before switching off."],
+        ]}
+      />
+      <P>
+        The policy always lists this server&apos;s hostname; add any other servers that receive mail for the domain.
+        The page shows the policy file exactly as it is served and the DNS records to publish.
+      </P>
+
+      <H3 id="held-policy">Held mail policy</H3>
+      <List
+        items={[
+          <><strong>Refuse spam</strong> (the default): mail the spam filter scores very high is refused while the sender is connected, so the sending server tells its user.</>,
+          <><strong>Hold spam for review</strong>: that mail is kept on the server instead and listed under Held mail. Viruses, mail that fails the sender&apos;s strict DMARC policy, and messages that also go to other organisations are still refused.</>,
+          <><strong>Let recipients release their own mail</strong>: the daily summary includes a link each recipient can use to deliver or delete a held message.</>,
+          <><strong>Daily summary</strong>: each recipient with newly held mail gets one email a day, in the morning (UTC), listing it.</>,
+          <><strong>Keep held mail for</strong> 1 to 30 days (14 unless changed); after that it is deleted without telling the sender.</>,
+        ]}
+      />
+
+      <H3 id="domain-relay">Relay for this domain</H3>
+      <P>
+        Mail sent from this domain&apos;s addresses can go through a relay of its own instead of the server-wide one.
+        See <A href="#relay">Outbound relay</A> for the settings.
+      </P>
+
+      <H2 id="held-mail">Held mail</H2>
+      <P>
+        Messages held for review on the domains you administer: sender, recipients, subject, spam score, when it
+        arrived and when it will be deleted. Open one to see its main headers and the start of its text (links and
+        pictures are never loaded). <strong>Deliver</strong> sends it on to every recipient as it is;{" "}
+        <strong>Delete</strong> removes it for good. Both are recorded in the audit log. Filter by domain or status
+        (held, delivered, deleted, expired).
       </P>
 
       <H2 id="mailboxes">Mailboxes</H2>
@@ -222,11 +276,33 @@ export default function AdminPanel() {
       <H2 id="services">Services</H2>
       <P>
         Server owners see whether each part of the server answers: Database, Short-term memory, Mail delivery, Mail
-        storage, Spam filter and Virus scanner. Each shows Running, Down, or, for the virus scanner only, Off when
+        storage, Spam filter, Virus scanner and the DNS resolver the spam filter uses for blocklist checks. Each shows Running, Down, or, for the virus scanner only, Off when
         virus scanning was not turned on for this server. Off is a choice, not a fault; Down means it should be
         running and is not. The page checks every 30 seconds. If something is down, run{" "}
         <Mono>sudo rexo status</Mono> and <Mono>sudo rexo logs &lt;service&gt;</Mono> on the server; see{" "}
         <A href="/docs/rexo-command">The rexo command</A>.
+      </P>
+
+      <H2 id="relay">Outbound relay</H2>
+      <P>
+        Server owners can send all outgoing mail through a relay, for example when the provider blocks port 25.
+        Organisation administrators can set a relay for one domain on the domain&apos;s page, which wins over the
+        server-wide one for mail from that domain.
+      </P>
+      <Table
+        head={["Setting", "Meaning"]}
+        rows={[
+          ["Host and port", "The relay's server name and port, usually 587 or 465"],
+          ["TLS mode", "STARTTLS (for 587) or TLS from the first byte (for 465). Encryption is always required and the relay's certificate must be valid"],
+          ["User name and password", "If the relay asks for them. The password is stored encrypted and only its last four characters are shown"],
+          ["On", "Switch the relay off without losing its settings"],
+        ]}
+      />
+      <P>
+        <strong>Send a test message</strong> connects to the relay now, signs in and sends a short message to the
+        address you give, then says which step failed if any. The page also says whether the mail server has picked
+        up the latest settings. A relay does not help receiving: other servers still deliver to this server on port
+        25. See <A href="/docs/deliverability#relay">Sending through a relay</A>.
       </P>
 
       <H2 id="audit">Audit log</H2>

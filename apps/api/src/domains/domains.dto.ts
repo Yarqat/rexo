@@ -116,9 +116,10 @@ export class DomainVerifyResultDto extends DomainDto {
 }
 
 export class DnsRecordDto {
-  type!: 'MX' | 'SPF' | 'DKIM' | 'DMARC' | 'PTR';
-  /** DNS record type to create: MX, TXT or PTR. */
-  recordType!: 'MX' | 'TXT' | 'PTR';
+  /** Which check. TLS-RPT always; MTA-STS and MTA-STS host while MTA-STS is on for the domain. */
+  type!: 'MX' | 'SPF' | 'DKIM' | 'DMARC' | 'PTR' | 'TLS-RPT' | 'MTA-STS' | 'MTA-STS host';
+  /** DNS record type to create: MX, TXT, PTR or CNAME. */
+  recordType!: 'MX' | 'TXT' | 'PTR' | 'CNAME';
   name!: string;
   expected!: string;
   found!: string[];

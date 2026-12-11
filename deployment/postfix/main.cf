@@ -42,8 +42,8 @@ notify_classes =
 # `proxy:` shares a few database connections between all Postfix processes
 # instead of opening one per process and table.
 virtual_mailbox_domains = proxy:pgsql:/etc/postfix/pgsql/domains.cf
-virtual_mailbox_maps = proxy:pgsql:/etc/postfix/pgsql/mailboxes.cf
-virtual_alias_maps = proxy:pgsql:/etc/postfix/pgsql/aliases.cf
+virtual_mailbox_maps = proxy:pgsql:/etc/postfix/pgsql/mailboxes.cf, $rexo_report_recipient_maps
+virtual_alias_maps = proxy:pgsql:/etc/postfix/pgsql/aliases.cf, $rexo_report_alias_maps
 smtpd_sender_login_maps = proxy:pgsql:/etc/postfix/pgsql/sender-logins.cf
 rexo_send_denied_maps = proxy:pgsql:/etc/postfix/pgsql/send-denied.cf
 
@@ -223,3 +223,26 @@ maillog_file = /var/log/rexo-postfix/mail.log
 # file has reached the API; it renames the file with this suffix and
 # compresses it. The agent keeps the two newest.
 maillog_file_rotate_suffix = %Y%m%d-%H%M%S
+
+# --- mail-ops ---------------------------------------------------------------
+
+# DMARC aggregate and TLS reports. dmarc-reports@<domain> and
+# tls-reports@<domain> exist for every hosted domain (the API reserves the
+# names) and are handed to the rexo-reports pipe (master.cf), which drops
+# each message into a spool the API collects through the mail-ops agent.
+rexo_report_recipient_maps = regexp:/etc/postfix/rexo-mailops/report-recipients.regexp
+# The report addresses map to themselves, so a domain's catch-all alias
+# (looked up as @domain only after the full address) never swallows them.
+rexo_report_alias_maps = regexp:/etc/postfix/rexo-mailops/report-aliases.regexp
+transport_maps = regexp:/etc/postfix/rexo-mailops/transport.regexp
+# One recipient per delivery, so the pipe's Delivered-To header (flags=D)
+# names exactly the address the report was sent to.
+rexo-reports_destination_recipient_limit = 1
+
+# Outbound relay (smarthost), server-wide or per sending domain. The map is
+# written by the mail-ops agent from what the administrator set in the admin
+# panel; it picks the rexo-relay or rexo-relay-tls transport (master.cf),
+# which carry the TLS and sign-in settings, and the relay host. Only mail
+# leaving the server is affected; mail for hosted domains is still
+# delivered to Dovecot directly. An empty map means no relay.
+sender_dependent_default_transport_maps = regexp:/var/lib/rexo/mail-ops/relay/transport.regexp

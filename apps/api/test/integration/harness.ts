@@ -227,6 +227,8 @@ export interface TestApp {
   dkimDir: string;
   /** The file Dovecot would write its quota figures to. Absent until a test writes it. */
   usageFile: string;
+  /** mail-ops: where the API writes Rspamd's held-mail domain list in this test. */
+  mailOpsDir: string;
   /**
    * Writes the file the way the Dovecot container does: `doveadm -f json quota get -A`
    * output, to a temporary name, then renamed into place. `usedKib` is per address.
@@ -288,6 +290,7 @@ export async function startApp(overrides: ConfigOverrides = {}, options: StartOp
   const dkimDir = await mkdtemp(path.join(tmpdir(), 'rexo-dkim-test-'));
   const usageDir = await mkdtemp(path.join(tmpdir(), 'rexo-usage-test-'));
   const usageFile = path.join(usageDir, 'usage.json');
+  const mailOpsDir = await mkdtemp(path.join(tmpdir(), 'rexo-mailops-test-'));
 
   const config = loadConfig({
     NODE_ENV: 'test',
@@ -316,6 +319,9 @@ export async function startApp(overrides: ConfigOverrides = {}, options: StartOp
     REXO_RATE_LIMIT_IP_PER_MINUTE: '100000',
     REXO_RATE_LIMIT_TOKEN_PER_MINUTE: '100000',
     REXO_RATE_LIMIT_AUTH_PER_MINUTE: '100000',
+    // mail-ops: no agent unless a test starts a fake one; maps go to a temp dir.
+    REXO_MAILOPS_AGENT_URL: 'http://127.0.0.1:1',
+    REXO_MAILOPS_DIR: mailOpsDir,
     ...overrides,
   });
 
@@ -345,6 +351,7 @@ export async function startApp(overrides: ConfigOverrides = {}, options: StartOp
     queueAgent,
     dkimDir,
     usageFile,
+    mailOpsDir,
     writeUsage: async (usedKib, options = {}) => {
       const rows: unknown[] = [];
       for (const [username, kib] of Object.entries(usedKib)) {
@@ -381,6 +388,7 @@ export async function startApp(overrides: ConfigOverrides = {}, options: StartOp
       await queueAgent.stop();
       await rm(dkimDir, { recursive: true, force: true });
       await rm(usageDir, { recursive: true, force: true });
+      await rm(mailOpsDir, { recursive: true, force: true });
     },
   };
   return testApp;

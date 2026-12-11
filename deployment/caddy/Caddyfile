@@ -12,6 +12,15 @@
 	# directory from the one the mail services read:
 	# /data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/<host>/
 	acme_ca https://acme-v02.api.letsencrypt.org/directory
+
+	# mail-ops: certificates for mta-sts.<domain> are fetched the first time
+	# someone connects, but only after the API says yes: it approves exactly
+	# mta-sts.<a verified domain with MTA-STS switched on> whose address
+	# points at this server, and nothing else, so nobody can make Caddy ask
+	# for certificates for arbitrary names.
+	on_demand_tls {
+		ask http://api:4000/api/v1/mta-sts/allow
+	}
 }
 
 {$REXO_HOSTNAME} {
@@ -84,5 +93,34 @@
 	# Everything else is webmail, including its own /mailapi/* routes.
 	handle {
 		reverse_proxy webmail:3001
+	}
+}
+
+# --- mail-ops -----------------------------------------------------------------
+# MTA-STS policy files: https://mta-sts.<domain>/.well-known/mta-sts.txt for
+# every hosted domain that has MTA-STS switched on. Any other host name that
+# reaches this block gets no certificate (see on_demand_tls above), so the
+# TLS handshake fails before a request is ever made. The API reads the
+# domain from the Host header and answers 404 for anything it does not host.
+https:// {
+	tls {$ACME_EMAIL} {
+		on_demand
+		ca https://acme-v02.api.letsencrypt.org/directory
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		-Server
+	}
+
+	@policy path /.well-known/mta-sts.txt
+	handle @policy {
+		rewrite * /api/v1/mta-sts/policy
+		reverse_proxy api:4000
+	}
+
+	handle {
+		respond 404
 	}
 }

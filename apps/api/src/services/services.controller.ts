@@ -6,6 +6,7 @@ import { ApiError } from '../common/errors';
 import { type AppConfig, CONFIG } from '../config/config';
 import { PrismaService } from '../infra/prisma.service';
 import { RedisService } from '../infra/redis.service';
+import { resolverStatus } from '../mail-ops/resolver-check';
 import { HealthDto, ServiceStatusDto } from './services.dto';
 
 const CHECK_TIMEOUT_MS = 3000;
@@ -96,13 +97,15 @@ export class ServicesService {
       checkedAt,
     });
 
-    const [postgres, redis, postfix, dovecot, rspamd, clamav] = await Promise.all([
+    const [postgres, redis, postfix, dovecot, rspamd, clamav, resolver] = await Promise.all([
       this.postgresUp(),
       this.redisUp(),
       tcpProbe(this.config.postfixAddr),
       tcpProbe(this.config.dovecotAddr),
       this.rspamdProblem(),
       this.config.antivirus ? tcpProbe(this.config.clamavAddr) : Promise.resolve(null),
+      // mail-ops: the local recursive resolver, when this server has one.
+      this.config.resolverAddr ? resolverStatus(this.config.resolverAddr, CHECK_TIMEOUT_MS) : Promise.resolve(null),
     ]);
 
     return [
@@ -115,6 +118,7 @@ export class ServicesService {
         ? entry('clamav', clamav, 'Virus scanner is accepting connections.')
         : // `status` stays "down" for older clients; `state` says why.
           { name: 'clamav', status: 'down', state: 'disabled', detail: 'Virus scanning is turned off on this server.', checkedAt },
+      ...(resolver ? [entry('resolver', resolver.problem, resolver.detail)] : []),
     ];
   }
 }

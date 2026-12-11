@@ -40,7 +40,7 @@ REXO_DEFAULT_REF="main"
 REXO_PROJECT="rexo"
 REXO_COMPOSE_REL="deployment/compose.yaml"
 REXO_PORTS="25 80 443 465 587 993 4190"
-REXO_SERVICES="postgres redis api admin webmail postfix dovecot rspamd clamav caddy radicale"
+REXO_SERVICES="postgres redis api admin webmail postfix dovecot rspamd clamav caddy radicale unbound"
 REXO_HEALTH_TIMEOUT="${REXO_HEALTH_TIMEOUT:-600}"
 REXO_DOCS_URL="https://docs.rexo.email"
 REXO_ISSUES_URL="https://github.com/Yarqat/rexo/issues"
@@ -59,6 +59,9 @@ REXO_BACKUP_KEEP_DEFAULT=7
 
 ENV_KEYS="REXO_HOSTNAME REXO_VERSION ACME_EMAIL POSTGRES_PASSWORD REXO_DB_APP_PASSWORD REXO_DB_MAIL_PASSWORD REDIS_PASSWORD REXO_SECRET_KEY REXO_BOOTSTRAP_TOKEN REXO_QUEUE_AGENT_TOKEN RSPAMD_CONTROLLER_PASSWORD REXO_WEBMAIL_SECRET_KEY REDIS_WEBMAIL_PASSWORD REXO_ANTIVIRUS REXO_INTERNAL_TOKEN"
 ENV_SECRET_KEYS="POSTGRES_PASSWORD REXO_DB_APP_PASSWORD REXO_DB_MAIL_PASSWORD REDIS_PASSWORD REXO_SECRET_KEY REXO_BOOTSTRAP_TOKEN REXO_QUEUE_AGENT_TOKEN RSPAMD_CONTROLLER_PASSWORD REXO_WEBMAIL_SECRET_KEY REDIS_WEBMAIL_PASSWORD REXO_INTERNAL_TOKEN"
+# Settings that are never generated, only kept when an administrator set
+# them. mail-ops: REXO_RESOLVER_NET moves the DNS resolver's private network.
+ENV_OPTIONAL_KEYS="REXO_RESOLVER_NET"
 
 # Memory thresholds in MB. A "2 GB" server reports a little under 2048.
 MEM_WARN_MB=1900
@@ -1003,6 +1006,11 @@ render_env() {
     esac
     printf '%s=%s\n' "$key" "$value"
   done
+  # Optional settings an administrator added by hand are kept as they are.
+  for key in $ENV_OPTIONAL_KEYS; do
+    value="$(env_get "$existing" "$key")"
+    if [[ -n "$value" ]]; then printf '%s=%s\n' "$key" "$value"; fi
+  done
 }
 
 # Names of settings in an existing .env that the contract does not define.
@@ -1011,7 +1019,7 @@ env_unknown_keys() {
   [[ -r "$file" ]] || return 0
   grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "$file" 2>/dev/null | cut -d= -f1 | while IFS= read -r key; do
     # shellcheck disable=SC2086  # ENV_KEYS is a word list
-    if ! word_in_list "$key" $ENV_KEYS; then
+    if ! word_in_list "$key" $ENV_KEYS $ENV_OPTIONAL_KEYS; then
       printf '%s\n' "$key"
     fi
   done || true
@@ -1516,6 +1524,143 @@ check_dns_resolution() {
   fi
 }
 
+# --- mail-ops: the local DNS resolver's private network ------------------------
+
+# The first three numbers of the /24 network the resolver container lives on
+# (deployment/compose.yaml, REXO_RESOLVER_NET). Read from the env file when
+# set there; anything that is not three numbers falls back to the default,
+# as compose itself would refuse it.
+REXO_RESOLVER_NET_DEFAULT="10.201.53"
+resolver_net() {
+  local net
+  net="$(env_get "$REXO_ENV_FILE" REXO_RESOLVER_NET)"
+  if [[ "$net" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] \
+    && [[ "${BASH_REMATCH[1]}" -le 255 && "${BASH_REMATCH[2]}" -le 255 && "${BASH_REMATCH[3]}" -le 255 ]]; then
+    printf '%s' "$net"
+  else
+    printf '%s' "$REXO_RESOLVER_NET_DEFAULT"
+  fi
+}
+
+# "a.b.c.d" -> integer. Prints nothing for anything else.
+ipv4_to_int() {
+  local IFS=. a b c d
+  [[ "$1" =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || return 1
+  read -r a b c d <<<"$1"
+  [[ "$a" -le 255 && "$b" -le 255 && "$c" -le 255 && "$d" -le 255 ]] || return 1
+  printf '%s' $(((a << 24) | (b << 16) | (c << 8) | d))
+}
+
+# True when "a.b.c.d[/len]" overlaps the /24 network "x.y.z".
+cidr_overlaps_net24() {
+  local cidr="$1" net="$2" ip len mine theirs shorter mask
+  ip="${cidr%%/*}"
+  len=32
+  if [[ "$cidr" == */* ]]; then len="${cidr#*/}"; fi
+  [[ "$len" =~ ^[0-9]+$ && "$len" -ge 1 && "$len" -le 32 ]] || return 1
+  theirs="$(ipv4_to_int "$ip")" || return 1
+  mine="$(ipv4_to_int "$net.0")" || return 1
+  shorter="$len"
+  if [[ "$shorter" -gt 24 ]]; then shorter=24; fi
+  mask=$(((0xFFFFFFFF << (32 - shorter)) & 0xFFFFFFFF))
+  [[ $((theirs & mask)) -eq $((mine & mask)) ]]
+}
+
+# The host interface Docker created for Rexo's own resolver network, if it
+# exists already (a re-run or `rexo doctor`); its addresses are not a clash.
+own_resolver_bridge() {
+  local id
+  if have docker; then
+    id="$(docker network inspect --format '{{.Id}}' "${REXO_PROJECT}_dns" 2>/dev/null || true)"
+    if [[ -n "$id" ]]; then printf 'br-%s' "${id:0:12}"; fi
+  fi
+}
+
+check_resolver_network() {
+  local net own line token clash=""
+  have ip || return 0
+  net="$(resolver_net)"
+  own="$(own_resolver_bridge)"
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    if [[ -n "$own" && " $line " == *" $own "* ]]; then continue; fi
+    for token in $line; do
+      [[ "$token" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]] || continue
+      if cidr_overlaps_net24 "$token" "$net"; then
+        clash="$token"
+        break 2
+      fi
+    done
+  done < <({ ip -4 route show 2>/dev/null; ip -4 -o addr show 2>/dev/null; } || true)
+  if [[ -n "$clash" ]]; then
+    add_finding warn "This server already uses $clash, which overlaps the private network $net.0/24 Rexo gives its DNS resolver." \
+      "Choose another range: set REXO_RESOLVER_NET=<three numbers, for example 10.123.45> in $REXO_ENV_FILE, then run: rexo restart"
+  else
+    add_finding ok "The DNS resolver's private network ($net.0/24) is free"
+  fi
+}
+
+# --- mail-ops: is the resolver working? (rexo doctor) ---------------------------
+
+# Asks the resolver container. Tests replace this function.
+resolver_drill() {
+  compose exec -T unbound drill "$@" </dev/null 2>/dev/null
+}
+
+# The rcode (NOERROR, NXDOMAIN, SERVFAIL, ...) from drill's output.
+drill_rcode() {
+  sed -n 's/.*rcode: \([A-Z]*\).*/\1/p' | head -n 1
+}
+
+# The answers of one record type from drill's output, one per line.
+drill_answers() {
+  local type="$1"
+  awk -v t="$type" '!/^;/ && NF >= 5 && $4 == t {print $5}'
+}
+
+doctor_check_resolver() {
+  local out rcode answers
+  out="$(resolver_drill @127.0.0.1 . NS || true)"
+  rcode="$(printf '%s\n' "$out" | drill_rcode)"
+  answers="$(printf '%s\n' "$out" | drill_answers NS)"
+  if [[ "$rcode" != "NOERROR" || -z "$answers" ]]; then
+    add_finding warn "The local DNS resolver does not answer, so spam blocklist checks are not working." \
+      "Check it with: rexo logs unbound. The server must be allowed to send DNS questions out (UDP and TCP port 53)."
+    return 0
+  fi
+  add_finding ok "The local DNS resolver answers"
+
+  # Spamhaus always lists 127.0.0.2 as a test entry. 127.255.255.x means the
+  # list refused to answer this server.
+  out="$(resolver_drill @127.0.0.1 2.0.0.127.zen.spamhaus.org A || true)"
+  answers="$(printf '%s\n' "$out" | drill_answers A | tr '\n' ' ')"
+  case " $answers" in
+    *" 127.255.255."*)
+      add_finding warn "A spam blocklist refused this server's test query (answer: ${answers% })." \
+        "This server's address may be on a shared or cloud range, or it sends too many queries. The other spam checks keep working; see the blocklist's website for its access rules."
+      ;;
+    *" 127.0.0.2 "* | *" 127.0.0.4 "* | *" 127.0.0.10 "*)
+      add_finding ok "Spam blocklist checks work"
+      ;;
+    *)
+      add_finding warn "A spam blocklist test query got no answer." \
+        "Blocklist servers may be slow or unreachable from this server. Run rexo doctor again later; if it stays like this, see: rexo logs unbound"
+      ;;
+  esac
+
+  # A domain with deliberately broken DNSSEC signatures must fail.
+  out="$(resolver_drill @127.0.0.1 dnssec-failed.org A || true)"
+  rcode="$(printf '%s\n' "$out" | drill_rcode)"
+  case "$rcode" in
+    SERVFAIL) add_finding ok "The local DNS resolver checks DNSSEC signatures" ;;
+    NOERROR)
+      add_finding warn "The local DNS resolver does not check DNSSEC signatures." \
+        "Look for errors about the root key or the clock in: rexo logs unbound. A wrong system time breaks DNSSEC."
+      ;;
+    *) : ;;
+  esac
+}
+
 check_hostname_dns() {
   local a aaaa resolved mine wrong rc=0
   READY_DNS="unknown"
@@ -1704,6 +1849,7 @@ run_preflight() {
   check_cpu
   check_time_sync
   check_dns_resolution
+  check_resolver_network
   check_internet
   detect_public_ips
   check_hostname_dns

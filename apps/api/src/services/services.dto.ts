@@ -6,7 +6,7 @@ export class HealthDto {
 }
 
 export class ServiceStatusDto {
-  /** postgres, redis, postfix, dovecot, rspamd or clamav. */
+  /** postgres, redis, postfix, dovecot, rspamd, clamav, or resolver (the local DNS resolver, when the server has one). */
   name!: string;
   status!: 'up' | 'down';
   /**

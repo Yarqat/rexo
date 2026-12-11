@@ -12,6 +12,7 @@ import { pageOf, paging } from '../common/pagination.dto';
 import { PrismaService } from '../infra/prisma.service';
 import { domainMaildirOf, MAIL_ROOT, maildirOf } from '../mailboxes/mailboxes.service';
 import { DKIM_OVERLAP_DAYS, dkimRecordValue, DkimService } from './dkim.service';
+import { type MtaStsMode, mtaStsPolicyId, mtaStsPolicyText } from '../mail-ops/mta-sts';
 import { DnsHealthService } from './dns-health.service';
 import type {
   CreateDomainDto,
@@ -448,10 +449,14 @@ export class DomainsService implements OnModuleInit, OnModuleDestroy {
   async dns(actor: Actor, id: string): Promise<DnsHealthDto> {
     const existing = await this.find(actor, id);
     const key = existing.dkimKeys[0] ?? null;
+    // mail-ops: the MTA-STS rows appear while MTA-STS is on for the domain.
+    const mtaSts = await this.prisma.mtaStsPolicy.findUnique({ where: { domainId: existing.id } });
+    const policy = mtaSts ? mtaStsPolicyText(mtaSts.mode as MtaStsMode, this.dnsHealth.hostname, mtaSts.extraMx) : null;
     const records: DnsRecordDto[] = await this.dnsHealth.check({
       domain: existing.name,
       dkimSelector: key?.selector ?? null,
       dkimPublicKey: key?.publicKey ?? null,
+      mtaStsPolicyId: policy ? mtaStsPolicyId(policy) : null,
     });
     const checkedAt = new Date();
     await this.prisma.dnsCheck.upsert({

@@ -102,15 +102,27 @@ services:
       # private network on behalf of a signed-in mailbox. Caddy refuses those
       # paths from outside.
       REXO_INTERNAL_TOKEN: ${REXO_INTERNAL_TOKEN:?Set REXO_INTERNAL_TOKEN in /opt/rexo/.env}
+      # mail-ops: the Postfix side of reports, held mail and the outbound
+      # relay (deployment/postfix/mailops-agent.py), and the resolver.
+      REXO_MAILOPS_AGENT_URL: http://postfix:8026
+      REXO_RESOLVER_ADDR: ${REXO_RESOLVER_NET:-10.201.53}.53:53
     volumes:
       - dkim:/var/lib/rexo/dkim
       # Mailbox storage usage, written by Dovecot.
       - usage:/var/lib/rexo/usage:ro
+      # mail-ops: maps the API writes for Rspamd (domains that hold spam).
+      - mailops_maps:/var/lib/rexo/mail-ops
     networks:
       rexo: {}
       rspamdctl: {}
       # Only to report whether the virus scanner is up (TCP check on 3310).
       av: {}
+      # mail-ops: DNS health checks go through the local resolver.
+      dns: {}
+    # mail-ops: names that are not containers are looked up by the local
+    # resolver instead of the host's (see the unbound service).
+    dns:
+      - ${REXO_RESOLVER_NET:-10.201.53}.53
     depends_on:
       postgres:
         condition: service_healthy
@@ -240,6 +252,8 @@ services:
       # delivery: Postfix's log file and the delivery agent's read position,
       # so delivery results not yet sent to the API survive a restart.
       - postfix_log:/var/log/rexo-postfix
+      # mail-ops: relay maps and incoming DMARC and TLS reports (root only).
+      - mailops_postfix:/var/lib/rexo/mail-ops
     networks:
       rexo: {}
       # Private link to Dovecot for delivery (LMTP), sign-in checks and the
@@ -248,6 +262,11 @@ services:
         aliases: [postfix-core]
       # Private link to Rspamd's milter (11332). Only Postfix and Rspamd.
       milter: {}
+      # mail-ops: MX and sender-domain lookups through the local resolver.
+      dns: {}
+    # mail-ops: see the unbound service.
+    dns:
+      - ${REXO_RESOLVER_NET:-10.201.53}.53
     # The database must be ready. Dovecot and Rspamd only need to have been
     # started: Postfix answers "try again later" while either is unreachable,
     # so nothing is lost, and one unhealthy mail service does not stop the
@@ -336,9 +355,11 @@ services:
       - ./rspamd/local.d:/etc/rspamd/local.d:ro
       - ./rspamd/override.d:/etc/rspamd/override.d:ro
       - ./rspamd/rspamd.local.lua:/etc/rspamd/rspamd.local.lua:ro
+      # mail-ops: written by the API (domains that hold spam for review).
+      - mailops_maps:/var/lib/rexo/mail-ops:ro
     # Rspamd's workers bind only to the addresses below (override.d), never
     # to its address on rexo_internal, so webmail, admin and Caddy cannot
-    # reach them. rexo_internal is only for Redis and outbound DNS.
+    # reach them. rexo_internal is for Redis and Rspamd's own downloads.
     networks:
       rexo: {}
       milter:
@@ -346,6 +367,11 @@ services:
       rspamdctl:
         aliases: [rspamd-ctl]
       av: {}
+      # mail-ops: blocklist, SPF, DKIM and DMARC lookups go to the local
+      # resolver (see the unbound service and rspamd/local.d/options.inc).
+      dns: {}
+    dns:
+      - ${REXO_RESOLVER_NET:-10.201.53}.53
     depends_on:
       redis:
         condition: service_healthy
@@ -457,6 +483,38 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+
+  # --- mail-ops ---------------------------------------------------------------
+  # Local recursive DNS resolver. DNS blocklists refuse queries that reach
+  # them through big public resolvers (which is what Docker passes queries
+  # to by default, through the host's settings), so without this Rspamd's
+  # blocklist checks silently do nothing. Rspamd, Postfix and the API name
+  # it in their `dns:` setting: Docker's built-in resolver keeps answering
+  # container names and sends every other question here. Nothing else is
+  # on its network, and Unbound refuses addresses outside it.
+  unbound:
+    build:
+      context: ./unbound
+    restart: unless-stopped
+    cap_drop: [NET_RAW]
+    environment:
+      REXO_RESOLVER_NET: ${REXO_RESOLVER_NET:-10.201.53}
+    networks:
+      dns:
+        # A fixed address because the `dns:` setting of the other services
+        # takes an address, not a name. See the dns network below.
+        ipv4_address: ${REXO_RESOLVER_NET:-10.201.53}.53
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    healthcheck:
+      # `localhost` is answered by Unbound itself, so this checks that the
+      # resolver is up without depending on the internet.
+      test: ["CMD-SHELL", "drill @127.0.0.1 localhost A | grep -Eq '^localhost\\.[[:space:]].*[[:space:]]A[[:space:]]+127\\.0\\.0\\.1'"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     logging: *logging
 
 networks:
@@ -491,6 +549,24 @@ networks:
     name: rexo_davauth
     driver: bridge
     internal: true
+  # mail-ops: the resolver's network. The range is fixed so the resolver can
+  # have a fixed address (Docker's `dns:` option needs one). 10.201.53.0/24 is
+  # outside Docker's own default pools (172.17-31.x, 192.168.x), Podman's
+  # (10.88-89.x), Kubernetes' usual ranges (10.42-43.x, 10.96-111.x,
+  # 10.244.x) and the home-router ranges, so it is unlikely to clash. If it
+  # does clash with a network this server can reach, set REXO_RESOLVER_NET
+  # (three numbers, e.g. 10.123.45) in /opt/rexo/.env and run `rexo restart`.
+  # Not internal: the resolver needs the internet to ask other DNS servers.
+  # Dynamic addresses come from the upper half so the resolver's .53 is
+  # never handed to another container.
+  dns:
+    name: rexo_dns
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${REXO_RESOLVER_NET:-10.201.53}.0/24
+          ip_range: ${REXO_RESOLVER_NET:-10.201.53}.128/25
+          gateway: ${REXO_RESOLVER_NET:-10.201.53}.1
 
 volumes:
   pgdata:
@@ -521,3 +597,8 @@ volumes:
   # workspace: everyone's calendars and address books.
   dav:
     name: rexo_dav
+  # mail-ops
+  mailops_maps:
+    name: rexo_mailops_maps
+  mailops_postfix:
+    name: rexo_mailops_postfix

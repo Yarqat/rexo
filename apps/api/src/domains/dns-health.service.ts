@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { Inject, Injectable } from '@nestjs/common';
 import { type AppConfig, CONFIG } from '../config/config';
+import { dmarcReportAddress, suggestedDmarcRecord, tlsReportAddress, tlsRptRecord } from '../mail-ops/mta-sts';
 import { dkimRecordValue } from './dkim.service';
 import { DnsLookupError, DnsResolver, reverseName } from './dns-resolver';
 
@@ -8,9 +9,9 @@ export type DnsStatus = 'ok' | 'missing' | 'mismatch';
 
 export interface DnsRecordResult {
   /** Which check this is. */
-  type: 'MX' | 'SPF' | 'DKIM' | 'DMARC' | 'PTR';
+  type: 'MX' | 'SPF' | 'DKIM' | 'DMARC' | 'PTR' | 'TLS-RPT' | 'MTA-STS' | 'MTA-STS host';
   /** The DNS record type to create at the DNS provider. */
-  recordType: 'MX' | 'TXT' | 'PTR';
+  recordType: 'MX' | 'TXT' | 'PTR' | 'CNAME';
   name: string;
   expected: string;
   found: string[];
@@ -25,6 +26,8 @@ export interface DnsHealthInput {
   domain: string;
   dkimSelector: string | null;
   dkimPublicKey: string | null;
+  /** mail-ops: the MTA-STS policy id when MTA-STS is on for the domain; the two MTA-STS rows are left out otherwise. */
+  mtaStsPolicyId?: string | null;
 }
 
 const LOOKUP_FAILED_HELP =
@@ -68,6 +71,11 @@ export class DnsHealthService {
     @Inject(CONFIG) private readonly config: AppConfig,
   ) {}
 
+  /** This server's host name: the MX target, and the MTA-STS policy's own mx line. */
+  get hostname(): string {
+    return this.config.hostname;
+  }
+
   /** Looks up the TXT challenge. Returns the values found, or a lookup failure. */
   async verificationRecords(domain: string): Promise<{ found: string[]; lookupFailed: boolean }> {
     try {
@@ -89,9 +97,101 @@ export class DnsHealthService {
         name: `${input.dkimSelector ?? 'rexo'}._domainkey.${input.domain}`,
         expected: input.dkimPublicKey ? dkimRecordValue(input.dkimPublicKey) : '',
       }),
-      this.guard(this.dmarc(input.domain), { type: 'DMARC', recordType: 'TXT', name: `_dmarc.${input.domain}`, expected: 'v=DMARC1; p=none' }),
+      this.guard(this.dmarc(input.domain), { type: 'DMARC', recordType: 'TXT', name: `_dmarc.${input.domain}`, expected: suggestedDmarcRecord(input.domain) }),
       this.guard(this.ptr(serverIps), { type: 'PTR', recordType: 'PTR', name: this.config.hostname, expected: this.config.hostname }),
+      // --- mail-ops: TLS reporting always; MTA-STS while it is switched on.
+      this.guard(this.tlsRpt(input.domain), { type: 'TLS-RPT', recordType: 'TXT', name: `_smtp._tls.${input.domain}`, expected: tlsRptRecord(input.domain) }),
+      ...(input.mtaStsPolicyId
+        ? [
+            this.guard(this.mtaStsTxt(input.domain, input.mtaStsPolicyId), {
+              type: 'MTA-STS',
+              recordType: 'TXT',
+              name: `_mta-sts.${input.domain}`,
+              expected: `v=STSv1; id=${input.mtaStsPolicyId}`,
+            }),
+            this.guard(this.mtaStsHost(input.domain, serverIps), {
+              type: 'MTA-STS host',
+              recordType: 'CNAME',
+              name: `mta-sts.${input.domain}`,
+              expected: this.config.hostname,
+            }),
+          ]
+        : []),
     ]);
+  }
+
+  // --- mail-ops ---------------------------------------------------------------
+
+  private async tlsRpt(domain: string): Promise<DnsRecordResult> {
+    const name = `_smtp._tls.${domain}`;
+    const ours = tlsReportAddress(domain);
+    const records = (await this.dns.txt(name)).filter((t) => /^v=tlsrptv1\s*(;|$)/i.test(t.trim()));
+    const base = { type: 'TLS-RPT', recordType: 'TXT', name, expected: tlsRptRecord(domain), found: records, lookupFailed: false } as const;
+    if (records.length === 0) {
+      return {
+        ...base,
+        status: 'missing',
+        help: `Add a TXT record named ${name} with the value shown. Other mail servers then send reports about secure connections to this server, and the Reports page shows them.`,
+      };
+    }
+    if (records.length > 1) {
+      return { ...base, status: 'mismatch', help: `${name} has more than one TLS reporting record. Keep exactly one.` };
+    }
+    const rua = (parseTags(records[0] ?? '').get('rua') ?? '').toLowerCase();
+    if (!rua) {
+      return { ...base, status: 'mismatch', help: `The record at ${name} does not say where to send reports. Use the value shown.` };
+    }
+    return {
+      ...base,
+      status: 'ok',
+      help: rua.includes(ours)
+        ? `TLS reports for ${domain} come to this server and appear on the Reports page.`
+        : `TLS reports for ${domain} are sent elsewhere (${rua}). To see them here, add mailto:${ours} to the rua list.`,
+    };
+  }
+
+  private async mtaStsTxt(domain: string, policyId: string): Promise<DnsRecordResult> {
+    const name = `_mta-sts.${domain}`;
+    const expected = `v=STSv1; id=${policyId}`;
+    const records = (await this.dns.txt(name)).filter((t) => /^v=stsv1\s*(;|$)/i.test(t.trim()));
+    const base = { type: 'MTA-STS', recordType: 'TXT', name, expected, found: records, lookupFailed: false } as const;
+    if (records.length === 0) {
+      return {
+        ...base,
+        status: 'missing',
+        help: `Add a TXT record named ${name} with the value shown. It tells other mail servers that ${domain} publishes an MTA-STS policy.`,
+      };
+    }
+    if (records.length > 1) {
+      return { ...base, status: 'mismatch', help: `${name} has more than one MTA-STS record, so other servers ignore them. Keep exactly one.` };
+    }
+    if ((parseTags(records[0] ?? '').get('id') ?? '') !== policyId) {
+      return {
+        ...base,
+        status: 'mismatch',
+        help: `The policy changed, so the id in ${name} must change too. Replace the record's value with the one shown; other servers only fetch the new policy when the id changes.`,
+      };
+    }
+    return { ...base, status: 'ok', help: `Other mail servers can find the current MTA-STS policy for ${domain}.` };
+  }
+
+  private async mtaStsHost(domain: string, server: { ips: string[]; lookupFailed: boolean }): Promise<DnsRecordResult> {
+    const name = `mta-sts.${domain}`;
+    const host = this.config.hostname;
+    if (server.lookupFailed) throw new DnsLookupError(host, 'timeout');
+    const found = await this.dns.a(name);
+    const base = { type: 'MTA-STS host', recordType: 'CNAME', name, expected: host, found, lookupFailed: false } as const;
+    if (found.length === 0) {
+      return {
+        ...base,
+        status: 'missing',
+        help: `Add a CNAME record named ${name} that points to ${host} (or an A record with this server's address). The policy file is served there, with a certificate this server gets automatically.`,
+      };
+    }
+    if (!found.some((ip) => server.ips.includes(ip))) {
+      return { ...base, status: 'mismatch', help: `${name} points to another server. Point it to ${host} so this server can serve the policy file.` };
+    }
+    return { ...base, status: 'ok', help: `${name} points to this server, which serves the policy file at https://${name}/.well-known/mta-sts.txt.` };
   }
 
   /** A failed lookup for one record must not hide the other four. */
@@ -214,12 +314,12 @@ export class DnsHealthService {
   private async dmarc(domain: string): Promise<DnsRecordResult> {
     const name = `_dmarc.${domain}`;
     const records = (await this.dns.txt(name)).filter((t) => /^v=dmarc1\s*(;|$)/i.test(t.trim()));
-    const base = { type: 'DMARC', recordType: 'TXT', name, expected: 'v=DMARC1; p=none', found: records, lookupFailed: false } as const;
+    const base = { type: 'DMARC', recordType: 'TXT', name, expected: suggestedDmarcRecord(domain), found: records, lookupFailed: false } as const;
     if (records.length === 0) {
       return {
         ...base,
         status: 'missing',
-        help: `Add a TXT record named ${name} with the value shown. It tells other mail servers what to do with mail that claims to be from ${domain} but fails the checks. "p=none" only watches; tighten it to "quarantine" once SPF and DKIM are both passing.`,
+        help: `Add a TXT record named ${name} with the value shown. It tells other mail servers what to do with mail that claims to be from ${domain} but fails the checks, and to send reports to ${dmarcReportAddress(domain)} so you can see them on the Reports page. "p=none" only watches; tighten it to "quarantine" once SPF and DKIM are both passing.`,
       };
     }
     if (records.length > 1) {
@@ -237,13 +337,16 @@ export class DnsHealthService {
         help: `The DMARC record at ${name} has no valid policy. It must contain "p=none", "p=quarantine" or "p=reject".`,
       };
     }
+    const reports = (records[0] ?? '').toLowerCase().includes(dmarcReportAddress(domain))
+      ? ''
+      : ` To see DMARC reports on the Reports page, add "rua=mailto:${dmarcReportAddress(domain)}" to the record.`;
     return {
       ...base,
       status: 'ok',
       help:
-        policy === 'none'
+        (policy === 'none'
           ? `DMARC is watching mail from ${domain} without blocking anything. When SPF and DKIM are both passing, change "p=none" to "p=quarantine" for real protection.`
-          : `Other mail servers are told to ${policy} mail that pretends to be from ${domain}.`,
+          : `Other mail servers are told to ${policy} mail that pretends to be from ${domain}.`) + reports,
     };
   }
 

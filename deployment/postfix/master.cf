@@ -67,3 +67,37 @@ anvil     unix  -       -       n       -       1       anvil
 scache    unix  -       -       n       -       1       scache
 # Writes the log to the container's standard output (maillog_file in main.cf).
 postlog   unix-dgram n  -       n       -       1       postlogd
+
+# --- mail-ops ---------------------------------------------------------------
+
+# DMARC and TLS reports: written to /var/lib/rexo/mail-ops/reports for the
+# API to collect. Runs as its own unprivileged user. $nexthop is the report
+# kind from transport.regexp ("dmarc" or "tlsrpt"). D puts a Delivered-To
+# header with the envelope recipient on top, which tells the API the domain.
+rexo-reports unix -     n       n       -       2       pipe
+  flags=Dq user=rexo-reports argv=/usr/local/bin/rexo-report-spool ${nexthop}
+
+# Outbound relay with STARTTLS. The relay's certificate must be valid for
+# its name: the password is never sent over an unchecked connection.
+# Passwords are looked up by sending domain first, then by relay host
+# (the server-wide relay). The file is root-only; smtp reads it before it
+# gives up root.
+rexo-relay unix -       -       n       -       -       smtp
+  -o syslog_name=postfix/relay-out
+  -o smtp_tls_security_level=secure
+  -o smtp_sasl_auth_enable=yes
+  -o smtp_sasl_password_maps=texthash:/var/lib/rexo/mail-ops/relay/sasl_passwd
+  -o smtp_sasl_security_options=noanonymous
+  -o smtp_sasl_tls_security_options=noanonymous
+  -o smtp_sender_dependent_authentication=yes
+
+# The same, for relays that use TLS from the first byte (usually port 465).
+rexo-relay-tls unix -   -       n       -       -       smtp
+  -o syslog_name=postfix/relay-out-tls
+  -o smtp_tls_wrappermode=yes
+  -o smtp_tls_security_level=secure
+  -o smtp_sasl_auth_enable=yes
+  -o smtp_sasl_password_maps=texthash:/var/lib/rexo/mail-ops/relay/sasl_passwd
+  -o smtp_sasl_security_options=noanonymous
+  -o smtp_sasl_tls_security_options=noanonymous
+  -o smtp_sender_dependent_authentication=yes

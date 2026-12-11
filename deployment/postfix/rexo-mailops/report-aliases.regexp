@@ -1,0 +1,5 @@
+# mail-ops: each report address is an alias of itself. Postfix stops
+# expanding an address that maps to itself, and a match on the full address
+# comes before the @domain catch-all lookup, so reports always reach the
+# rexo-reports pipe even on a domain with a catch-all.
+/^(dmarc-reports|tls-reports)(\+[^@]*)?@([^@]+)$/ ${1}${2}@${3}

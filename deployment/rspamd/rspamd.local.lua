@@ -48,3 +48,77 @@ rspamd_config:register_symbol({
     return false
   end,
 })
+
+-- --- mail-ops: hold spam for review instead of refusing it -------------------
+--
+-- A domain whose administrator chose "hold for review" is listed in
+-- /var/lib/rexo/mail-ops/quarantine-domains.map ("<domain> <organisation id>",
+-- written by the API). Mail for it that would be refused for its spam score
+-- is accepted and put on hold in Postfix instead (the milter "quarantine"
+-- reply is Postfix's HOLD), where an administrator can release or delete it.
+--
+-- Never held, always refused as before:
+--   * viruses, DMARC p=reject failures and anything else that forced its own
+--     result (those set a pre-result, checked below);
+--   * mail sent by a signed-in person;
+--   * a message with any recipient whose domain does not hold, or with
+--     recipients in more than one organisation, so a held message always
+--     belongs to exactly one organisation's administrators.
+
+local rexo_quarantine_domains = rspamd_config:add_map({
+  type = 'map',
+  url = '/var/lib/rexo/mail-ops/quarantine-domains.map',
+  description = 'Rexo: domains that hold spam for review',
+})
+
+rspamd_config:register_symbol({
+  name = 'REXO_QUARANTINE',
+  type = 'postfilter',
+  group = 'rexo',
+  score = 0.0,
+  description = 'Spam for a domain that holds spam for review was held instead of refused',
+  callback = function(task)
+    if not rexo_quarantine_domains then
+      return false
+    end
+    if task:get_user() then
+      return false
+    end
+    if task:has_pre_result() then
+      return false
+    end
+    if task:get_metric_action() ~= 'reject' then
+      return false
+    end
+
+    local rcpts = task:get_recipients('smtp')
+    if not rcpts or #rcpts == 0 then
+      return false
+    end
+    local org
+    for _, rcpt in ipairs(rcpts) do
+      local domain = rcpt.domain and string.lower(rcpt.domain) or nil
+      local owner = domain and rexo_quarantine_domains:get_key(domain) or nil
+      if not owner then
+        return false
+      end
+      if org and org ~= owner then
+        return false
+      end
+      org = owner
+    end
+
+    local score = task:get_metric_score()[1] or 0
+    -- Read by the API when it lists held mail. Any copy of this header that
+    -- arrived with the message is removed first, so a sender cannot fake it.
+    task:set_milter_reply({
+      remove_headers = { ['X-Rexo-Quarantine'] = 0 },
+      add_headers = {
+        ['X-Rexo-Quarantine'] = string.format('score=%.2f; org=%s', score, org),
+      },
+    })
+    rspamd_logger.infox(task, 'held for review (score %s) for organisation %s', score, org)
+    task:set_pre_result('quarantine', 'Held for review by the domain administrator', 'rexo')
+    return true
+  end,
+})

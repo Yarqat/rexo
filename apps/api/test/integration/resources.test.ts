@@ -350,7 +350,7 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
         const res = await owner.get(`/domains/${domain.id}/dns`);
         expect(res.status).toBe(200);
         expect(res.body.checkedAt).toEqual(expect.any(String));
-        expect(res.body.records.map((r: { type: string }) => r.type)).toEqual(['MX', 'SPF', 'DKIM', 'DMARC', 'PTR']);
+        expect(res.body.records.map((r: { type: string }) => r.type)).toEqual(['MX', 'SPF', 'DKIM', 'DMARC', 'PTR', 'TLS-RPT']);
         for (const record of res.body.records) {
           expect(record).toEqual({
             type: expect.any(String),
@@ -369,7 +369,8 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
         expect(byType.SPF).toMatchObject({ name: 'example.org', expected: 'v=spf1 mx ~all' });
         expect(byType.DKIM.name).toBe(`${domain.dkimSelector}._domainkey.example.org`);
         expect(byType.DKIM.expected).toMatch(/^v=DKIM1; k=rsa; p=[A-Za-z0-9+/=]{300,}$/);
-        expect(byType.DMARC).toMatchObject({ name: '_dmarc.example.org', expected: 'v=DMARC1; p=none' });
+        expect(byType.DMARC).toMatchObject({ name: '_dmarc.example.org', expected: 'v=DMARC1; p=none; rua=mailto:dmarc-reports@example.org' });
+        expect(byType['TLS-RPT']).toMatchObject({ name: '_smtp._tls.example.org', expected: 'v=TLSRPTv1; rua=mailto:tls-reports@example.org' });
         expect(byType.PTR).toMatchObject({ name: '25.113.0.203.in-addr.arpa', expected: HOSTNAME });
         expect(byType.PTR.help).toContain(PUBLIC_IP);
       });
@@ -405,8 +406,9 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
         t.dns.txtRecords.set(`${domain.dkimSelector}._domainkey.example.org`, [expected.replace(/(.{120})/g, '$1 ')]);
         t.dns.txtRecords.set('_dmarc.example.org', ['v=DMARC1; p=quarantine; rua=mailto:postmaster@example.org']);
         t.dns.ptrRecords.set(PUBLIC_IP, [HOSTNAME]);
+        t.dns.txtRecords.set('_smtp._tls.example.org', ['v=TLSRPTv1; rua=mailto:tls-reports@example.org']);
         const res = await owner.get(`/domains/${domain.id}/dns`);
-        expect(res.body.records.map((r: { status: string }) => r.status)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok']);
+        expect(res.body.records.map((r: { status: string }) => r.status)).toEqual(['ok', 'ok', 'ok', 'ok', 'ok', 'ok']);
       });
 
       it('keeps the other results when one lookup fails', async () => {
@@ -414,7 +416,7 @@ describe('resources: organisations, domains, mailboxes, aliases, administrators,
         const res = await owner.get(`/domains/${domain.id}/dns`);
         const dmarc = res.body.records.find((r: { type: string }) => r.type === 'DMARC');
         expect(dmarc).toMatchObject({ status: 'missing', lookupFailed: true });
-        expect(res.body.records.filter((r: { status: string }) => r.status === 'ok')).toHaveLength(4);
+        expect(res.body.records.filter((r: { status: string }) => r.status === 'ok')).toHaveLength(5);
         t.dns.failing.clear();
       });
 

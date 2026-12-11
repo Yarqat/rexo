@@ -1006,6 +1006,14 @@ doctor_check_services() {
   fi
 }
 
+# mail-ops: the local DNS resolver Rspamd's blocklist checks depend on.
+doctor_check_mail_ops() {
+  docker_usable || return 0
+  [[ -f "$REXO_SRC_DIR/$REXO_COMPOSE_REL" ]] || return 0
+  rexo_containers_exist || return 0
+  doctor_check_resolver
+}
+
 cmd_doctor() {
   local blockers warnings
   load_redact_values "$REXO_ENV_FILE"
@@ -1025,6 +1033,7 @@ cmd_doctor() {
   fi
   doctor_check_files
   doctor_check_services
+  doctor_check_mail_ops
   print_findings
   print_firewall_advice
   blockers="$(count_findings block)"
