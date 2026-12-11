@@ -13,6 +13,8 @@ export const SERVICE_INFO: Record<string, { label: string; software: string; rol
   dovecot: { label: "Mail storage", software: "Dovecot", role: "Stores mail and serves it to webmail and mail apps." },
   rspamd: { label: "Spam filter", software: "Rspamd", role: "Filters spam and signs outgoing mail." },
   clamav: { label: "Virus scanner", software: "ClamAV", role: "Scans attachments. Optional: it is off unless it was turned on when the server was installed." },
+  // mail-ops
+  resolver: { label: "DNS resolver", software: "Unbound", role: "Looks up names for the spam filter and mail delivery, so spam blocklist checks work." },
 };
 
 /**

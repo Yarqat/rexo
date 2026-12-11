@@ -190,6 +190,7 @@ export interface Http {
   get<T>(path: string, options?: RequestOptions): Promise<T>;
   post<T>(path: string, options?: RequestOptions): Promise<T>;
   patch<T>(path: string, options?: RequestOptions): Promise<T>;
+  put<T>(path: string, options?: RequestOptions): Promise<T>;
   delete<T>(path: string, options?: RequestOptions): Promise<T>;
   put<T>(path: string, options?: RequestOptions): Promise<T>;
   setUnauthorizedHandler(handler: (() => void) | undefined): void;
@@ -256,6 +257,7 @@ export function createHttp(options: HttpOptions): Http {
     get: (path, opts) => request("GET", path, opts),
     post: (path, opts) => request("POST", path, opts),
     patch: (path, opts) => request("PATCH", path, opts),
+    put: (path, opts) => request("PUT", path, opts),
     delete: (path, opts) => request("DELETE", path, opts),
     put: (path, opts) => request("PUT", path, opts),
     setUnauthorizedHandler(handler) {

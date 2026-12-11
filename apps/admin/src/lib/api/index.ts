@@ -9,6 +9,7 @@
  */
 
 import { createHttp, type Http } from "./client";
+import { createMailOpsApi } from "./mail-ops";
 import type {
   Admin,
   AdminCreateInput,
@@ -130,6 +131,7 @@ import type {
 } from "./ai-types";
 
 export * from "./types";
+export * from "./mail-ops";
 export { ApiError, toApiError } from "./client";
 // --- AI drafting ---
 export * from "./ai-types";
@@ -431,6 +433,8 @@ export function createApi(http: Http) {
       /** Counts and token totals for one month (YYYY-MM, default this month). Never any message content. */
       usage: (params: { month?: string; organizationId?: string } = {}) => http.get<AiUsage>("/ai/usage", { query: params }),
     },
+    // mail-ops: relay, per-domain MTA-STS, reports and spam handling, held mail.
+    ...createMailOpsApi(http),
   };
 }
 

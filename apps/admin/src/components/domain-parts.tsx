@@ -189,6 +189,10 @@ const RECORD_INFO: Record<DnsRecord["type"], { title: string; purpose: string }>
   DKIM: { title: "DKIM", purpose: "A signature that lets receivers confirm a message really came from you." },
   DMARC: { title: "DMARC", purpose: "Tells receivers what to do with mail that fails the SPF and DKIM checks." },
   PTR: { title: "Reverse DNS (PTR)", purpose: "Links your server's IP address back to its name. Many receivers reject mail without it." },
+  // mail-ops
+  "TLS-RPT": { title: "TLS reports", purpose: "Asks other mail servers to report problems with secure connections to this server." },
+  "MTA-STS": { title: "MTA-STS", purpose: "Tells other mail servers that this domain publishes a policy requiring secure delivery." },
+  "MTA-STS host": { title: "MTA-STS address", purpose: "The name the MTA-STS policy file is served from. It must point to this server." },
 };
 
 function DnsStatusBadge({ record }: { record: DnsRecord }) {

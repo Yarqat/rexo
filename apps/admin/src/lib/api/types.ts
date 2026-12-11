@@ -231,13 +231,14 @@ export interface DomainVerifyResult extends Domain {
   message: string;
 }
 
-export type DnsCheck = "MX" | "SPF" | "DKIM" | "DMARC" | "PTR";
+/** TLS-RPT is always checked; MTA-STS and MTA-STS host only while MTA-STS is on for the domain. */
+export type DnsCheck = "MX" | "SPF" | "DKIM" | "DMARC" | "PTR" | "TLS-RPT" | "MTA-STS" | "MTA-STS host";
 export type DnsStatus = "ok" | "missing" | "mismatch";
 
 export interface DnsRecord {
   type: DnsCheck;
   /** The kind of DNS record to create. */
-  recordType: "MX" | "TXT" | "PTR";
+  recordType: "MX" | "TXT" | "PTR" | "CNAME";
   name: string;
   expected: string;
   found: string[];
@@ -404,7 +405,7 @@ export type ServiceState = "up" | "down";
 export type ServiceRunState = "up" | "down" | "disabled";
 
 export interface ServiceStatus {
-  /** postgres, redis, postfix, dovecot, rspamd or clamav. */
+  /** postgres, redis, postfix, dovecot, rspamd, clamav, and resolver when the server has the local DNS resolver. */
   name: string;
   /** Kept for older clients: a switched-off service also reads "down" here. Use `state`. */
   status: ServiceState;

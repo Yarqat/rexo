@@ -14,11 +14,13 @@ import {
   HeartPulse,
   Inbox,
   KeyRound,
+  Forward,
   LayoutDashboard,
   Mails,
   MailSearch,
   ScrollText,
   Send,
+  ShieldAlert,
   ShieldCheck,
   Users,
   UsersRound,
@@ -63,6 +65,8 @@ export const NAV: NavSection[] = [
       { id: "delivery", href: "/delivery", label: "Message trace", icon: MailSearch, requires: "mail" },
       // --- AI drafting ---
       { id: "ai", href: "/ai", label: "AI drafting", icon: Sparkles, requires: "mail" },
+      // mail-ops
+      { id: "held-mail", href: "/held-mail", label: "Held mail", icon: ShieldAlert, requires: "mail" },
     ],
   },
   {
@@ -72,6 +76,8 @@ export const NAV: NavSection[] = [
       { id: "organizations", href: "/organizations", label: "Organisations", icon: Building2, requires: "organizations" },
       { id: "queue", href: "/queue", label: "Mail queue", icon: Send, requires: "queue" },
       { id: "services", href: "/services", label: "Services", icon: HeartPulse, requires: "services" },
+      // mail-ops
+      { id: "relay", href: "/relay", label: "Outbound relay", icon: Forward, requires: "relay" },
     ],
   },
   {

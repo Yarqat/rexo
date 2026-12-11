@@ -437,6 +437,10 @@ export async function startStack(options = {}) {
         REXO_RATE_LIMIT_TOKEN_PER_MINUTE: "100000",
         REXO_RATE_LIMIT_AUTH_PER_MINUTE: "100000",
         REXO_LOGIN_MAX_FAILURES: "100",
+        // mail-ops: no Postfix here, so the mail-ops agent is a closed port;
+        // the held-mail domain list goes to the temp directory.
+        REXO_MAILOPS_AGENT_URL: "http://127.0.0.1:1",
+        REXO_MAILOPS_DIR: path.join(root, "mail-ops"),
       },
     });
     const serverProcess = server;

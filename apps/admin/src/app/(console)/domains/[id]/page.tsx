@@ -8,6 +8,8 @@ import { useMe } from "@/components/auth";
 import { ConfirmDialog } from "@/components/dialog";
 import { DnsPanel, DomainStatusBadge, VerifyPanel, isCorrect } from "@/components/domain-parts";
 import { MailboxesPanel } from "@/components/mailboxes";
+import { DomainRelayCard, MtaStsCard, SpamPolicyCard } from "@/components/mail-ops/domain-cards";
+import { ReportsPanel } from "@/components/mail-ops/reports";
 import { useScope } from "@/components/shell";
 import { DetailView } from "@/components/states";
 import { useToast } from "@/components/toast";
@@ -31,13 +33,14 @@ import { useAction, useQuery } from "@/lib/hooks";
 import { can } from "@/lib/permissions";
 import { checkQuotaMb } from "@/lib/validate";
 
-type TabId = "overview" | "dns" | "mailboxes" | "aliases" | "settings";
+type TabId = "overview" | "dns" | "mailboxes" | "aliases" | "reports" | "settings";
 
 const TAB_LABEL: Record<TabId, string> = {
   overview: "Overview",
   dns: "DNS records",
   mailboxes: "Mailboxes",
   aliases: "Aliases",
+  reports: "Reports",
   settings: "Settings",
 };
 
@@ -215,7 +218,9 @@ function DomainDetail({ domain, reload }: { domain: Domain; reload: () => void }
   const me = useMe();
   const { orgName, reloadOrganizations } = useScope();
   const canManage = can(me.roles, "domains.manage");
-  const tabs: TabId[] = canManage ? ["overview", "dns", "mailboxes", "aliases", "settings"] : ["overview", "dns", "mailboxes", "aliases"];
+  const tabs: TabId[] = canManage
+    ? ["overview", "dns", "mailboxes", "aliases", "reports", "settings"]
+    : ["overview", "dns", "mailboxes", "aliases", "reports"];
 
   // The open tab is kept in the address (#dns) so links and reloads return to it.
   const [tab, setTabState] = useState<TabId>(() => {
@@ -306,11 +311,13 @@ function DomainDetail({ domain, reload }: { domain: Domain; reload: () => void }
             ) : null}
             {/* A new key means a new expected record, so start the check again. */}
             <DnsPanel key={rotation?.selector ?? "current"} domainId={domain.id} />
+            <MtaStsCard domain={domain} canEdit={canManage} />
           </>
         ) : null}
 
         {tab === "mailboxes" ? <MailboxesPanel domain={domain} /> : null}
         {tab === "aliases" ? <AliasesPanel domain={domain} /> : null}
+        {tab === "reports" ? <ReportsPanel domain={domain} /> : null}
 
         {tab === "settings" && canManage ? (
           <>
@@ -323,6 +330,9 @@ function DomainDetail({ domain, reload }: { domain: Domain; reload: () => void }
               <CardHeader title="Catch-all" />
               <CatchAllSwitch domain={domain} onSaved={reload} />
             </Card>
+
+            <SpamPolicyCard domain={domain} />
+            <DomainRelayCard domain={domain} canEdit={canManage} />
 
             <Card>
               <CardHeader

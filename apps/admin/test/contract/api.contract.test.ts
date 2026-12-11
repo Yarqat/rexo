@@ -412,8 +412,8 @@ describe("admin panel client against the real API", () => {
       const before = await owner.api.domains.dns(domain.id);
       expectShape(before, ["records", "checkedAt"]);
       expect(before.checkedAt).toMatch(ISO);
-      expect(before.records.map((r) => r.type)).toEqual(["MX", "SPF", "DKIM", "DMARC", "PTR"]);
-      expect(before.records.map((r) => r.recordType)).toEqual(["MX", "TXT", "TXT", "TXT", "PTR"]);
+      expect(before.records.map((r) => r.type)).toEqual(["MX", "SPF", "DKIM", "DMARC", "PTR", "TLS-RPT"]);
+      expect(before.records.map((r) => r.recordType)).toEqual(["MX", "TXT", "TXT", "TXT", "PTR", "TXT"]);
       for (const record of before.records) {
         expectShape(record, ["type", "recordType", "name", "expected", "found", "status", "help", "lookupFailed"]);
         expect(record).toMatchObject({ status: "missing", found: [], lookupFailed: false });
@@ -431,6 +431,7 @@ describe("admin panel client against the real API", () => {
       stack.dns.setTxt(byType.DKIM.name, [byType.DKIM.expected]);
       stack.dns.setTxt(byType.DMARC.name, [byType.DMARC.expected]);
       stack.dns.setPtr(stack.publicIp, [stack.hostname]);
+      stack.dns.setTxt(byType["TLS-RPT"].name, [byType["TLS-RPT"].expected]);
 
       const after = await owner.api.domains.dns(domain.id);
       expect(after.records.map((r) => [r.type, r.status, r.lookupFailed])).toEqual([
@@ -439,6 +440,7 @@ describe("admin panel client against the real API", () => {
         ["DKIM", "ok", false],
         ["DMARC", "ok", false],
         ["PTR", "ok", false],
+        ["TLS-RPT", "ok", false],
       ]);
       // Correct records still come with a sentence, and with what was found.
       for (const record of after.records) {
@@ -458,7 +460,7 @@ describe("admin panel client against the real API", () => {
         // What to publish is still shown.
         expect(byType[type].expected).toMatch(/\S/);
       }
-      for (const type of ["DKIM", "DMARC", "PTR"]) expect(byType[type]).toMatchObject({ status: "ok", lookupFailed: false });
+      for (const type of ["DKIM", "DMARC", "PTR", "TLS-RPT"]) expect(byType[type]).toMatchObject({ status: "ok", lookupFailed: false });
       stack.dns.recover("example.org");
       expect((await owner.api.domains.dns(domain.id)).records.every((r) => r.status === "ok" && !r.lookupFailed)).toBe(true);
     });
