@@ -242,11 +242,11 @@ describe('forwarding to other servers', () => {
   describe('sender rewriting for forwarded mail', () => {
     const rewritten = async (sender: string): Promise<boolean> => {
       const script = await readFile(path.join(__dirname, '../../../../deployment/postfix/entrypoint.sh'), 'utf8');
-      const match = /write_map srs-forward "(.+)"$/m.exec(script);
-      expect(match, 'the srs-forward query in entrypoint.sh').toBeTruthy();
+      const template = /write_map srs-forward "(.+)"$/m.exec(script)?.[1];
+      if (!template) throw new Error('the srs-forward query is missing from entrypoint.sh');
       const at = sender.lastIndexOf('@');
       // Postfix quotes the values for SQL; these test addresses need none.
-      const query = match![1]
+      const query = template
         .replaceAll('${srs_host}', HOSTNAME)
         .replaceAll('%u', sender.slice(0, at))
         .replaceAll('%d', sender.slice(at + 1))

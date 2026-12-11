@@ -104,7 +104,7 @@ function filteredLookup(allow: (address: string) => boolean) {
  */
 export function guardedFetch(allow: (address: string) => boolean): typeof fetch {
   let agent: Agent | null = null;
-  return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+  return async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = new URL(typeof input === 'string' || input instanceof URL ? input.toString() : input.url);
     const host = url.hostname.replace(/^\[|\]$/g, '');
     if (isIP(host) && !allow(host)) throw new TypeError('fetch failed', { cause: new BlockedAddressError(host) });
@@ -115,7 +115,7 @@ export function guardedFetch(allow: (address: string) => boolean): typeof fetch 
       redirect: 'manual',
       dispatcher: agent,
     })) as unknown as Response;
-  }) as typeof fetch;
+  };
 }
 
 /** A fetch that refuses private addresses, for SDK clients of organisation-owned providers. */
