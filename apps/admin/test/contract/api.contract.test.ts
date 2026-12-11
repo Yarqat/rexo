@@ -13,6 +13,8 @@
  * services, audit log, statistics, clean-up.
  */
 import { createHmac } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApi, type Api } from "../../src/lib/api";
 import { ApiError, createHttp } from "../../src/lib/api/client";
@@ -135,6 +137,24 @@ const MEMBER = ["mailboxId", "address", "displayName", "rights", "createdAt", "u
 const DELEGATE = ["mailboxId", "address", "displayName", "read", "sendOnBehalf", "createdAt", "updatedAt"];
 const GROUP = ["id", "domainId", "organizationId", "address", "localPart", "name", "senderPolicy", "moderated", "memberCount", "createdAt", "updatedAt"];
 const GROUP_DETAIL = [...GROUP, "members", "allowedSenders", "moderators"];
+// --- AI drafting ---
+const AI_PROVIDER = ["id", "organizationId", "kind", "name", "baseUrl", "keySet", "keyLast4", "selfHosted", "canManage", "domainsUsing", "createdAt", "updatedAt"];
+const AI_DOMAIN = [
+  "domainId",
+  "domainName",
+  "organizationId",
+  "enabled",
+  "providerId",
+  "provider",
+  "model",
+  "learnFromSent",
+  "learnFromSentCount",
+  "tone",
+  "signature",
+  "counts",
+  "canManage",
+  "updatedAt",
+];
 
 /** RFC 6238 (SHA-1, 6 digits, 30 seconds), to play the part of an authenticator app. */
 function totp(secret: string, at = Date.now()): string {
@@ -1538,6 +1558,163 @@ describe("admin panel client against the real API", () => {
       expect(renamed.name).toBe("Directory");
       expect((await owner.api.sso.providers()).items.map((p) => p.id)).toEqual([provider.id]);
       expect(await owner.api.sso.removeProvider(provider.id)).toEqual({ ok: true });
+    });
+  });
+
+  // --- AI drafting ---
+  describe("AI drafting", () => {
+    const KEY = "sk-contract-key-0123456789-LAST";
+    let stub: Server;
+    let stubUrl = "";
+    let providerId = "";
+
+    beforeAll(async () => {
+      // Stands in for a self-hosted OpenAI-compatible server; no real provider is ever called.
+      stub = createServer((req, res) => {
+        res.setHeader("content-type", "application/json");
+        if (req.headers.authorization !== `Bearer ${KEY}`) {
+          res.statusCode = 401;
+          res.end(JSON.stringify({ error: { message: "bad key" } }));
+          return;
+        }
+        if (req.url === "/v1/models") {
+          res.end(JSON.stringify({ object: "list", data: [{ id: "llama3.1:8b" }, { id: "qwen3:8b" }] }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end("{}");
+      });
+      await new Promise<void>((resolve) => stub.listen(0, "127.0.0.1", resolve));
+      stubUrl = `http://127.0.0.1:${(stub.address() as AddressInfo).port}/v1`;
+    });
+    afterAll(async () => {
+      if (!stub) return;
+      stub.closeAllConnections();
+      await new Promise<void>((resolve) => stub.close(() => resolve()));
+    });
+
+    it("lists the supported providers with suggestions", async () => {
+      const catalog = await owner.api.ai.catalog();
+      expectShape(catalog, ["items"]);
+      expect(catalog.items).toHaveLength(11);
+      for (const item of catalog.items) {
+        expectShape(item, ["kind", "label", "needsBaseUrl", "needsKey", "listsModels", "selfHosted", "suggestions", "docsUrl", "baseUrlHelp", "modelHelp"]);
+      }
+      expect(catalog.items.find((i) => i.kind === "anthropic")?.suggestions[0]).toBe("claude-opus-5-5");
+    });
+
+    it("adds a provider whose key is never returned, tests it and lists its models", async () => {
+      const provider = await owner.api.ai.providers.create({ kind: "openai_compatible", name: "Office server", apiKey: KEY, baseUrl: stubUrl });
+      expectShape(provider, AI_PROVIDER);
+      expect(provider).toMatchObject({ organizationId: null, keySet: true, keyLast4: "LAST", canManage: true, selfHosted: true, domainsUsing: 0 });
+      expect(JSON.stringify(provider)).not.toContain(KEY);
+      providerId = provider.id;
+
+      const list = await owner.api.ai.providers.list();
+      expectShape(list, ["items"]);
+      expect(list.items.map((p) => p.id)).toEqual([providerId]);
+
+      const test = await owner.api.ai.providers.test(providerId);
+      expectShape(test, ["ok", "code", "message", "models"]);
+      expect(test).toMatchObject({ ok: true, code: null, models: ["llama3.1:8b", "qwen3:8b"] });
+
+      const models = await owner.api.ai.providers.models(providerId);
+      expectShape(models, ["live", "models", "suggestions", "message"]);
+      expect(models).toMatchObject({ live: true, models: ["llama3.1:8b", "qwen3:8b"], message: null });
+
+      const changed = await owner.api.ai.providers.update(providerId, { apiKey: "sk-wrong-key-0000" });
+      expect(changed.keyLast4).toBe("0000");
+      expect(await owner.api.ai.providers.test(providerId)).toMatchObject({ ok: false, code: "bad_key" });
+      await owner.api.ai.providers.update(providerId, { apiKey: KEY });
+
+      const refused = await failure(owner.api.ai.providers.create({ kind: "openai", name: "No key" }));
+      expect(refused.status).toBe(400);
+      expect(refused.fields.apiKey).toMatch(/\S/);
+    });
+
+    it("switches a domain on with a provider and model, and keeps tone, saved answers and examples", async () => {
+      const off = await owner.api.ai.domains.get(domain.id);
+      expectShape(off, AI_DOMAIN);
+      expect(off).toMatchObject({ enabled: false, providerId: null, provider: null, updatedAt: null, canManage: true });
+
+      const noModel = await failure(owner.api.ai.domains.update(domain.id, { enabled: true, providerId }));
+      expect(noModel.fields.model).toMatch(/\S/);
+
+      const on = await owner.api.ai.domains.update(domain.id, { enabled: true, providerId, model: "llama3.1:8b", tone: "Warm and brief.", signature: "Best,\nThe team" });
+      expectShape(on, AI_DOMAIN);
+      expectShape(on.provider, ["id", "name", "kind", "label", "selfHosted"]);
+      expect(on).toMatchObject({ enabled: true, model: "llama3.1:8b", tone: "Warm and brief.", learnFromSent: false, learnFromSentCount: 10 });
+
+      const page = await owner.api.ai.domains.list({ pageSize: 100 });
+      expectPage(page);
+      expect(page.items.map((d) => [d.domainName, d.enabled])).toEqual([["example.org", true]]);
+
+      const answer = await owner.api.ai.savedAnswers.create(domain.id, { title: "Opening hours", body: "Monday to Friday, 9 to 5." });
+      expectShape(answer, ["id", "domainId", "title", "body", "createdAt", "updatedAt"]);
+      expect((await owner.api.ai.savedAnswers.update(answer.id, { body: "Monday to Friday, 9 to 6." })).body).toBe("Monday to Friday, 9 to 6.");
+      expect((await owner.api.ai.savedAnswers.list(domain.id)).items).toHaveLength(1);
+
+      const example = await owner.api.ai.examples.create(domain.id, { incoming: "Do you ship abroad?", reply: "Yes, to most countries." });
+      expectShape(example, ["id", "domainId", "incoming", "reply", "createdAt", "updatedAt"]);
+      expect((await owner.api.ai.examples.update(example.id, { reply: "Yes, to most of Europe." })).reply).toBe("Yes, to most of Europe.");
+      expect(await owner.api.ai.examples.remove(example.id)).toEqual({ ok: true });
+      expect((await owner.api.ai.domains.get(domain.id)).counts).toEqual({ savedAnswers: 1, examples: 0 });
+    });
+
+    it("keeps an organisation administrator to their own organisation's settings", async () => {
+      const priya = browser(stack);
+      await priya.api.auth.login({ email: ORG_ADMIN.email, password: ORG_ADMIN.password });
+      const seen = await priya.api.ai.providers.list();
+      expect(seen.items.find((p) => p.id === providerId)).toMatchObject({ canManage: false, keyLast4: null, baseUrl: null });
+      expect((await failure(priya.api.ai.providers.update(providerId, { name: "Mine" }))).status).toBe(404);
+      const own = await priya.api.ai.providers.create({ kind: "anthropic", name: "Our Claude", apiKey: "sk-ant-contract-9999" });
+      expect(own.organizationId).toBe(firstOrg.id);
+      const local = await failure(priya.api.ai.providers.create({ kind: "openai_compatible", name: "Local", baseUrl: stubUrl }));
+      expect(local.fields.baseUrl).toMatch(/\S/);
+      expect((await failure(priya.api.ai.limits.setDefault({ monthlyRequests: 1 }))).status).toBe(403);
+      expect(await priya.api.ai.providers.remove(own.id)).toEqual({ ok: true });
+    });
+
+    it("reports limits and usage, and the owner changes limits", async () => {
+      const limits = await owner.api.ai.limits.get();
+      expectShape(limits, ["default", "organizations"]);
+      expectShape(limits.default, ["monthlyRequests", "monthlyTokens"]);
+      for (const org of limits.organizations) expectShape(org, ["organizationId", "organizationName", "monthlyRequests", "monthlyTokens", "usesDefault"]);
+
+      const changed = await owner.api.ai.limits.setForOrganization(firstOrg.id, { monthlyRequests: 50, monthlyTokens: null });
+      expect(changed.organizations.find((o) => o.organizationId === firstOrg.id)).toMatchObject({ monthlyRequests: 50, monthlyTokens: null, usesDefault: false });
+      const back = await owner.api.ai.limits.setForOrganization(firstOrg.id, { useDefault: true });
+      expect(back.organizations.find((o) => o.organizationId === firstOrg.id)?.usesDefault).toBe(true);
+      expect((await owner.api.ai.limits.setDefault({ monthlyTokens: 3_000_000 })).default.monthlyTokens).toBe(3_000_000);
+
+      const usage = await owner.api.ai.usage();
+      expectShape(usage, ["month", "organizations"]);
+      expect(usage.month).toMatch(/^\d{4}-\d{2}$/);
+      const first = usage.organizations.find((o) => o.organizationId === firstOrg.id);
+      expectShape(first, ["organizationId", "organizationName", "limits", "totals", "domains"]);
+      expectShape(first?.totals, ["requests", "failedRequests", "inputTokens", "outputTokens"]);
+      expect(first?.totals.requests).toBe(0);
+      expect((await failure(owner.api.ai.usage({ month: "2026-13" }))).status).toBe(400);
+    });
+
+    it("switches AI off on the domain when its provider is deleted, and audits every change", async () => {
+      expect(await owner.api.ai.providers.remove(providerId)).toEqual({ ok: true });
+      expect(await owner.api.ai.domains.get(domain.id)).toMatchObject({ enabled: false, providerId: null });
+      const audit = await owner.api.audit({ action: "ai.*", pageSize: 100 });
+      expect(new Set(audit.items.map((e) => e.action))).toEqual(
+        new Set([
+          "ai.provider.create",
+          "ai.provider.update",
+          "ai.provider.delete",
+          "ai.domain.update",
+          "ai.saved_answer.create",
+          "ai.saved_answer.update",
+          "ai.example.create",
+          "ai.example.update",
+          "ai.example.delete",
+          "ai.limits.update",
+        ]),
+      );
     });
   });
 

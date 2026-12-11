@@ -111,9 +111,28 @@ import type {
   WebhookTestResult,
   WebhookUpdateInput,
 } from "./types";
+// --- AI drafting ---
+import type {
+  AiCatalogItem,
+  AiDomain,
+  AiDomainListParams,
+  AiDomainUpdateInput,
+  AiLimits,
+  AiLimitsInput,
+  AiModelList,
+  AiProvider,
+  AiProviderCreateInput,
+  AiProviderUpdateInput,
+  AiTestResult,
+  AiUsage,
+  ExampleReply,
+  SavedAnswer,
+} from "./ai-types";
 
 export * from "./types";
 export { ApiError, toApiError } from "./client";
+// --- AI drafting ---
+export * from "./ai-types";
 
 const id = (value: string) => encodeURIComponent(value);
 
@@ -363,6 +382,54 @@ export function createApi(http: Http) {
       testProvider: (providerId: string) => http.post<SsoTestResult>(`/sso/providers/${id(providerId)}/test`, { body: {} }),
       settings: () => http.get<SsoSettings>("/sso/settings"),
       updateSettings: (input: SsoSettingsInput) => http.patch<SsoSettings>("/sso/settings", { body: input }),
+    },
+
+    // --- AI drafting ---
+    ai: {
+      catalog: () => http.get<{ items: AiCatalogItem[] }>("/ai/catalog"),
+      providers: {
+        /** Server-wide providers and the caller's organisations' own; with `organizationId`, the ones that organisation can use. */
+        list: (params: { organizationId?: string } = {}) => http.get<{ items: AiProvider[] }>("/ai/providers", { query: params }),
+        create: (input: AiProviderCreateInput) => http.post<AiProvider>("/ai/providers", { body: input }),
+        update: (providerId: string, input: AiProviderUpdateInput) => http.patch<AiProvider>(`/ai/providers/${id(providerId)}`, { body: input }),
+        /** Switches AI off on every domain that used it. */
+        remove: (providerId: string) => http.delete<Ok>(`/ai/providers/${id(providerId)}`),
+        /** Always resolves; read `ok`. `model` is needed only for providers without a model list (Azure). */
+        test: (providerId: string, model?: string) =>
+          http.post<AiTestResult>(`/ai/providers/${id(providerId)}/test`, { body: model ? { model } : {} }),
+        models: (providerId: string) => http.get<AiModelList>(`/ai/providers/${id(providerId)}/models`),
+      },
+      domains: {
+        list: (params?: AiDomainListParams) => http.get<Paged<AiDomain>>("/ai/domains", { query: params }),
+        get: (domainId: string) => http.get<AiDomain>(`/ai/domains/${id(domainId)}`),
+        update: (domainId: string, input: AiDomainUpdateInput) => http.patch<AiDomain>(`/ai/domains/${id(domainId)}`, { body: input }),
+      },
+      savedAnswers: {
+        list: (domainId: string) => http.get<{ items: SavedAnswer[] }>(`/ai/domains/${id(domainId)}/saved-answers`),
+        create: (domainId: string, input: { title: string; body: string }) =>
+          http.post<SavedAnswer>(`/ai/domains/${id(domainId)}/saved-answers`, { body: input }),
+        update: (answerId: string, input: { title?: string; body?: string }) =>
+          http.patch<SavedAnswer>(`/ai/saved-answers/${id(answerId)}`, { body: input }),
+        remove: (answerId: string) => http.delete<Ok>(`/ai/saved-answers/${id(answerId)}`),
+      },
+      examples: {
+        list: (domainId: string) => http.get<{ items: ExampleReply[] }>(`/ai/domains/${id(domainId)}/examples`),
+        create: (domainId: string, input: { incoming?: string; reply: string }) =>
+          http.post<ExampleReply>(`/ai/domains/${id(domainId)}/examples`, { body: input }),
+        update: (exampleId: string, input: { incoming?: string; reply?: string }) =>
+          http.patch<ExampleReply>(`/ai/examples/${id(exampleId)}`, { body: input }),
+        remove: (exampleId: string) => http.delete<Ok>(`/ai/examples/${id(exampleId)}`),
+      },
+      limits: {
+        get: () => http.get<AiLimits>("/ai/limits"),
+        /** Owner only. */
+        setDefault: (input: AiLimitsInput) => http.put<AiLimits>("/ai/limits/default", { body: input }),
+        /** Owner only. `useDefault` forgets the organisation's own limits. */
+        setForOrganization: (organizationId: string, input: AiLimitsInput & { useDefault?: boolean }) =>
+          http.put<AiLimits>(`/ai/limits/organizations/${id(organizationId)}`, { body: input }),
+      },
+      /** Counts and token totals for one month (YYYY-MM, default this month). Never any message content. */
+      usage: (params: { month?: string; organizationId?: string } = {}) => http.get<AiUsage>("/ai/usage", { query: params }),
     },
   };
 }

@@ -23,6 +23,8 @@ import {
   Users,
   UsersRound,
   Webhook,
+  // --- AI drafting ---
+  Sparkles,
   type LucideIcon,
 } from "lucide-react";
 import type { RoleGrant } from "./api/types";
@@ -59,6 +61,8 @@ export const NAV: NavSection[] = [
       { id: "groups", href: "/groups", label: "Groups", icon: UsersRound, requires: "mail" },
       // delivery
       { id: "delivery", href: "/delivery", label: "Message trace", icon: MailSearch, requires: "mail" },
+      // --- AI drafting ---
+      { id: "ai", href: "/ai", label: "AI drafting", icon: Sparkles, requires: "mail" },
     ],
   },
   {
