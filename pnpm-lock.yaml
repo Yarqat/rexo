@@ -10,6 +10,9 @@ importers:
 
   apps/admin:
     dependencies:
+      '@simplewebauthn/browser':
+        specifier: 14.2.0
+        version: 14.2.0
       lucide-react:
         specifier: ^1.89.0
         version: 1.89.0(@types/react@19.3.3)(react@19.3.1)
@@ -162,6 +165,9 @@ importers:
 
   apps/webmail:
     dependencies:
+      '@simplewebauthn/browser':
+        specifier: 14.2.0
+        version: 14.2.0
       htmlparser2:
         specifier: ^12.0.0
         version: 12.0.0
@@ -1809,6 +1815,9 @@ packages:
 
   '@scarf/scarf@1.4.0':
     resolution: {integrity: sha512-xxeapPiUXdZAE3che6f3xogoJPeZgig6omHEy1rIY5WVsB3H2BHNnZH+gHG6x91SCWyQCzWGsuL2Hh3ClO5/qQ==}
+
+  '@simplewebauthn/browser@14.2.0':
+    resolution: {integrity: sha512-NQlI3PqGBCJ6HN/VdEltGWr4fqPawbDftgULgMJKd9H84rcJ/I7u11zXjCz7hBHf3/RlhOhXIeuPJo7jbJhu7w==}
 
   '@simplewebauthn/server@14.2.0':
     resolution: {integrity: sha512-PxdSgEtVECr8UVuPMuH5h8dfbywrd8uw+daU/q8mx/Aoxr2dLmd/PIIuXmf9t4gKBKlDn6hX4DfsBTsVF03AjQ==}
@@ -6527,6 +6536,8 @@ snapshots:
   '@rtsao/scc@1.1.0': {}
 
   '@scarf/scarf@1.4.0': {}
+
+  '@simplewebauthn/browser@14.2.0': {}
 
   '@simplewebauthn/server@14.2.0':
     dependencies:
