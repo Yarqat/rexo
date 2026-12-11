@@ -3,15 +3,19 @@ import { Suspense } from "react";
 import { MailApp } from "@/components/mail-app";
 import { currentSession } from "@/lib/server/http";
 
-export default async function Page() {
-  let signedIn = false;
+async function isSignedIn(): Promise<boolean> {
+  // The development preview answers mail requests in the browser and has no session to check.
+  if (process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_WEBMAIL_PREVIEW === "1") return true;
   try {
-    signedIn = (await currentSession()) !== null;
+    return (await currentSession()) !== null;
   } catch {
     // Redis is away: the app shell loads and shows its own "could not reach the server" state.
-    signedIn = true;
+    return true;
   }
-  if (!signedIn) redirect("/login");
+}
+
+export default async function Page() {
+  if (!(await isSignedIn())) redirect("/login");
   return (
     <Suspense fallback={null}>
       <MailApp />
