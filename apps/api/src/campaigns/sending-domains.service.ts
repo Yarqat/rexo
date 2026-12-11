@@ -181,7 +181,8 @@ export class SendingDomainsService {
       return row;
     });
     await this.support.dkim.syncFilesQuietly();
-    return this.toDto(created);
+    // A first check fills in every record to publish, with its expected value.
+    return this.checkDns(actor, created.id).catch(() => this.toDto(created));
   }
 
   async update(actor: Actor, id: string, dto: UpdateSendingDomainDto, ctx: RequestContext): Promise<SendingDomainDto> {

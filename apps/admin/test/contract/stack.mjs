@@ -274,7 +274,8 @@ export class FakeQueueAgent {
  */
 
 /**
- * @param {{ port?: number, cookieSecure?: boolean }} [options]
+ * @param {{ port?: number, cookieSecure?: boolean, env?: Record<string, string> }} [options]
+ *   `env` adds or overrides API settings (campaigns: the SMTP listener and verification service addresses).
  * @returns {Promise<Stack>}
  */
 export async function startStack(options = {}) {
@@ -441,6 +442,7 @@ export async function startStack(options = {}) {
         // the held-mail domain list goes to the temp directory.
         REXO_MAILOPS_AGENT_URL: "http://127.0.0.1:1",
         REXO_MAILOPS_DIR: path.join(root, "mail-ops"),
+        ...(options.env ?? {}),
       },
     });
     const serverProcess = server;

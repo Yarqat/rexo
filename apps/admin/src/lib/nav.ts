@@ -9,6 +9,13 @@
 import {
   AtSign,
   FingerprintPattern,
+  // campaigns
+  BadgeCheck,
+  Ban,
+  FileText,
+  ListChecks,
+  Megaphone,
+  Rocket,
   Building2,
   Globe,
   HeartPulse,
@@ -93,6 +100,19 @@ export const NAV: NavSection[] = [
     ],
   },
   { id: "account", label: "You", items: [{ id: "account", href: "/account", label: "Account security", icon: ShieldCheck }] },
+  // campaigns
+  {
+    id: "campaigns",
+    label: "Campaigns",
+    items: [
+      { id: "campaigns", href: "/campaigns/mailings", label: "Campaigns", icon: Megaphone, requires: "campaigns" },
+      { id: "campaign-lists", href: "/campaigns/lists", label: "Lists", icon: ListChecks, requires: "campaigns" },
+      { id: "campaign-templates", href: "/campaigns/templates", label: "Templates", icon: FileText, requires: "campaigns" },
+      { id: "sending-domains", href: "/campaigns/sending-domains", label: "Sending domains", icon: Rocket, requires: "campaigns" },
+      { id: "campaign-suppressions", href: "/campaigns/suppressions", label: "Suppression list", icon: Ban, requires: "campaigns" },
+      { id: "campaign-verification", href: "/campaigns/verification", label: "Address checking", icon: BadgeCheck, requires: "campaigns" },
+    ],
+  },
 ];
 
 /** The menu for these roles, with empty sections removed. */

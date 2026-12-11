@@ -10,6 +10,8 @@
 
 import { createHttp, type Http } from "./client";
 import { createMailOpsApi } from "./mail-ops";
+// campaigns
+import { createCampaignsApi } from "./campaigns";
 import type {
   Admin,
   AdminCreateInput,
@@ -134,6 +136,8 @@ import type {
 
 export * from "./types";
 export * from "./mail-ops";
+// campaigns
+export * from "./campaigns-types";
 export { ApiError, toApiError } from "./client";
 // --- AI drafting ---
 export * from "./ai-types";
@@ -443,6 +447,8 @@ export function createApi(http: Http) {
     },
     // mail-ops: relay, per-domain MTA-STS, reports and spam handling, held mail.
     ...createMailOpsApi(http),
+    // campaigns: lists, subscribers, sending domains, campaigns, verification (./campaigns.ts)
+    campaigns: createCampaignsApi(http),
   };
 }
 

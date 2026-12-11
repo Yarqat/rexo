@@ -18,13 +18,15 @@ export type Capability =
   // identity
   | "webhooks" // owner: server-wide and every organisation; org_admin: their organisations
   | "sso" // owner only
-  | "relay"; // mail-ops: the server-wide outbound relay
+  | "relay" // mail-ops: the server-wide outbound relay
+  // campaigns: owner and organisation administrators (see apps/api/src/campaigns)
+  | "campaigns";
 
 const RANK: Record<Role, number> = { owner: 3, org_admin: 2, domain_admin: 1 };
 
 const GRANTS: Record<Role, Capability[]> = {
-  owner: ["organizations", "domains.manage", "mail", "queue", "services", "admins", "audit", "tokens", "webhooks", "sso", "relay"],
-  org_admin: ["domains.manage", "mail", "admins", "audit", "tokens", "webhooks"],
+  owner: ["organizations", "domains.manage", "mail", "queue", "services", "admins", "audit", "tokens", "webhooks", "sso", "relay", "campaigns"],
+  org_admin: ["domains.manage", "mail", "admins", "audit", "tokens", "webhooks", "campaigns"],
   domain_admin: ["mail", "tokens"],
 };
 

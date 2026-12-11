@@ -560,10 +560,10 @@ describe('campaigns', () => {
 
   describe('address verification', () => {
     it('stores the organisation’s own key encrypted and only after the provider accepts it', async () => {
-      const bad = await owner.request('PUT', '/campaign-verification', { body: { organizationId: orgA, provider: 'zerobounce', apiKey: 'zb-wrong-key-0000' } });
+      const bad = await owner.post('/campaign-verification', { organizationId: orgA, provider: 'zerobounce', apiKey: 'zb-wrong-key-0000' });
       expect(bad.status).toBe(400);
       expect(bad.body.error.fields.apiKey).toMatch(/did not accept/);
-      const saved = await owner.request('PUT', '/campaign-verification', { body: { organizationId: orgA, provider: 'zerobounce', apiKey: 'zb-good-key-1234' } });
+      const saved = await owner.post('/campaign-verification', { organizationId: orgA, provider: 'zerobounce', apiKey: 'zb-good-key-1234' });
       expect(saved.status).toBe(200);
       expect(saved.body).toMatchObject({ provider: 'zerobounce', keySet: true, keyLast4: '1234' });
       expect(JSON.stringify(saved.body)).not.toContain('zb-good-key');

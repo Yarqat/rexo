@@ -225,7 +225,8 @@ function DnsStatusBadge({ record }: { record: DnsRecord }) {
   );
 }
 
-function DnsRecordCard({ record }: { record: DnsRecord }) {
+/** One DNS record with its expected and found values. Also used for campaign sending domains. */
+export function DnsRecordCard({ record }: { record: DnsRecord }) {
   const info = RECORD_INFO[record.type] ?? { title: record.type, purpose: "" };
   const ok = record.status === "ok" && !record.lookupFailed;
   return (

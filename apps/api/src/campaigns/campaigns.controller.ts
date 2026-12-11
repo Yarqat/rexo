@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { Actor } from '../auth/actor';
 import { CurrentActor, ReqCtx, type RequestContext, Roles } from '../auth/decorators';
@@ -414,7 +414,8 @@ export class CampaignVerificationController {
   }
 
   /** Connects a service with the organisation's own API key. The key is checked with the provider first. */
-  @Put()
+  @Post()
+  @HttpCode(200)
   save(@CurrentActor() actor: Actor, @Body() dto: SaveVerificationDto, @ReqCtx() ctx: RequestContext): Promise<VerificationSettingsDto> {
     return this.verification.save(actor, dto, ctx);
   }

@@ -189,7 +189,9 @@ describe("permissions", () => {
   ];
   const ids = (roles: RoleGrant[]) => visibleNav(roles).flatMap((section) => section.items.map((item) => item.id));
 
-  it("shows the owner everything, in four or five sections", () => {
+  // campaigns adds a sixth section.
+  const campaigns = ["campaigns", "campaign-lists", "campaign-templates", "sending-domains", "campaign-suppressions", "campaign-verification"];
+  it("shows the owner everything, in four to six sections", () => {
     expect(ids(owner)).toEqual([
       "overview",
       "domains",
@@ -210,12 +212,13 @@ describe("permissions", () => {
       "webhooks",
       "sso",
       "account",
+      ...campaigns,
     ]);
     expect(visibleNav(owner).length).toBeGreaterThanOrEqual(4);
-    expect(visibleNav(owner).length).toBeLessThanOrEqual(5);
+    expect(visibleNav(owner).length).toBeLessThanOrEqual(6);
   });
   it("hides server-wide pages from an organisation administrator", () => {
-    expect(ids(orgAdmin)).toEqual(["overview", "domains", "mailboxes", "aliases", "shared-mailboxes", "groups", "delivery", "ai", "held-mail", "admins", "tokens", "audit", "webhooks", "account"]);
+    expect(ids(orgAdmin)).toEqual(["overview", "domains", "mailboxes", "aliases", "shared-mailboxes", "groups", "delivery", "ai", "held-mail", "admins", "tokens", "audit", "webhooks", "account", ...campaigns]);
     expect(can(orgAdmin, "webhooks")).toBe(true);
     expect(can(orgAdmin, "sso")).toBe(false);
     expect(can(owner, "sso")).toBe(true);
@@ -230,6 +233,8 @@ describe("permissions", () => {
     expect(can(orgAdmin, "queue")).toBe(false);
     expect(can(domainAdmin, "webhooks")).toBe(false);
     expect(can(domainAdmin, "sso")).toBe(false);
+    expect(can(orgAdmin, "campaigns")).toBe(true);
+    expect(can(domainAdmin, "campaigns")).toBe(false);
   });
   it("has unique ids, panel paths and an icon for every item", () => {
     const items = NAV.flatMap((section) => section.items);
@@ -261,6 +266,9 @@ describe("permissions", () => {
     expect(isActivePath("/domains", "/")).toBe(false);
     expect(isActivePath("/domains/abc", "/domains")).toBe(true);
     expect(isActivePath("/domains-old", "/domains")).toBe(false);
+    // Campaign pages sit side by side, so only one menu item lights up.
+    expect(isActivePath("/campaigns/lists/abc", "/campaigns/mailings")).toBe(false);
+    expect(isActivePath("/campaigns/mailings/abc", "/campaigns/mailings")).toBe(true);
   });
   it("only redirects back into the panel after sign-in", () => {
     expect(safeNext("/domains/abc")).toBe("/domains/abc");
