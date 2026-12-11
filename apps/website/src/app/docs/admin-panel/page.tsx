@@ -21,7 +21,7 @@ export default function AdminPanel() {
         head={["Group", "Screens"]}
         rows={[
           ["Home", "Overview"],
-          ["Mail", "Domains, Mailboxes, Aliases, Shared mailboxes, Groups, Message trace, Held mail"],
+          ["Mail", "Domains, Mailboxes, Aliases, Shared mailboxes, Groups, Message trace, AI drafting, Held mail"],
           ["Server", "Organisations, Mail queue, Services, Outbound relay (server owners only)"],
           ["Access", "Administrators, API tokens, Audit log, Webhooks, Single sign-on (server owners only)"],
           ["You", "Account security"],

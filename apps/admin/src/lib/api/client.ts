@@ -192,7 +192,6 @@ export interface Http {
   patch<T>(path: string, options?: RequestOptions): Promise<T>;
   put<T>(path: string, options?: RequestOptions): Promise<T>;
   delete<T>(path: string, options?: RequestOptions): Promise<T>;
-  put<T>(path: string, options?: RequestOptions): Promise<T>;
   setUnauthorizedHandler(handler: (() => void) | undefined): void;
 }
 
@@ -259,7 +258,6 @@ export function createHttp(options: HttpOptions): Http {
     patch: (path, opts) => request("PATCH", path, opts),
     put: (path, opts) => request("PUT", path, opts),
     delete: (path, opts) => request("DELETE", path, opts),
-    put: (path, opts) => request("PUT", path, opts),
     setUnauthorizedHandler(handler) {
       onUnauthorized = handler;
     },
