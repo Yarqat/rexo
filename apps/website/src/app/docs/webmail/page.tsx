@@ -4,7 +4,7 @@ import { pageMeta } from "@/lib/seo";
 export const metadata = pageMeta({
   title: "Webmail and mail apps: IMAP and SMTP settings",
   description:
-    "Use Rexo.email webmail in the browser, and set up Apple Mail, Outlook, Thunderbird, iPhone and Android with the right IMAP and SMTP settings: port 993 SSL, port 465 SSL or 587 STARTTLS, full address as username.",
+    "Use Rexo.email webmail in the browser, and set up Apple Mail, Outlook, Thunderbird, iPhone and Android with the right IMAP and SMTP settings: port 993 SSL, port 465 SSL or 587 STARTTLS, full address as username. App passwords for mail apps and passkeys for webmail sign-in.",
   path: "/docs/webmail",
 });
 
@@ -26,6 +26,7 @@ export default function Webmail() {
           "People cannot reset their own password. Whoever manages the mail sets a new one in the admin panel (Mailboxes, Manage, Set new password).",
           "After 8 wrong passwords for one address within 15 minutes, sign-in waits for a few minutes before trying again.",
           "A mailbox whose sign-in has been switched off is refused with the same message as a wrong password.",
+          <>If you have added a <A href="#passkeys">passkey</A>, webmail asks for it after the password.</>,
         ]}
       />
 
@@ -48,7 +49,7 @@ export default function Webmail() {
           ["Spam", "Report as junk moves a message to Junk; Not junk moves it back. Both teach the spam filter."],
           ["Search", "Searches the current folder or all your mail on the server. More search options: from, to, subject, message text, dates, unread only, starred only."],
           ["Contacts", <>Addresses from your address book are suggested as you type a recipient, along with people you have written to. See <A key="c" href="/docs/calendar-contacts#contacts">Contacts</A>.</>],
-          ["Settings", "Your name as people see it, a plain-text signature, theme (match device, light or dark), comfortable or compact list, undo send, delegation, the settings for mail apps, and the address for syncing your calendar and contacts."],
+          ["Settings", "Your name as people see it, a plain-text signature, theme (match device, light or dark), comfortable or compact list, undo send, delegation, the settings for mail apps, app passwords, passkeys, and the address for syncing your calendar and contacts."],
           ["Shared mailboxes", "Shared mailboxes you are a member of, and colleagues' mailboxes delegated to you, appear in the folder list under their own name."],
           ["Sending from", "When you may send from another address (an alias, a shared mailbox, or a colleague who made you a delegate), choose it in the From menu when writing. Only addresses you have been given appear there."],
           ["Moderation", "If you moderate a group, Moderation lists the messages waiting for you, with Release and Decline."],
@@ -195,7 +196,7 @@ export default function Webmail() {
       <List
         items={[
           <><strong>Username</strong>: the full email address, such as <Mono>hana@example.org</Mono>, for both incoming and outgoing.</>,
-          <><strong>Password</strong>: the mailbox&apos;s password, the same one used in webmail. Outgoing mail needs sign-in too (&quot;my outgoing server requires authentication&quot;).</>,
+          <><strong>Password</strong>: an <A href="#app-passwords">app password</A> made for this app, or the mailbox&apos;s own password if your organisation allows it. Outgoing mail needs sign-in too (&quot;my outgoing server requires authentication&quot;), with the same password.</>,
           <>Use your server&apos;s hostname, not your domain, unless the two are the same.</>,
           "Choose IMAP, not POP. POP is not offered.",
           "Unencrypted connections are refused: passwords only travel over encrypted connections.",
@@ -204,6 +205,68 @@ export default function Webmail() {
       <Callout title="If the app complains about the certificate">
         A trusted certificate is issued automatically once the hostname points to the server. Until then the server
         uses a temporary one that apps warn about. Run <Mono>sudo rexo status</Mono> to see which is in use.
+      </Callout>
+
+      <H2 id="app-passwords">App passwords for mail apps</H2>
+      <P>
+        An app password is a separate password for one mail app, such as the mail app on your phone or on your laptop.
+        Each app gets its own, so if a phone is lost or sold you switch off that one password and every other app
+        keeps working. Your mailbox password stays private to webmail.
+      </P>
+      <H3 id="app-password-create">Making one</H3>
+      <List
+        ordered
+        items={[
+          <>In webmail, open <strong>Settings</strong> and go to <strong>App passwords</strong>.</>,
+          <>Give it a name you will recognise later, such as &quot;Phone&quot; or &quot;Office laptop&quot;, and create it.</>,
+          <>The password is shown once, in the form <Mono>abcd-efgh-ijkl-mnop</Mono>. Copy it into the mail app&apos;s password field for both incoming and outgoing mail, exactly as shown, dashes included. The user name stays your full email address.</>,
+          "Close the window. The password cannot be shown again; if you lose it, make a new one and revoke the old one.",
+        ]}
+      />
+      <List
+        items={[
+          "A mailbox can have up to 20 app passwords.",
+          <><strong>Revoke</strong> next to a password stops it working straight away. The app that used it will ask for a password again.</>,
+          "Changing the mailbox password stops every app password of that mailbox working, so a password someone else learned cannot leave a way in behind it. Make new app passwords after a password change; the old ones are marked as stopped.",
+          "Whoever manages your mail can also see the names of your app passwords and revoke them from the admin panel. Nobody can see the passwords themselves.",
+        ]}
+      />
+      <H3 id="require-app-passwords">When your organisation requires app passwords</H3>
+      <P>
+        An administrator can turn on <strong>Require app passwords for mail apps</strong> for the whole organisation.
+        From then on the mailbox password works only for signing in to webmail; mail apps, and any program that sends
+        mail through the server, must use an app password. Mail apps that were set up with the mailbox password will
+        start asking for a password: make an app password for each one and enter it there.
+      </P>
+
+      <H2 id="passkeys">Passkeys</H2>
+      <P>
+        A passkey is a sign-in key kept by your phone, computer or a security key, unlocked with your fingerprint, face
+        or device PIN. In webmail it is a second step after your password: someone who learns your password still
+        cannot open webmail without your device.
+      </P>
+      <List
+        ordered
+        items={[
+          <>In webmail, open <strong>Settings</strong> and go to <strong>Passkeys</strong>.</>,
+          <>Choose to add a passkey, give it a name such as &quot;My phone&quot;, and follow what your browser or device asks.</>,
+          "Next time you sign in, enter your address and password as usual. Webmail then asks for your passkey; confirm it on your device.",
+        ]}
+      />
+      <List
+        items={[
+          "Add a passkey on each device you use, or a security key you keep safe, so losing one device does not lock you out. If every passkey is lost, ask whoever manages your mail for help.",
+          "Removing a passkey asks for your mailbox password.",
+          "Passkeys need the server to be reached by its name over https, and a reasonably recent browser.",
+        ]}
+      />
+      <Callout title="Why webmail still asks for your password">
+        Webmail opens your mailbox on the mail server with your password, so it needs it at every sign-in; a passkey
+        on its own cannot open the mailbox. The password is kept encrypted on the server for the length of your
+        session and never sent back to the browser. Mail apps do not use passkeys, so if your password alone still
+        works in a mail app, a passkey protects webmail only. To make the passkey count everywhere, ask your
+        administrator to turn on <strong>Require app passwords for mail apps</strong>: then your password works only
+        in webmail, where the passkey is also needed.
       </Callout>
 
       <H3 id="apple">Apple Mail on a Mac, and iPhone or iPad</H3>

@@ -16,7 +16,7 @@ export const az: { letter: string; items: Feature[] }[] = [
       { name: "Aliases and masked addresses", body: "Create as many aliases as you like, including random ones you hand to shops and newsletters and switch off later.", phase: "v2" },
       { name: "AI drafting, trained per domain", body: "Ask for a reply and edit the draft. Each domain trains its own assistant on its tone, signature and saved answers. Off until an admin turns it on.", phase: "v2" },
       { name: "Address verification", body: "Connect a checking service such as ZeroBounce to test one address as you type, or a whole list before a send.", phase: "v2" },
-      { name: "App passwords", body: "Separate, revocable passwords for mail clients that cannot do two-factor sign-in.", phase: "v2" },
+      { name: "App passwords", body: "Separate, revocable passwords for each mail app, made in webmail. An organisation can require them, so the mailbox password works only in webmail.", phase: "v2" },
       { name: "Audit log", body: "Every sign-in, role change, password reset, restore and policy change is recorded with who did it.", phase: "v1" },
     ],
   },
@@ -93,7 +93,7 @@ export const az: { letter: string; items: Feature[] }[] = [
     letter: "L",
     items: [
       { name: "Logs and message trace", body: "Follow one message from arrival to delivery by queue ID and see exactly why it was deferred.", phase: "v1" },
-      { name: "LDAP and OIDC sign-in", body: "Connect your existing directory so accounts are created and removed in one place.", phase: "later" },
+      { name: "LDAP and OIDC sign-in", body: "Administrators sign in with their work accounts through OpenID Connect or your LDAP directory, with an option to require it and a break-glass owner account.", phase: "v2" },
     ],
   },
   {
@@ -122,7 +122,7 @@ export const az: { letter: string; items: Feature[] }[] = [
     letter: "P",
     items: [
       { name: "Preflight checks", body: "Before installing, Rexo tests port 25, reverse DNS, hostname and conflicting software, and tells you what blocks you.", phase: "v1" },
-      { name: "Passkeys", body: "Sign in to the admin panel and webmail with a fingerprint or security key.", phase: "v2" },
+      { name: "Passkeys", body: "Sign in to the admin panel with a fingerprint, face or security key, and add a passkey as the second step after your password in webmail.", phase: "v2" },
       { name: "Push notifications", body: "New-mail alerts through the installed web app, with standard IMAP IDLE for native clients.", phase: "later" },
     ],
   },
@@ -175,7 +175,7 @@ export const az: { letter: string; items: Feature[] }[] = [
     letter: "W",
     items: [
       { name: "Webmail", body: "A first-party, three-pane mail app that works on a phone. Not an old client in a frame.", phase: "v1" },
-      { name: "Webhooks and API", body: "A documented REST API for domains, mailboxes and campaigns, sending from your own apps, and signed webhooks for delivery, quota, health and backup events.", phase: "v2" },
+      { name: "Webhooks and API", body: "A documented REST API for domains, mailboxes and campaigns, sending from your own apps, and signed webhooks with retries, a delivery history and a resend button.", phase: "v2" },
     ],
   },
   {
@@ -231,7 +231,7 @@ export const faqs: { q: string; a: string }[] = [
   },
   {
     q: "Can I connect my own apps?",
-    a: "Yes. A REST API with tokens manages organisations, domains, mailboxes, aliases and administrators, and your application can send mail through the server over SMTP, signed in as a mailbox. The API reference in the documentation has examples. Webhooks, app passwords and a campaigns API are planned for a later release.",
+    a: "Yes. A REST API with tokens manages organisations, domains, mailboxes, aliases and administrators, and your application can send mail through the server over SMTP, signed in as a mailbox. The API reference in the documentation has examples, including signed webhooks that tell your systems when something happens and how to check their signatures. App passwords let an application send mail without knowing a person's own password. A campaigns API is planned for a later release.",
   },
   {
     q: "How does the AI drafting work?",

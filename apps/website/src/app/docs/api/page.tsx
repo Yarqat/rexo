@@ -4,7 +4,7 @@ import { pageMeta } from "@/lib/seo";
 export const metadata = pageMeta({
   title: "API reference",
   description:
-    "The Rexo.email REST API: base URL, API tokens and browser sessions, errors, pagination, rate limits, and every endpoint for organisations, domains, mailboxes, aliases, shared mailboxes, the message trace, delegates, groups, administrators, tokens, the queue and the audit log.",
+    "The Rexo.email REST API: base URL, API tokens and browser sessions, errors, pagination, rate limits, and every endpoint for organisations, domains, mailboxes, aliases, shared mailboxes, the message trace, delegates, groups, administrators, tokens, the queue and the audit log, plus passkeys, app passwords, single sign-on and signed webhooks with signature checking examples.",
   path: "/docs/api",
 });
 
@@ -56,8 +56,8 @@ const groups: Group[] = [
     endpoints: [
       {
         method: "POST", path: "/auth/login", who: "Anyone", does: "Sign in. Sets the rexo_session and rexo_csrf cookies.",
-        body: [["email", "string", "Required"], ["password", "string", "Required"], ["totp", "string", "The 6-digit code, or a recovery code, when two-step sign-in is on"]],
-        returns: "{ admin, roles }. 401 with mfaRequired: true and code mfa_required when a code is needed; 401 invalid_mfa_code; 401 invalid_credentials; 403 account_disabled; 429 too_many_attempts after 5 failed attempts in 15 minutes from one address for one account, or 20 from one address across all accounts (an IPv6 address counts by its /64 network). Failures spread over many addresses also put the account under a lock, but the right password (and code, when two-step sign-in is on) still signs in during it; a wrong one locks that address at once.",
+        body: [["email", "string", "Required"], ["password", "string", "Required"], ["totp", "string", "The 6-digit code, or a recovery code, when two-step sign-in is on"], ["passkey", "object", "The browser's answer from a passkey (AuthenticationResponseJSON), instead of a code, when the account has passkeys"]],
+        returns: "{ admin, roles }. 401 with mfaRequired: true and code mfa_required when a second step is needed; that answer also lists mfaMethods (\"totp\", \"passkey\") and, when the account has passkeys, passkeyOptions to hand to the browser. 401 invalid_mfa_code or invalid_passkey; 403 sso_required while single sign-on is required and the account is not a break-glass owner; 401 invalid_credentials; 403 account_disabled; 429 too_many_attempts after 5 failed attempts in 15 minutes from one address for one account, or 20 from one address across all accounts (an IPv6 address counts by its /64 network). Failures spread over many addresses also put the account under a lock, but the right password (and code, when two-step sign-in is on) still signs in during it; a wrong one locks that address at once.",
       },
       { method: "POST", path: "/auth/logout", who: ANY, does: "End the current session.", returns: "{ ok: true }" },
       { method: "GET", path: "/auth/me", who: ANY, does: "The signed-in administrator.", returns: "{ admin: { id, email, name, disabled, mfaEnabled, createdAt, lastLoginAt }, roles: [{ role, organizationId, domainId }] }" },
@@ -65,6 +65,15 @@ const groups: Group[] = [
       { method: "POST", path: "/auth/mfa/confirm", who: `${ANY}, browser session only`, does: "Finish two-step setup with a code from the app.", body: [["code", "string", "Required. The 6-digit code"]], returns: "{ mfaEnabled: true, recoveryCodes: [...] }. The recovery codes are shown only in this response; each signs in once." },
       { method: "POST", path: "/auth/mfa/recovery-codes", who: `${ANY}, browser session only`, does: "Replace your recovery codes with a new set while two-step sign-in is on. Needs your password or a current code from the app; a recovery code is not accepted.", body: [["currentPassword", "string", "Your current password. Send this or code"], ["code", "string", "A current 6-digit code from your authenticator app. Send this or currentPassword"]], returns: "{ recoveryCodes: [...] }, shown only in this response. The previous codes stop working. 409 mfa_not_enabled when two-step sign-in is off; 400 validation_failed when the password or code is not right." },
       { method: "DELETE", path: "/auth/mfa", who: `${ANY}, browser session only`, does: "Turn off two-step sign-in for yourself. Needs your password or a current code, so an unlocked browser alone is not enough.", body: [["currentPassword", "string", "Your current password. Send this or code"], ["code", "string", "A current 6-digit code from your authenticator app, or a recovery code. Send this or currentPassword"]], returns: "{ ok: true }. 400 validation_failed with fields.currentPassword (or fields.code) when neither is right." },
+      { method: "GET", path: "/auth/passkeys", who: ANY, does: "Your passkeys.", returns: "{ items: [{ id, name, createdAt, lastUsedAt, deviceType, backedUp }] }" },
+      { method: "POST", path: "/auth/passkeys/registration-options", who: `${ANY}, browser session only`, does: "Start adding a passkey.", returns: "Options to hand to the browser (PublicKeyCredentialCreationOptionsJSON)." },
+      { method: "POST", path: "/auth/passkeys", who: `${ANY}, browser session only`, does: "Finish adding a passkey with the browser's answer. Your other sessions are signed out.", body: [["name", "string", "Required. A name you will recognise, such as Work laptop"], ["response", "object", "Required. The browser's RegistrationResponseJSON"]], returns: "201 { passkey, recoveryCodes? }. recoveryCodes is present, once, when the account had no second step before." },
+      { method: "DELETE", path: "/auth/passkeys/{id}", who: `${ANY}, browser session only`, does: "Remove one of your passkeys.", body: [["currentPassword", "string", "Your current password. Send this or code"], ["code", "string", "A current code from your authenticator app, or a recovery code. Send this or currentPassword"]], returns: "{ ok: true }" },
+      { method: "POST", path: "/auth/passkey/options", who: "Anyone", does: "Start signing in with a passkey alone, without a password.", returns: "{ challengeId, options }" },
+      { method: "POST", path: "/auth/passkey/login", who: "Anyone", does: "Sign in with a passkey. Sets the same cookies as /auth/login.", body: [["challengeId", "string", "Required. From /auth/passkey/options"], ["response", "object", "Required. The browser's AuthenticationResponseJSON"]], returns: "{ admin, roles }. 401 invalid_passkey; 403 sso_required." },
+      { method: "GET", path: "/auth/sso", who: "Anyone", does: "Single sign-on choices for the sign-in page.", returns: "{ providers: [{ id, kind (\"oidc\" or \"ldap\"), name }], requireSso }" },
+      { method: "POST", path: "/auth/sso/oidc/{id}/start", who: "Anyone", does: "Start signing in through an OpenID Connect provider.", returns: "{ url }: send the browser there. The provider sends it back to /auth/sso/oidc/callback, which signs in and redirects to the admin panel, or to /admin/login?sso_error=<code>." },
+      { method: "POST", path: "/auth/sso/ldap/{id}/login", who: "Anyone", does: "Sign in with a directory (LDAP) user name and password.", body: [["username", "string", "Required"], ["password", "string", "Required"]], returns: "{ admin, roles }. 401 invalid_credentials; 403 account_disabled." },
     ],
     example: { label: "Who am I?", code: `curl https://mail.example.org/api/v1/auth/me \\
   -H "Authorization: Bearer $REXO_TOKEN"` },
@@ -347,6 +356,64 @@ curl -X POST https://mail.example.org/api/v1/shared-mailboxes/<id>/members \\
   -H "Authorization: Bearer $REXO_TOKEN"` },
   },
   {
+    id: "app-passwords",
+    title: "App passwords",
+    intro: "Mailbox users create app passwords for their mail apps in webmail settings. Administrators can see them and revoke them, and choose per organisation whether mail apps must use them. Values are never listed.",
+    object: { name: "App password", fields: [["id", "uuid", ""], ["name", "string", "The name the person gave it, such as Phone"], ["kind", "string", "app, or webmail for a webmail sign-in while app passwords are required"], ["createdAt", "date-time", ""], ["expiresAt", "date-time | null", "Set only for webmail sign-ins"], ["stoppedReason", "string | null", "password_changed when the mailbox password has changed since it was made, so it no longer works"]] },
+    endpoints: [
+      { method: "GET", path: "/mailboxes/{id}/app-passwords", who: ANY, does: "A mailbox's app passwords.", returns: "{ items: [...] }" },
+      { method: "DELETE", path: "/mailboxes/{id}/app-passwords/{appPasswordId}", who: ANY, does: "Revoke one. Mail apps using it are refused from then on.", returns: "{ ok: true }" },
+      { method: "GET", path: "/organizations/{id}/identity", who: MANAGERS, does: "The organisation's sign-in options.", returns: "{ organizationId, requireAppPasswords }" },
+      { method: "PATCH", path: "/organizations/{id}/identity", who: MANAGERS, does: "Require app passwords for mail apps, or stop requiring them. While required, the mailbox password works only in webmail.", body: [["requireAppPasswords", "boolean", "Required"]], returns: "{ organizationId, requireAppPasswords }" },
+    ],
+    example: { label: "Require app passwords for an organisation", code: `curl -X PATCH https://mail.example.org/api/v1/organizations/<id>/identity \\
+  -H "Authorization: Bearer $REXO_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"requireAppPasswords": true}'` },
+  },
+  {
+    id: "webhooks",
+    title: "Webhooks",
+    intro: "Endpoints on your own systems that Rexo notifies when something happens. Server owners can add server-wide endpoints (all events) and endpoints for any organisation; organisation administrators add endpoints for their own organisations, which receive only that organisation's events. How deliveries look and how to check them is described in Receiving webhooks below.",
+    object: { name: "Webhook", fields: [["id", "uuid", ""], ["organizationId", "uuid | null", "null for a server-wide endpoint"], ["url", "string", "https only"], ["description", "string", ""], ["eventTypes", "string[]", "Exact types such as domain.verified, or patterns such as mailbox.* or *"], ["enabled", "boolean", ""], ["disabledReason", "string | null", "Why Rexo turned it off, after sustained failures"], ["disabledAt", "date-time | null", ""], ["consecutiveFailures", "integer", ""], ["secretLast4", "string", "Last 4 characters of the signing secret"], ["createdAt", "date-time", ""], ["updatedAt", "date-time", ""]] },
+    endpoints: [
+      { method: "GET", path: "/webhooks/event-types", who: MANAGERS, does: "The event types and patterns you can choose.", returns: "{ items: [{ type, description }] }" },
+      { method: "GET", path: "/webhooks", who: MANAGERS, does: "Endpoints the caller can see.", query: [...PAGING, ["organizationId", "uuid", "Only this organisation"]], returns: "A page of webhooks." },
+      { method: "POST", path: "/webhooks", who: MANAGERS, does: "Add an endpoint.", body: [["organizationId", "uuid | null", "null (server-wide) is for server owners only"], ["url", "string", "Required. https; addresses on private networks, the server itself and cloud metadata addresses are refused"], ["description", "string", ""], ["eventTypes", "string[]", "Required"]], returns: "201, the webhook plus secret (whsec_...), shown only in this response." },
+      { method: "GET", path: "/webhooks/{id}", who: MANAGERS, does: "One endpoint.", returns: "The webhook." },
+      { method: "PATCH", path: "/webhooks/{id}", who: MANAGERS, does: "Change an endpoint, or turn it off and on. Turning it back on clears its failure count.", body: [["url", "string", ""], ["description", "string", ""], ["eventTypes", "string[]", ""], ["enabled", "boolean", ""]], returns: "The webhook." },
+      { method: "DELETE", path: "/webhooks/{id}", who: MANAGERS, does: "Delete an endpoint and its delivery history.", returns: "{ ok: true }" },
+      { method: "POST", path: "/webhooks/{id}/secret", who: MANAGERS, does: "Make a new signing secret. The old one stops at once.", returns: "{ secret }, shown only in this response." },
+      { method: "POST", path: "/webhooks/{id}/test", who: MANAGERS, does: "Send a webhook.test event now.", returns: "{ ok, statusCode, error }" },
+      { method: "GET", path: "/webhooks/{id}/deliveries", who: MANAGERS, does: "Recent deliveries, newest first.", query: [["status", "string", "pending, delivered or failed"], ["page", "integer", ""], ["pageSize", "integer", ""]], returns: "A page of { id, eventId, eventType, status, attempts, lastStatusCode, lastError, nextAttemptAt, deliveredAt, createdAt }." },
+      { method: "POST", path: "/webhooks/{id}/deliveries/{deliveryId}/resend", who: MANAGERS, does: "Send one delivery again now.", returns: "The delivery." },
+    ],
+    example: { label: "Add an endpoint", code: `curl -X POST https://mail.example.org/api/v1/webhooks \\
+  -H "Authorization: Bearer $REXO_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"organizationId": "<org id>", "url": "https://hooks.example.com/rexo", "eventTypes": ["domain.*", "mailbox.created"]}'` },
+  },
+  {
+    id: "sso",
+    title: "Single sign-on",
+    intro: "Server owner only. Lets administrators sign in through your company's identity provider (OpenID Connect) or directory (LDAP). Client secrets and bind passwords are stored encrypted and never returned; only whether one is set and its last 4 characters.",
+    object: { name: "Provider", fields: [["id", "uuid", ""], ["kind", "string", "oidc or ldap"], ["name", "string", "Shown on the sign-in button"], ["enabled", "boolean", ""], ["oidc", "object | null", "{ issuer, clientId, clientSecretSet, clientSecretLast4, scopes, emailClaim, requireVerifiedEmail, redirectUri }"], ["ldap", "object | null", "{ url, startTls, bindDn, bindPasswordSet, bindPasswordLast4, baseDn, userFilter, emailAttribute, groupAttribute, groupMappings: [{ group, organizationId }] }"], ["autoProvision", "object", "{ enabled, organizationId }: create an organisation administrator for people who have no account yet"], ["createdAt", "date-time", ""], ["updatedAt", "date-time", ""]] },
+    endpoints: [
+      { method: "GET", path: "/sso/providers", who: OWNER, does: "The configured providers.", returns: "{ items: [...] }" },
+      { method: "POST", path: "/sso/providers", who: OWNER, does: "Add a provider.", body: [["kind", "string", "Required. oidc or ldap"], ["name", "string", "Required"], ["enabled", "boolean", ""], ["oidc", "object", "{ issuer, clientId, clientSecret?, scopes?, emailClaim?, requireVerifiedEmail? }"], ["ldap", "object", "{ url, startTls?, bindDn, bindPassword?, baseDn, userFilter?, emailAttribute?, groupAttribute?, groupMappings? }"], ["autoProvision", "object", "{ enabled, organizationId }"]], returns: "201, the provider." },
+      { method: "PATCH", path: "/sso/providers/{id}", who: OWNER, does: "Change a provider. Secrets are replaced only when you send new ones.", returns: "The provider." },
+      { method: "DELETE", path: "/sso/providers/{id}", who: OWNER, does: "Remove a provider.", returns: "{ ok: true }" },
+      { method: "POST", path: "/sso/providers/{id}/test", who: OWNER, does: "Check that Rexo can reach the provider with these settings.", returns: "{ ok, message }" },
+      { method: "GET", path: "/sso/settings", who: OWNER, does: "Whether single sign-on is required.", returns: "{ requireSso, breakGlassAdminIds }" },
+      { method: "PATCH", path: "/sso/settings", who: OWNER, does: "Require single sign-on for administrators. Needs an enabled provider and at least one break-glass account, which must be an active server owner; those accounts can still sign in with a password.", body: [["requireSso", "boolean", ""], ["breakGlassAdminIds", "uuid[]", ""]], returns: "{ requireSso, breakGlassAdminIds }" },
+    ],
+    example: { label: "Add an OpenID Connect provider", code: `curl -X POST https://mail.example.org/api/v1/sso/providers \\
+  -H "Authorization: Bearer $REXO_TOKEN" \\
+  -H "Content-Type: application/json" \\
+  -d '{"kind": "oidc", "name": "Company sign-in", "enabled": true,
+       "oidc": {"issuer": "https://id.example.com", "clientId": "rexo", "clientSecret": "..."}}'` },
+  },
+  {
     id: "setup",
     title: "First-time setup",
     intro: "Used once by the setup wizard. The token is the one in the installer's setup link.",
@@ -561,14 +628,123 @@ await transport.sendMail({
   subject: "Your receipt",
   text: "Thank you for your payment.",
 });`}</Code>
-      <P>Use a mailbox made for the purpose, so changing its password does not lock a person out.</P>
+      <P>
+        Use a mailbox made for the purpose, so changing its password does not lock a person out. If the
+        mailbox&apos;s organisation requires app passwords, create an app password for your application in webmail
+        settings and use it in place of the mailbox password.
+      </P>
+
+      <H2 id="receiving-webhooks">Receiving webhooks</H2>
+      <P>
+        Add an endpoint under Access, Webhooks in the admin panel, or with <Mono>POST /webhooks</Mono>. Choose the
+        events it should receive: an exact type such as <Mono>domain.verified</Mono>, every event of one area such as{" "}
+        <Mono>mailbox.*</Mono>, or <Mono>*</Mono> for everything. The list of types on offer is in the admin panel and
+        at <Mono>GET /webhooks/event-types</Mono>.
+      </P>
+      <Table
+        head={["Area", "Examples"]}
+        rows={[
+          [<Mono key="d">domain.*</Mono>, "domain.created, domain.verified, domain.deleted"],
+          [<Mono key="m">mailbox.*</Mono>, "mailbox.created, mailbox.suspended, mailbox.deleted"],
+          [<Mono key="a">admin.*</Mono>, "admin.created"],
+          [<Mono key="w">webhook.*</Mono>, "webhook.test (the Send test button), webhook.disabled"],
+          ["Other areas", "message.*, campaign.* and backup.* events appear as those parts of Rexo record them; the event types list shows what your server offers"],
+        ]}
+      />
+      <H3 id="webhook-request">What Rexo sends</H3>
+      <P>One HTTPS <Mono>POST</Mono> per event, with a JSON body:</P>
+      <Code label="Request">{`POST /rexo HTTP/1.1
+Host: hooks.example.com
+Content-Type: application/json
+User-Agent: Rexo-Webhooks/1
+X-Rexo-Event: domain.verified
+X-Rexo-Event-Id: 6f1c2a4e-…
+X-Rexo-Delivery: 0b7d9e33-…
+X-Rexo-Timestamp: 1765459200
+X-Rexo-Signature: sha256=5d2c…
+
+{
+  "id": "6f1c2a4e-…",
+  "type": "domain.verified",
+  "createdAt": "2026-12-11T13:20:00.000Z",
+  "organizationId": "4a0e…",
+  "domainId": "9c41…",
+  "data": { "name": "example.org" }
+}`}</Code>
+      <List
+        items={[
+          <>Answer with any 2xx status to confirm delivery. Anything else, a redirect, no answer within 10 seconds, or a refused connection counts as a failure. Redirects are never followed.</>,
+          <>Failed deliveries are tried again after 1 minute, 5 minutes, 15 minutes, 1 hour, 3 hours and 6 hours, then every 12 hours. Deliveries to one endpoint go out in the order the events happened, so a failing delivery holds back the ones after it.</>,
+          <>After 3 days of failures (and at least 8 failed attempts) Rexo turns the endpoint off, records a <Mono>webhook.disabled</Mono> event and shows the reason on the Webhooks screen. Fix the receiver, turn the endpoint back on, and use Resend for any delivery you still need.</>,
+          <>Delivery is at least once: the same event can arrive twice, for example after a timeout on your side. Use <Mono>X-Rexo-Event-Id</Mono> to ignore an event you have already handled.</>,
+          <>Rexo only sends to public internet addresses. Endpoints on private networks, on the server itself, or on cloud metadata addresses are refused, also when a name later resolves to one.</>,
+        ]}
+      />
+      <H3 id="webhook-signature">Checking the signature</H3>
+      <P>
+        Every request is signed with the endpoint&apos;s secret (shown once when you create the endpoint or make a new
+        secret). The key is the whole secret, including <Mono>whsec_</Mono>. The signature is an HMAC-SHA256 of the timestamp, a full stop, and the raw request body, written as
+        hex after <Mono>sha256=</Mono>. Check it before trusting the request, compare in constant time, and refuse
+        timestamps more than 5 minutes old so a recorded request cannot be replayed. Always use the body exactly as it
+        arrived: parsing the JSON and turning it back into text changes it and the signature will not match.
+      </P>
+      <Code label="Node.js (Express)">{`import crypto from "node:crypto";
+import express from "express";
+
+const secret = process.env.REXO_WEBHOOK_SECRET; // whsec_...
+const app = express();
+
+app.post("/rexo", express.raw({ type: "application/json" }), (req, res) => {
+  const timestamp = req.get("X-Rexo-Timestamp") ?? "";
+  const signature = req.get("X-Rexo-Signature") ?? "";
+  const age = Math.abs(Date.now() / 1000 - Number(timestamp));
+  if (!Number.isFinite(age) || age > 300) return res.status(400).send("stale");
+
+  const expected = "sha256=" + crypto
+    .createHmac("sha256", secret)
+    .update(timestamp + "." + req.body.toString("utf8"))
+    .digest("hex");
+  const a = Buffer.from(signature);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return res.status(401).send("bad signature");
+  }
+
+  const event = JSON.parse(req.body.toString("utf8"));
+  // Skip event.id if you have handled it already, then do the work.
+  res.sendStatus(204);
+});`}</Code>
+      <Code label="Python (Flask)">{`import hashlib, hmac, os, time
+from flask import Flask, abort, request
+
+secret = os.environ["REXO_WEBHOOK_SECRET"].encode()  # whsec_...
+app = Flask(__name__)
+
+@app.post("/rexo")
+def rexo():
+    timestamp = request.headers.get("X-Rexo-Timestamp", "")
+    signature = request.headers.get("X-Rexo-Signature", "")
+    try:
+        if abs(time.time() - int(timestamp)) > 300:
+            abort(400)
+    except ValueError:
+        abort(400)
+
+    body = request.get_data()  # raw bytes, not request.json
+    expected = "sha256=" + hmac.new(
+        secret, timestamp.encode() + b"." + body, hashlib.sha256
+    ).hexdigest()
+    if not hmac.compare_digest(signature, expected):
+        abort(401)
+
+    event = request.get_json()
+    # Skip event["id"] if you have handled it already, then do the work.
+    return "", 204`}</Code>
 
       <H2 id="later">Coming in a later release</H2>
       <P>These are planned and not available today. They will be documented here when they ship.</P>
       <List
         items={[
-          <>Webhooks: signed notifications to your URL when, for example, a domain is verified, a message bounces or a quota fills.<Later /></>,
-          <>App passwords: separate, revocable passwords for mail apps and applications.<Later /></>,
           <>Campaigns: subscriber lists and bulk sending through the API.<Later /></>,
           <>An HTTP endpoint for sending mail.<Later /></>,
           <>Address verification connectors, DNS provider connectors and sending through a relay.<Later /></>,

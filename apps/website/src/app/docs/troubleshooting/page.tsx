@@ -5,7 +5,7 @@ import { site } from "@/lib/site";
 export const metadata = pageMeta({
   title: "Troubleshooting",
   description:
-    "Fixes for common Rexo.email problems: port 25 blocked, missing reverse DNS, certificate not issued, mail in spam, unhealthy services, sign-in problems, refused sending, full mailboxes, lost admin access and a full disk.",
+    "Fixes for common Rexo.email problems: port 25 blocked, missing reverse DNS, certificate not issued, mail in spam, unhealthy services, sign-in problems, refused sending, full mailboxes, lost admin access, app passwords, passkeys, single sign-on, webhooks and a full disk.",
   path: "/docs/troubleshooting",
 });
 
@@ -119,6 +119,33 @@ sudo rexo doctor              # check the whole server`}</Code>
         ]}
       />
 
+      <H3 id="app-password-asked">A mail app keeps asking for the password</H3>
+      <P>
+        If this started when an administrator turned on <strong>Require app passwords for mail apps</strong>, it is
+        expected: the mailbox password now works only in webmail. Sign in to webmail, make an{" "}
+        <A href="/docs/webmail#app-passwords">app password</A> under Settings, App passwords, and enter it in the mail
+        app as the password for both incoming and outgoing mail. Programs that send mail through the server need one
+        too.
+      </P>
+      <H3 id="app-password-stopped">An app password stopped working</H3>
+      <List
+        items={[
+          "Changing the mailbox password stops all of that mailbox's app passwords. The list in webmail marks them as stopped. Make a new one for each app.",
+          "It may have been revoked, in webmail or by an administrator. Make a new one.",
+          <>Type it exactly as it was shown, in the form <Mono>abcd-efgh-ijkl-mnop</Mono>, dashes included, with the full email address as the user name.</>,
+          "Mailbox sign-in must still be allowed: an app password does not work for a mailbox whose sign-in is switched off or whose domain or organisation is suspended.",
+        ]}
+      />
+      <H3 id="passkey-missing">A passkey is not offered, or adding one fails</H3>
+      <List
+        items={[
+          <>Open webmail and the admin panel through the server&apos;s name over https, such as <Mono>https://mail.example.org/</Mono>. Passkeys do not work on an IP address, on another name pointing at the server, or while the browser warns about the certificate.</>,
+          "Use an up-to-date browser and operating system. Some older browsers and some private-browsing windows do not offer passkeys.",
+          "A passkey belongs to the server name it was made on. If the server's name changes, add your passkeys again.",
+          "Webmail asks for the passkey only after the right password, and only once you have added one in Settings.",
+        ]}
+      />
+
       <H2 id="sending-refused">Sending is refused</H2>
       <List
         items={[
@@ -213,6 +240,52 @@ sudo rexo doctor              # check the whole server`}</Code>
         The server creates one-time recovery codes when two-step sign-in is turned on, but the admin panel does not
         show them in this release and its sign-in form only takes 6-digit codes. Do not count on recovery codes yet.
       </Callout>
+
+      <H3 id="lost-passkey">Lost passkey</H3>
+      <P>
+        If your account uses a passkey as its second step and you have lost the device, sign in with your password and
+        one of your recovery codes in place of the passkey, then remove the lost passkey under Account security and
+        add a new one. Without a recovery code, another owner or your organisation&apos;s administrator can use{" "}
+        <strong>Reset two-step sign-in</strong> on your account, as described above.
+      </P>
+
+      <H2 id="sso">Single sign-on problems</H2>
+      <P>
+        When sign-in through your identity provider fails, the panel&apos;s sign-in page shows a message and its
+        address ends in <Mono>?sso_error=</Mono> followed by one of these codes:
+      </P>
+      <List
+        items={[
+          <><Mono>sso_no_account</Mono>: the provider signed the person in, but no administrator in Rexo has that email address. Add them under Administrators with exactly the address the provider reports, or turn on creating accounts automatically.</>,
+          <><Mono>sso_disabled_account</Mono>: the matching administrator account is turned off. Turn it back on under Administrators.</>,
+          <><Mono>sso_email_unverified</Mono>: the provider did not say the email address is verified. Verify the address at the provider, or, if your provider never reports it, turn off &quot;email must be verified&quot; for this provider.</>,
+          <><Mono>sso_expired</Mono>: the sign-in took longer than 10 minutes, or was finished in a different browser from the one it started in. Start again from the sign-in page.</>,
+          <><Mono>sso_failed</Mono>: anything else, most often a wrong client secret, a redirect URI at the provider that does not match <Mono>https://&lt;your server name&gt;/api/v1/auth/sso/oidc/callback</Mono> exactly, or a provider that cannot be reached. Use <strong>Test</strong> on the provider under Access, Single sign-on, and check <Mono>sudo rexo logs api</Mono>.</>,
+        ]}
+      />
+      <P>
+        For LDAP, &quot;The email address or password is not correct&quot; also appears when the directory cannot be
+        reached over an encrypted connection, the service account cannot search, or the person is not in a mapped
+        group. <strong>Test</strong> checks the connection and the service account.
+      </P>
+      <H3 id="sso-locked-out">Locked out after requiring single sign-on</H3>
+      <P>
+        While single sign-on is required, only the break-glass accounts chosen when it was turned on can sign in with
+        a password. Sign in with one of them, then fix the provider or turn the requirement off under Access, Single
+        sign-on. If no break-glass account can sign in either, follow{" "}
+        <A href="#only-owner">If you are the only owner</A> for that account.
+      </P>
+
+      <H2 id="webhooks">Webhook problems</H2>
+      <List
+        items={[
+          <><strong>The endpoint was turned off.</strong> Rexo turns an endpoint off after 3 days of failed deliveries; the Webhooks screen shows the reason and the last answer. Fix the receiving side, check it with Send test, turn the endpoint back on, and resend any deliveries you still need.</>,
+          <><strong>The address is refused.</strong> Endpoints must use https and be reachable on the public internet. Addresses on your own network, on the server itself, or that redirect elsewhere are not accepted, for safety.</>,
+          <><strong>The signature does not match.</strong> Compute it over the raw request body exactly as it arrived, not over JSON you parsed and wrote out again; use the whole secret, including <Mono>whsec_</Mono>; and use the secret shown for this endpoint most recently (making a new secret stops the old one). See <A href="/docs/api#webhook-signature">Checking the signature</A>.</>,
+          <><strong>Every request is refused as too old.</strong> The receiver&apos;s clock is probably wrong. Turn on automatic time setting (NTP) on the receiving machine; a 5-minute allowance is normal.</>,
+          <><strong>The same event arrived twice.</strong> Deliveries are at least once. Ignore an <Mono>X-Rexo-Event-Id</Mono> you have already handled.</>,
+        ]}
+      />
 
       <H2 id="disk-full">The disk is full</H2>
       <P>

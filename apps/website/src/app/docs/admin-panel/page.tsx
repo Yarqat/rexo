@@ -4,7 +4,7 @@ import { pageMeta } from "@/lib/seo";
 export const metadata = pageMeta({
   title: "Managing your server: the admin panel",
   description:
-    "A tour of the Rexo.email admin panel: organisations, domains, DNS checks, mailboxes, aliases, shared mailboxes, groups, administrators and roles, API tokens, the mail queue, services and the audit log.",
+    "A tour of the Rexo.email admin panel: organisations, domains, DNS checks, mailboxes, aliases, shared mailboxes, groups, administrators and roles, API tokens, the mail queue, services, the audit log, passkeys, app passwords, webhooks and single sign-on.",
   path: "/docs/admin-panel",
 });
 
@@ -23,7 +23,7 @@ export default function AdminPanel() {
           ["Home", "Overview"],
           ["Mail", "Domains, Mailboxes, Aliases, Shared mailboxes, Groups, Message trace"],
           ["Server", "Organisations, Mail queue, Services (server owners only)"],
-          ["Access", "Administrators, API tokens, Audit log"],
+          ["Access", "Administrators, API tokens, Audit log, Webhooks, Single sign-on (server owners only)"],
           ["You", "Account security"],
         ]}
       />
@@ -69,6 +69,7 @@ export default function AdminPanel() {
           <><strong>New organisation</strong> asks for a name. A short name (used in links) is made from it.</>,
           "The detail page shows its domains and mailbox count, lets you rename it, and suspend or resume it. Suspending an organisation stops sign-in, sending and delivery for every domain in it. Nothing is deleted.",
           <><strong>Delete organisation</strong> asks you to type its name. An organisation can only be deleted once it has no domains left; delete those first.</>,
+          <><strong>Require app passwords for mail apps</strong> (server owners and the organisation&apos;s administrators): while it is on, mailbox passwords work only for webmail, and phone and desktop mail apps must use <A href="/docs/webmail#app-passwords">app passwords</A>. Tell people before you turn it on: their mail apps will ask for a password until they enter an app password.</>,
         ]}
       />
 
@@ -112,8 +113,9 @@ export default function AdminPanel() {
       <List
         items={[
           <><strong>New mailbox</strong>: domain, the part of the address before the @, the person&apos;s name, a password of at least 12 characters (Suggest makes one), and its space in MB, which defaults to the domain&apos;s setting. The password is shown once.</>,
-          <><strong>Manage</strong> opens the mailbox: storage used, name and space, two switches (Can sign in, Can send mail), Set new password, and Delete.</>,
+          <><strong>Manage</strong> opens the mailbox: storage used, name and space, two switches (Can sign in, Can send mail), Set new password, app passwords, and Delete.</>,
           <><strong>Delegates</strong>, on the mailbox&apos;s page, lets another mailbox in the same organisation read this one or send on its behalf. See <A href="/docs/sharing#delegation">Delegation</A>.</>,
+          <><strong>App passwords</strong>: the names of the mailbox&apos;s app passwords and when each was made, with Revoke to stop one at once (for example when a phone is lost). The passwords themselves are never shown. While the organisation requires app passwords, webmail sign-ins also appear here, and revoking one signs that browser out. Setting a new mailbox password stops all of its app passwords.</>,
         ]}
       />
       <Table
@@ -248,10 +250,103 @@ export default function AdminPanel() {
         from the app (not a recovery code). The new codes are shown once and the old ones stop working straight away.
         Sign out ends your session in this browser.
       </P>
+      <H3 id="passkeys">Passkeys</H3>
+      <P>
+        A passkey is a sign-in key kept by your phone, computer or a security key, unlocked with your fingerprint, face
+        or device PIN. Add one under Account security: give it a name, such as &quot;Work laptop&quot;, and follow what
+        your browser asks. Adding a passkey signs out your other browsers. If it is your first second step (no
+        authenticator app yet), you are shown a set of recovery codes once; keep them somewhere safe.
+      </P>
+      <List
+        items={[
+          <><strong>As a second step</strong>: sign in with your email address and password as usual, then confirm with your passkey instead of typing a code. If you also use an authenticator app, you can choose either.</>,
+          <><strong>On its own</strong>: on the sign-in page, choose <strong>Sign in with a passkey</strong> and confirm on your device. No password is needed, because the passkey already proves both that you have the device and that you unlocked it.</>,
+          "Add a passkey on each device you use, or a security key you keep safe. If every passkey and the authenticator app are lost, a recovery code still works in place of the second step.",
+          "Removing a passkey asks for your password or a current code from your authenticator app.",
+          "Passkeys work only when the panel is opened through the server's name over https, as in https://mail.example.org/admin.",
+        ]}
+      />
+
+      <H2 id="webhooks">Webhooks</H2>
+      <P>
+        Webhooks tell your own systems when something happens on the server, such as a domain being verified or a
+        mailbox being created, by sending a signed message to a web address you choose. Server owners can add
+        endpoints for the whole server or for one organisation; organisation administrators add them for their own
+        organisation, and those only receive that organisation&apos;s events.
+      </P>
+      <List
+        items={[
+          <><strong>New webhook</strong> asks for the address (it must start with https:// and be reachable on the public internet), an optional description, and which events to send: single events, every event of one kind (such as all mailbox events), or everything.</>,
+          "The signing secret is shown once, when the endpoint is made. Give it to whoever builds the receiving side; New secret makes a fresh one and the old one stops at once.",
+          <><strong>Send test</strong> sends a test event straight away and shows what the endpoint answered.</>,
+          <>Each endpoint shows its recent deliveries: the event, whether it was delivered, is waiting to be tried again or failed, the answer it got and how many attempts were made. <strong>Resend</strong> sends one again.</>,
+          "Failed deliveries are tried again for up to 3 days, in order. If an endpoint keeps failing for that long, Rexo turns it off and the Webhooks screen says why. Fix the receiver, then turn the endpoint back on.",
+        ]}
+      />
+      <P>
+        For the format of each message and how to check its signature, see{" "}
+        <A href="/docs/api#receiving-webhooks">Receiving webhooks</A> in the API reference.
+      </P>
+
+      <H2 id="sso">Single sign-on</H2>
+      <P>
+        Server owners can let administrators sign in with the accounts they already have at work, through an identity
+        provider that speaks OpenID Connect, or through a company directory (LDAP). Rexo matches people to existing
+        administrators by email address. Single sign-on is for administrators of the panel; mailboxes still sign in
+        with their own password.
+      </P>
+      <H3 id="sso-oidc">OpenID Connect</H3>
+      <P>At your identity provider, create an application (often called a web application or client) with:</P>
+      <Table
+        head={["Setting at the provider", "Value"]}
+        rows={[
+          ["Sign-in redirect URI (callback)", <Mono key="r">https://&lt;your server name&gt;/api/v1/auth/sso/oidc/callback</Mono>],
+          ["Grant type", "Authorization code (Rexo also uses PKCE)"],
+          ["Scopes", <><Mono key="s">openid email profile</Mono></>],
+        ]}
+      />
+      <P>
+        Then, in Rexo, under Access, Single sign-on, add an OpenID Connect provider with a name for the sign-in button,
+        the provider&apos;s issuer address (Rexo reads the rest of its settings from there), the client ID and the
+        client secret the provider gave you. You can choose which claim holds the email address (normally{" "}
+        <Mono>email</Mono>) and whether the provider must say the address is verified (on by default; leave it on
+        unless your provider does not report it). <strong>Test</strong> checks that Rexo can reach the provider.
+      </P>
+      <H3 id="sso-ldap">LDAP directory</H3>
+      <List
+        items={[
+          <>The connection must be encrypted: an address starting with <Mono>ldaps://</Mono>, or <Mono>ldap://</Mono> with STARTTLS turned on. Unencrypted directory connections are refused.</>,
+          "A service account (bind DN and password) that may search the directory, and the base DN to search under.",
+          <>A user filter that finds a person from what they type, with <Mono>{"{username}"}</Mono> where their entry goes, for example <Mono>{"(uid={username})"}</Mono>. The default is <Mono>{"(|(uid={username})(mail={username}))"}</Mono>, which accepts a user name or an email address.</>,
+          <>The attribute that holds the email address (normally <Mono>mail</Mono>) and the one that lists a person&apos;s groups (normally <Mono>memberOf</Mono>).</>,
+          "Group mappings: a directory group and the organisation it stands for. When any mappings exist, only people in a mapped group can sign in.",
+        ]}
+      />
+      <P>
+        People then sign in on the panel&apos;s sign-in page with their directory user name and password. The bind
+        password, like the OpenID Connect client secret, is stored encrypted and never shown again; the panel only
+        shows that one is set and its last 4 characters.
+      </P>
+      <H3 id="sso-provisioning">New administrators from single sign-on</H3>
+      <P>
+        Normally a person must already be an administrator in Rexo, with the same email address, to sign in this way.
+        Turn on <strong>Create accounts automatically</strong> and choose an organisation, and someone who signs in
+        without an account gets one as that organisation&apos;s administrator. With LDAP group mappings, they become
+        administrator of each organisation mapped to a group they are in. Existing administrators keep the roles they
+        have; change them under Administrators.
+      </P>
+      <H3 id="sso-require">Requiring single sign-on</H3>
+      <P>
+        <strong>Require single sign-on</strong> stops password and passkey sign-in for administrators, so leaving the
+        company&apos;s directory also ends access to Rexo. Before it can be turned on you must pick at least one
+        break-glass account: an active server owner who can still sign in with a password (and two-step sign-in) if
+        the identity provider is down or misconfigured. Keep that account&apos;s details somewhere safe, give it
+        two-step sign-in, and use it only in an emergency. API tokens keep working.
+      </P>
 
       <H2 id="not-yet">Not in this release</H2>
       <P>
-        Scheduled and remote backups, address verification, campaigns and webhooks are planned for later releases. Backups are made from the terminal today: see{" "}
+        Scheduled and remote backups, address verification and campaigns are planned for later releases. Backups are made from the terminal today: see{" "}
         <A href="/docs/backups">Backups and updates</A>.
       </P>
     </DocPage>

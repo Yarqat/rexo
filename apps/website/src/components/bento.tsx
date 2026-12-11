@@ -222,7 +222,7 @@ function SignIn() {
       <ul className="mt-4 grid gap-2 text-sm">
         <li className="flex items-center gap-2"><Smartphone className="size-4 text-[var(--a)]" aria-hidden />Authenticator app<span className="ml-auto text-xs text-muted">On</span></li>
         <li className="flex items-center gap-2"><KeyRound className="size-4 text-[var(--a)]" aria-hidden />App passwords<span className="ml-auto text-xs text-muted">2 active</span></li>
-        <li className="flex items-center gap-2"><Fingerprint className="size-4 text-[var(--a)]" aria-hidden />Passkey<span className="ml-auto text-xs text-muted">Second release</span></li>
+        <li className="flex items-center gap-2"><Fingerprint className="size-4 text-[var(--a)]" aria-hidden />Passkeys<span className="ml-auto text-xs text-muted">1 added</span></li>
       </ul>
     </div>
   );

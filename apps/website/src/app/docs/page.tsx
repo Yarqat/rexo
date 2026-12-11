@@ -44,8 +44,10 @@ export default function DocsHome() {
           "Calendar and contacts in webmail, with email invitations, synced with the calendar and contacts apps on your phone and computer",
           "An admin panel for organisations, domains, mailboxes, aliases, administrators, DNS checks, the mail queue and the audit log",
           "Shared mailboxes such as support@, delegation of a mailbox to a colleague, and group addresses with moderation",
-          "Two-step sign-in for administrators",
-          "A REST API with tokens, so your own software can manage domains and mailboxes",
+          "Two-step sign-in for administrators, with an authenticator app or passkeys",
+          "App passwords for mail apps, and passkeys as a second step in webmail",
+          "Single sign-on for administrators through OpenID Connect or LDAP",
+          "A REST API with tokens, so your own software can manage domains and mailboxes, and signed webhooks",
           "A rexo command on the server for status, logs, updates, backups and restores",
         ]}
       />
@@ -54,7 +56,7 @@ export default function DocsHome() {
         items={[
           <>Campaigns for newsletters, with a warm-up schedule and address verification<Later /></>,
           <>Vacation replies, forwarding and filter rules in webmail<Later /></>,
-          <>Webhooks, app passwords, scheduled backups and backups to remote storage<Later /></>,
+          <>Scheduled backups and backups to remote storage<Later /></>,
         ]}
       />
 
