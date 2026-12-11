@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { LoginForm } from "@/components/login-form";
+import { PreviewGate } from "@/components/preview-gate";
 import { currentSession } from "@/lib/server/http";
 
 export const metadata: Metadata = { title: "Sign in" };
@@ -29,7 +30,9 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
         <div className="rounded-3xl border border-line bg-surface p-6 shadow-lift sm:p-7">
           <h1 className="heading text-2xl">Sign in</h1>
           <p className="prose-body mt-1.5 text-sm text-muted">Use your email address and its password.</p>
-          <LoginForm expired={params.expired === "1"} />
+          <PreviewGate>
+            <LoginForm expired={params.expired === "1"} />
+          </PreviewGate>
         </div>
         <p className="prose-body mt-5 text-center text-xs text-muted">
           Forgot your password? Whoever manages your email can set a new one for you.

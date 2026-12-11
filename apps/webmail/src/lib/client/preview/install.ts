@@ -32,6 +32,65 @@ const ACCOUNTS = [
 ];
 const UNREAD = [0, 3, 12, 0, 1, 5, 0, 27, 2, 0, 0, 4];
 
+/**
+ * Made-up sign-in for the preview. Any address at example.org, example.com
+ * or example.net signs in with this password; anything else is refused the
+ * way the real server refuses a wrong password. The signed-in mailboxes are
+ * kept in sessionStorage so sign-in and sign-out survive page loads.
+ */
+export const PREVIEW_PASSWORD = "rexo-preview";
+const PREVIEW_DOMAINS = /@example\.(org|com|net)$/i;
+const SIGNED_IN_KEY = "rexo-preview-signed-in";
+const MAX_ACCOUNTS = 20;
+
+type PreviewAccount = { address: string; displayName: string };
+
+function loadSignedIn(): PreviewAccount[] {
+  try {
+    const raw = window.sessionStorage.getItem(SIGNED_IN_KEY);
+    if (raw) return JSON.parse(raw) as PreviewAccount[];
+  } catch {
+    /* fall through to the default */
+  }
+  return ACCOUNTS.map((a) => ({ ...a }));
+}
+
+function saveSignedIn(accounts: PreviewAccount[], active: string | null): void {
+  try {
+    window.sessionStorage.setItem(SIGNED_IN_KEY, JSON.stringify(accounts));
+    if (active) window.sessionStorage.setItem(`${SIGNED_IN_KEY}:active`, active);
+    else window.sessionStorage.removeItem(`${SIGNED_IN_KEY}:active`);
+  } catch {
+    /* storage is optional in the preview */
+  }
+}
+
+function loadActive(accounts: PreviewAccount[]): string | null {
+  try {
+    const active = window.sessionStorage.getItem(`${SIGNED_IN_KEY}:active`);
+    if (active && accounts.some((a) => a.address === active)) return active;
+  } catch {
+    /* fall through */
+  }
+  return accounts[0]?.address ?? null;
+}
+
+function unreadFor(address: string, index: number): number {
+  const known = ACCOUNTS.findIndex((a) => a.address === address);
+  return known >= 0 ? (UNREAD[known] ?? 0) : index % 3;
+}
+
+function checkPassword(address: string, password: unknown): Response | null {
+  if (!PREVIEW_DOMAINS.test(address) || password !== PREVIEW_PASSWORD) {
+    return fail(401, "invalid_credentials", "That email address and password don't match. Check both and try again.");
+  }
+  return null;
+}
+
+function displayNameFor(address: string): string {
+  return ACCOUNTS.find((a) => a.address === address)?.displayName ?? "";
+}
+
 interface Template {
   id: string;
   name: string;
@@ -45,6 +104,8 @@ interface Held {
   payload: Record<string, unknown>;
 }
 
+const initialAccounts = loadSignedIn();
+
 const state = {
   messages: buildMessages(),
   folders: FOLDERS.map((f) => ({ ...f })),
@@ -57,7 +118,9 @@ const state = {
   undo: new Map<string, FxMessage[]>(),
   settings: { displayName: ME.name, signature: "Maya Lindqvist\nLindqvist Studio", theme: "system", density: "comfortable", undoSendSeconds: 10, trustedImageSenders: ["@fieldnotes.example.com"], trackingDefault: { opens: false, clicks: false } } as Settings,
   nextUid: 900,
-  active: ME.address,
+  accounts: initialAccounts,
+  /** The mailbox this page works on; null when signed out of every mailbox. */
+  active: loadActive(initialAccounts) as string | null,
   accountsAsked: 0,
   notes: new Map<string, string>(),
   followups: [] as Array<{ id: string; messageId: string; subject: string; to: string[]; sentAt: string; dueAt: string; status: "waiting" | "due" | "replied" }>,
@@ -283,6 +346,24 @@ async function route(url: URL, method: string, init: RequestInit | undefined): P
   const b = method === "GET" ? {} : await body(init);
   recount();
 
+  /* ---- Sign-in ---- */
+  if (path === "/auth/login" && method === "POST") {
+    await sleep(400);
+    const address = String(b.address ?? "").trim().toLowerCase();
+    const refused = checkPassword(address, b.password);
+    if (refused) return refused;
+    // Signing in on the sign-in page replaces the active mailbox and keeps the others.
+    if (!state.accounts.some((a) => a.address === address)) {
+      if (state.accounts.length >= MAX_ACCOUNTS) state.accounts.pop();
+      state.accounts.unshift({ address, displayName: displayNameFor(address) });
+    }
+    state.active = address;
+    saveSignedIn(state.accounts, state.active);
+    return json({ address });
+  }
+  if (state.active === null && path !== "/auth/logout") {
+    return fail(401, "signed_out", "You are signed out. Sign in again to continue.");
+  }
   if (path === "/session") {
     return json(sessionInfo());
   }
@@ -466,16 +547,41 @@ async function route(url: URL, method: string, init: RequestInit | undefined): P
   if (path === "/accounts") {
     state.accountsAsked += 1;
     // The first answer has some counts still unknown, as a busy server would send.
-    return json({ active: state.active, items: ACCOUNTS.map((a, i) => ({ ...a, unread: state.accountsAsked === 1 && i % 4 === 3 ? null : UNREAD[i] })) });
+    return json({
+      active: state.active,
+      items: state.accounts.map((a, i) => ({ ...a, unread: state.accountsAsked === 1 && i % 4 === 3 ? null : unreadFor(a.address, i) })),
+    });
   }
   if (path === "/accounts/switch") {
-    const target = ACCOUNTS.find((a) => a.address === b.address);
+    const target = state.accounts.find((a) => a.address === b.address);
     if (!target) return fail(401, "account_signed_out", "That mailbox is no longer signed in here. Sign in to it again.");
     state.active = target.address;
+    saveSignedIn(state.accounts, state.active);
     return json(sessionInfo());
   }
-  if (path === "/accounts/add") return fail(409, "too_many_accounts", "You can be signed in to up to 20 mailboxes. Sign out of one first.");
-  if (path === "/accounts/sign-out") return json({ ok: true, active: b.address && b.address !== ME.address ? ME.address : null });
+  if (path === "/accounts/add") {
+    await sleep(400);
+    const address = String(b.address ?? "").trim().toLowerCase();
+    const refused = checkPassword(address, b.password);
+    if (refused) return refused;
+    if (!state.accounts.some((a) => a.address === address)) {
+      if (state.accounts.length >= MAX_ACCOUNTS) {
+        return fail(409, "too_many_accounts", "You can be signed in to up to 20 mailboxes. Sign out of one first.");
+      }
+      state.accounts.push({ address, displayName: displayNameFor(address) });
+    }
+    state.active = address;
+    saveSignedIn(state.accounts, state.active);
+    return json({ address });
+  }
+  if (path === "/accounts/sign-out" || path === "/auth/logout") {
+    // No address on sign-out means every mailbox; logout means the current one.
+    const target = path === "/auth/logout" ? state.active : typeof b.address === "string" ? b.address : null;
+    state.accounts = target ? state.accounts.filter((a) => a.address !== target) : [];
+    if (!state.active || !state.accounts.some((a) => a.address === state.active)) state.active = state.accounts[0]?.address ?? null;
+    saveSignedIn(state.accounts, state.active);
+    return json({ ok: true, active: state.active });
+  }
 
   /* ---- Tracking ---- */
   if (path === "/tracking") {
@@ -660,7 +766,6 @@ async function route(url: URL, method: string, init: RequestInit | undefined): P
     });
     return new Response(stream, { headers: { "content-type": "application/x-ndjson" } });
   }
-  if (path === "/auth/logout") return json({ ok: true });
   if (path.startsWith("/workspace/")) return json({ items: [] });
   if (path === "/mail-rules") return fail(503, "unavailable", "Filters are not available in the preview.");
 
@@ -668,7 +773,7 @@ async function route(url: URL, method: string, init: RequestInit | undefined): P
 }
 
 function sessionInfo() {
-  const account = ACCOUNTS.find((a) => a.address === state.active) ?? ACCOUNTS[0]!;
+  const account = state.accounts.find((a) => a.address === state.active) ?? { address: state.active ?? ME.address, displayName: "" };
   return {
     address: account.address,
     csrf: "preview",

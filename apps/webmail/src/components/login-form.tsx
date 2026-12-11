@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import { api, ApiError } from "@/lib/client/api";
 import type { PasskeyRequired } from "@/lib/shared/identity";
 import { PasskeyStep } from "./identity/passkey-step";
+import { PREVIEW } from "./preview-gate";
 import { Button, cx, Field, InlineError, inputClass } from "./ui";
 
 /**
@@ -84,6 +85,12 @@ export function LoginForm({ expired, mode = "sign-in", onAdded }: { expired: boo
 
   return (
     <form onSubmit={submit} noValidate className="mt-5 grid gap-4">
+      {PREVIEW && (
+        <p className="rounded-xl bg-sun-tint px-3 py-2.5 text-sm text-ink">
+          Preview with made-up mail. Sign in with any address at example.org, example.com or example.net and the password{" "}
+          <code className="whitespace-nowrap rounded bg-surface px-1 font-mono text-[0.8rem]">rexo-preview</code>.
+        </p>
+      )}
       {expired && !error && (
         <p role="status" className="flex items-start gap-2 rounded-xl bg-blush px-3 py-2.5 text-sm text-muted">
           <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
