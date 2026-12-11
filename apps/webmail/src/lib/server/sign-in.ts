@@ -19,16 +19,23 @@ import { createSession, destroySession, type Session } from "./session";
  */
 export type SignInMode = "imap" | "minted";
 
+/** "login" from the sign-in page; "add" adds another mailbox next to those already signed in. */
+export type SignInPurpose = "login" | "add";
+
 export interface PendingSignIn {
   address: string;
   password: string;
   mode: SignInMode;
   createdAt: number;
+  purpose: SignInPurpose;
 }
 
 export const PENDING_COOKIE = "rexo_mail_pending";
 export const PENDING_TTL_SECONDS = 5 * 60;
 export const PENDING_COOKIE_PATH = "/mailapi/auth";
+/** Adding a mailbox: the passkey answer may come to /mailapi/accounts/add or /mailapi/auth/passkey. */
+export const PENDING_ADD_COOKIE = "rexo_mail_pending_add";
+export const PENDING_ADD_COOKIE_PATH = "/mailapi";
 
 const PENDING_ID = /^[A-Za-z0-9_-]{43}$/;
 /** The API's ids are UUIDs; anything else never goes into a URL. */
@@ -139,9 +146,9 @@ function pendingSealKey(id: string): Buffer {
  * passkey. Sealed exactly like a session (key from the id, Redis key a hash
  * of it), so a copy of Redis alone reveals nothing.
  */
-export async function createPending(address: string, password: string, mode: SignInMode): Promise<string> {
+export async function createPending(address: string, password: string, mode: SignInMode, purpose: SignInPurpose = "login"): Promise<string> {
   const id = randomBytes(32).toString("base64url");
-  const stored: PendingSignIn = { address, password, mode, createdAt: Date.now() };
+  const stored: PendingSignIn = { address, password, mode, createdAt: Date.now(), purpose };
   const key = pendingKey(id);
   await redis().set(key, seal(pendingSealKey(id), Buffer.from(JSON.stringify(stored), "utf8"), key), "EX", PENDING_TTL_SECONDS);
   return id;
@@ -161,7 +168,7 @@ export async function takePending(id: string | undefined): Promise<PendingSignIn
       return null;
     }
     if (Date.now() - stored.createdAt > PENDING_TTL_SECONDS * 1000) return null;
-    return stored;
+    return { ...stored, purpose: stored.purpose === "add" ? "add" : "login" };
   } catch {
     return null;
   }

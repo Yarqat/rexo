@@ -1,12 +1,13 @@
 import type { ImapFlow } from "imapflow";
 import { cookies } from "next/headers";
 import type { ApiErrorBody } from "@/lib/shared/types";
+import { refreshAccountCookies, resolveSession, signOutOf } from "./accounts";
 import { hasValidCsrfToken, isSameOrigin } from "./csrf";
 import { cookieSecure, extraAllowedOrigins } from "./env";
 import { HttpError } from "./errors";
-import { closeImapSession, isAuthFailure, withImap } from "./imap";
+import { isAuthFailure, withImap } from "./imap";
 import { PoolTimeoutError } from "./pool";
-import { destroySession, loadSession, SESSION_COOKIE, SESSION_TTL_SECONDS, type Session } from "./session";
+import { SESSION_COOKIE, type Session } from "./session";
 
 const BASE_HEADERS: Record<string, string> = {
   // Mail content must never be kept by a shared cache or the back/forward cache of a public computer.
@@ -24,22 +25,26 @@ export function errorResponse(err: HttpError): Response {
   return json(body, err.status, err.headers);
 }
 
+/**
+ * Slides the lifetime of this browser's session cookies and drops expired
+ * mailboxes from its list. It does not change which mailbox is active: a tab
+ * working on another mailbox through X-Rexo-Account must not switch the
+ * others. `id` becomes active only when the browser has no active mailbox.
+ */
 export async function setSessionCookie(id: string): Promise<void> {
-  (await cookies()).set(SESSION_COOKIE, id, {
-    httpOnly: true,
-    secure: cookieSecure(),
-    sameSite: "lax",
-    path: "/",
-    maxAge: SESSION_TTL_SECONDS,
-  });
+  await refreshAccountCookies(id);
 }
 
 export async function clearSessionCookie(): Promise<void> {
   (await cookies()).set(SESSION_COOKIE, "", { httpOnly: true, secure: cookieSecure(), sameSite: "lax", path: "/", maxAge: 0 });
 }
 
-export async function currentSession(): Promise<Session | null> {
-  return loadSession((await cookies()).get(SESSION_COOKIE)?.value);
+/**
+ * The mailbox this request works on: the browser's active session, or the one
+ * a tab names with `X-Rexo-Account` (or `?account=` on GET) if it is signed in on this browser.
+ */
+export async function currentSession(request?: Request): Promise<Session | null> {
+  return resolveSession(request);
 }
 
 /** The address of the browser, as reported by the reverse proxy in front of us. */
@@ -105,7 +110,7 @@ export function authed(handler: Handler): (request: Request) => Promise<Response
     try {
       const mutating = request.method !== "GET" && request.method !== "HEAD";
       if (mutating) assertSameOrigin(request);
-      session = await currentSession();
+      session = await currentSession(request);
       if (!session) throw new HttpError(401, "signed_out", "You are signed out. Sign in again to continue.");
       if (mutating && !hasValidCsrfToken(request.headers, session.csrf)) {
         throw new HttpError(403, "bad_csrf", "This page is out of date. Reload it and try again.");
@@ -114,10 +119,8 @@ export function authed(handler: Handler): (request: Request) => Promise<Response
       return await handler({ request, url: new URL(request.url), session: s, imap: (fn) => withImap(s, fn) });
     } catch (err) {
       if (isAuthFailure(err) && session) {
-        // The password no longer works (changed, or the mailbox was suspended): end the session.
-        await destroySession(session.id).catch(() => {});
-        await closeImapSession(session.id).catch(() => {});
-        await clearSessionCookie().catch(() => {});
+        // The password no longer works (changed, or the mailbox was suspended): end that session only.
+        await signOutOf(session).catch(() => {});
         return errorResponse(new HttpError(401, "signed_out", "Your password no longer works here. Sign in again."));
       }
       return errorResponse(translate(err));

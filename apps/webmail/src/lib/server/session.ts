@@ -50,12 +50,13 @@ export async function createSession(address: string, password: string, extra: { 
   return { id, ...stored };
 }
 
-/** Loads a session and pushes its expiry another 12 hours out. */
-export async function loadSession(id: string | undefined): Promise<Session | null> {
-  if (!id || !ID_PATTERN.test(id)) return null;
-  const key = redisKey(id);
-  const sealed = await redis().getexBuffer(key, "EX", SESSION_TTL_SECONDS);
-  if (!sealed) return null;
+/** True for something shaped like a session id; says nothing about whether it is signed in. */
+export function isSessionId(id: unknown): id is string {
+  return typeof id === "string" && ID_PATTERN.test(id);
+}
+
+/** Opens a sealed record; an unreadable one (tampered with, or sealed under an old secret) is deleted. */
+async function unseal(id: string, key: string, sealed: Buffer): Promise<Session | null> {
   const plain = open(sessionKey(id), sealed, key);
   if (!plain) {
     // Unreadable means tampered with or sealed under an old secret: useless either way.
@@ -74,7 +75,32 @@ export async function loadSession(id: string | undefined): Promise<Session | nul
   }
 }
 
+/** Loads a session and pushes its expiry another 12 hours out. */
+export async function loadSession(id: string | undefined): Promise<Session | null> {
+  if (!isSessionId(id)) return null;
+  const key = redisKey(id);
+  const sealed = await redis().getexBuffer(key, "EX", SESSION_TTL_SECONDS);
+  if (!sealed) return null;
+  return unseal(id, key, sealed);
+}
+
+/**
+ * Reads several sessions in one round trip WITHOUT extending their expiry,
+ * for looking through the other mailboxes signed in on this browser. Only the
+ * session a request actually uses slides, so a mailbox nobody has opened for
+ * 12 hours still expires while the others are in use. Missing, expired and
+ * unreadable sessions are left out; the order of `ids` is kept.
+ */
+export async function peekSessions(ids: string[]): Promise<Session[]> {
+  const valid = ids.filter(isSessionId);
+  if (valid.length === 0) return [];
+  const keys = valid.map(redisKey);
+  const values = await redis().mgetBuffer(...keys);
+  const sessions = await Promise.all(valid.map((id, i) => (values[i] ? unseal(id, keys[i]!, values[i]!) : Promise.resolve(null))));
+  return sessions.filter((s): s is Session => s !== null);
+}
+
 export async function destroySession(id: string | undefined): Promise<void> {
-  if (!id || !ID_PATTERN.test(id)) return;
+  if (!isSessionId(id)) return;
   await redis().del(redisKey(id));
 }

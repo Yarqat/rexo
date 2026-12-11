@@ -180,4 +180,24 @@ describe("KeyedPool", () => {
     await expect(pool.use("s1", async () => "ok")).resolves.toBe("ok");
     await pool.drainAll();
   });
+  it("never hands one key's connection to another key, even under load and while one key is drained", async () => {
+    const { pool, created } = makePool({ maxPerKey: 2 });
+    const keys = ["a", "b", "c"];
+    const wrong: string[] = [];
+    const results = await Promise.allSettled(
+      Array.from({ length: 60 }, (_, i) => {
+        const key = keys[i % keys.length]!;
+        return pool.use(key, async (c) => {
+          if (c.key !== key) wrong.push(`${key} got ${c.key}`);
+          await sleep(1 + (i % 3));
+        });
+      }).concat([sleep(5).then(() => pool.drain("b"))]),
+    );
+    // Requests still queued for the drained key are refused, never served by another key.
+    for (const r of results) if (r.status === "rejected") expect(String(r.reason)).toContain("session was closed");
+    expect(wrong).toEqual([]);
+    expect(new Set(created.map((c) => c.key))).toEqual(new Set(keys));
+    for (const key of keys) expect(created.filter((c) => c.key === key && !c.closed).length).toBeLessThanOrEqual(2);
+    await pool.drainAll();
+  });
 });
