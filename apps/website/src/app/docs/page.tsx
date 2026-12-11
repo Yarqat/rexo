@@ -49,6 +49,7 @@ export default function DocsHome() {
           "App passwords for mail apps, and passkeys as a second step in webmail",
           "Single sign-on for administrators through OpenID Connect or LDAP",
           "A REST API with tokens, so your own software can manage domains and mailboxes, and signed webhooks",
+          "Campaigns for opted-in lists, with sending subdomains, a warm-up schedule and address checking",
           "A rexo command on the server for status, logs, updates, backups and restores",
           <>AI drafting in webmail, off until you switch it on for a domain, with the AI provider of your choice or a model you run yourself (<A key="ai" href="/docs/ai-drafting">AI drafting</A>)</>,
         ]}
@@ -56,7 +57,6 @@ export default function DocsHome() {
       <H3 id="later">Planned for later releases</H3>
       <List
         items={[
-          <>Campaigns for newsletters, with a warm-up schedule and address verification<Later /></>,
           <>Scheduled backups and backups to remote storage<Later /></>,
         ]}
       />

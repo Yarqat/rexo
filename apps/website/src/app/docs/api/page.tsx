@@ -4,7 +4,7 @@ import { pageMeta } from "@/lib/seo";
 export const metadata = pageMeta({
   title: "API reference",
   description:
-    "The Rexo.email REST API: base URL, API tokens and browser sessions, errors, pagination, rate limits, and every endpoint for organisations, domains, mailboxes, aliases, shared mailboxes, the message trace, delegates, groups, administrators, tokens, the queue, the audit log, the outbound relay, MTA-STS, DMARC and TLS reports and held mail, plus passkeys, app passwords, single sign-on and signed webhooks with signature checking examples.",
+    "The Rexo.email REST API: base URL, API tokens and browser sessions, errors, pagination, rate limits, and every endpoint for organisations, domains, mailboxes, aliases, shared mailboxes, the message trace, delegates, groups, administrators, tokens, the queue, the audit log, the outbound relay, MTA-STS, DMARC and TLS reports, held mail and campaigns, plus passkeys, app passwords, single sign-on and signed webhooks with signature checking examples.",
   path: "/docs/api",
 });
 
@@ -492,6 +492,145 @@ curl -X POST https://mail.example.org/api/v1/shared-mailboxes/<id>/members \\
     ],
     example: { label: "Is setup done?", code: `curl https://mail.example.org/api/v1/setup/status` },
   },
+  // --- campaigns ---
+  {
+    id: "sending-domains",
+    title: "Sending domains",
+    intro: "Subdomains campaigns are sent from, such as news.example.org, each with its own DKIM key, daily limit and warm-up schedule. Campaign endpoints are for server owners and organisation administrators. The owner adds organizationId when there is more than one organisation.",
+    object: {
+      name: "Sending domain",
+      fields: [
+        ["id", "uuid", ""],
+        ["organizationId", "uuid", ""],
+        ["parentDomainId", "uuid", "The verified domain it belongs to"],
+        ["name", "string", "For example news.example.org"],
+        ["status", "string", "pending or verified (MX, SPF, DKIM, DMARC and PTR all passed once)"],
+        ["dkimRecord", "object | null", "{ name, value } of the TXT record to publish"],
+        ["dnsRecords", "array", "The last DNS check, in the same shape as a domain's DNS check"],
+        ["dailyCap", "integer", "Messages a day while no warm-up runs"],
+        ["todayCap", "integer", "Today's limit, from the warm-up schedule when one runs"],
+        ["sentToday", "integer", "Messages sent today (UTC)"],
+        ["warmup", "object", "{ enabled, target, day, startedAt, note, daysToTarget }"],
+        ["slowdowns", "array", "[{ provider, factor, until, reason }] for providers being sent to more slowly"],
+      ],
+    },
+    endpoints: [
+      { method: "GET", path: "/sending-domains", who: MANAGERS, does: "List sending domains.", query: [...PAGING, ["organizationId", "uuid", "One organisation only"]], returns: "A page of sending domains." },
+      { method: "POST", path: "/sending-domains", who: MANAGERS, does: "Add a subdomain of a verified domain. A DKIM key is made and a first DNS check is run.", body: [["parentDomainId", "uuid", "Required"], ["name", "string", "Required. The subdomain in full, or just its first part such as news"]], returns: "The sending domain. 422 domain_not_verified, 409 sending_domain_exists." },
+      { method: "GET", path: "/sending-domains/{id}", who: MANAGERS, does: "One sending domain.", returns: "The sending domain." },
+      { method: "PATCH", path: "/sending-domains/{id}", who: MANAGERS, does: "Change the daily limit.", body: [["dailyCap", "integer", "1 to 1,000,000"]], returns: "The sending domain." },
+      { method: "DELETE", path: "/sending-domains/{id}", who: MANAGERS, does: "Delete it, with its key and its campaigns.", returns: "{ ok: true }. 409 sending_domain_in_use while a campaign is scheduled, sending or paused." },
+      { method: "POST", path: "/sending-domains/{id}/check", who: MANAGERS, does: "Check its DNS records now.", returns: "The sending domain with dnsRecords filled in." },
+      { method: "POST", path: "/sending-domains/{id}/warmup", who: MANAGERS, does: "Start a warm-up schedule. DNS is checked first.", body: [["target", "integer", "Required. Messages a day to grow to, 100 to 1,000,000"]], returns: "The sending domain. 422 dns_not_ready names the records that fail." },
+      { method: "DELETE", path: "/sending-domains/{id}/warmup", who: MANAGERS, does: "Stop the warm-up; the fixed daily limit applies again.", returns: "The sending domain." },
+      { method: "GET", path: "/sending-domains/{id}/health", who: MANAGERS, does: "Sent, delivered, delayed, bounced and spam reports per day, overall and per provider, and the schedule.", query: [["days", "integer", "1 to 90. Default 30"]], returns: "{ todayCap, warmup, slowdowns, days: [{ day, sent, delivered, deferred, bounced, complained, cap, providers }], schedule: [{ day, cap }] }" },
+    ],
+    example: { label: "Add news.example.org", code: `curl -X POST https://mail.example.org/api/v1/sending-domains \\
+  -H "Authorization: Bearer $REXO_TOKEN" -H "Content-Type: application/json" \\
+  -d '{"parentDomainId":"5f0c...","name":"news"}'` },
+  },
+  {
+    id: "campaign-lists",
+    title: "Lists and subscribers",
+    intro: "Every subscriber keeps a consent record: how they joined (form, import, manual or api), when, who recorded it and how they agreed. Addresses on the organisation's suppression list cannot be added, by hand or by import.",
+    object: {
+      name: "Subscriber",
+      fields: [
+        ["id", "uuid", ""],
+        ["listId", "uuid", ""],
+        ["email", "string", "Lowercase"],
+        ["name", "string", ""],
+        ["fields", "object", "Custom fields for merge tags"],
+        ["status", "string", "pending, subscribed, unsubscribed, bounced or complained"],
+        ["consent", "object", "{ source, at, by, ip, note, confirmedAt }"],
+        ["softBounces", "integer", "Delivery failures in a row"],
+        ["verification", "string | null", "good, risky or bad after an address check"],
+      ],
+    },
+    endpoints: [
+      { method: "GET", path: "/campaign-lists", who: MANAGERS, does: "List lists, with counts by status.", query: [...PAGING, ["organizationId", "uuid", ""]], returns: "A page of lists." },
+      { method: "POST", path: "/campaign-lists", who: MANAGERS, does: "Create a list.", body: [["name", "string", "Required"], ["sendingDomainId", "uuid", "Sends the sign-up confirmations"], ["fromName", "string", ""], ["fromLocalPart", "string", "Default news"], ["postalAddress", "string", "Needed before a campaign can be sent to the list"], ["redirectUrl", "string", "https:// page shown after signing up"], ["description", "string", ""]], returns: "The list, with formUrl." },
+      { method: "PATCH", path: "/campaign-lists/{id}", who: MANAGERS, does: "Change a list. Same fields as creating.", returns: "The list." },
+      { method: "DELETE", path: "/campaign-lists/{id}", who: MANAGERS, does: "Delete a list and its subscribers.", returns: "{ ok: true }. 409 list_in_use while campaigns refer to it." },
+      { method: "GET", path: "/campaign-lists/{id}/form", who: MANAGERS, does: "The HTML sign-up form to paste into a website.", returns: "{ action, html, ready }" },
+      { method: "GET", path: "/campaign-lists/{id}/subscribers", who: MANAGERS, does: "List subscribers.", query: [...PAGING, ["status", "string", ""], ["verification", "string", "good, risky, bad or unchecked"]], returns: "A page of subscribers." },
+      { method: "POST", path: "/campaign-lists/{id}/subscribers", who: MANAGERS, does: "Add one person who agreed to receive mail.", body: [["email", "string", "Required"], ["name", "string", ""], ["fields", "object", "Text values"], ["consentNote", "string", "Required. How they agreed"], ["consentConfirmed", "boolean", "Required. Must be true"]], returns: "The subscriber. 409 address_suppressed, 409 subscriber_exists." },
+      { method: "PATCH", path: "/campaign-subscribers/{id}", who: MANAGERS, does: "Change name or fields, or unsubscribe the person.", body: [["name", "string", ""], ["fields", "object", ""], ["status", "string", "unsubscribed (also suppresses the address)"]], returns: "The subscriber." },
+      { method: "DELETE", path: "/campaign-subscribers/{id}", who: MANAGERS, does: "Delete a subscriber. A suppression stays.", returns: "{ ok: true }" },
+      { method: "POST", path: "/campaign-lists/{id}/imports/preview", who: MANAGERS, does: "What importing these rows would do, row by row. Nothing is saved.", body: [["rows", "array", "Required. Up to 1000 of { email, name?, fields? }"]], returns: "{ rows: [{ row, email, outcome: add | skip, message }], add, skip }" },
+      { method: "POST", path: "/campaign-lists/{id}/imports", who: MANAGERS, does: "Start an import, recording your consent confirmation.", body: [["consentStatement", "string", "Required. How the people agreed"], ["consentConfirmed", "boolean", "Required. Must be true"], ["fileName", "string", ""]], returns: "The import, with its id." },
+      { method: "POST", path: "/campaign-imports/{id}/rows", who: MANAGERS, does: "Add rows to an import, up to 1000 per call, within a day of starting it.", body: [["rows", "array", "Required"]], returns: "{ added, skipped, rows }" },
+    ],
+    example: { label: "Add a subscriber", code: `curl -X POST https://mail.example.org/api/v1/campaign-lists/$LIST/subscribers \\
+  -H "Authorization: Bearer $REXO_TOKEN" -H "Content-Type: application/json" \\
+  -d '{"email":"ana@example.com","name":"Ana","consentNote":"Ticked the box at checkout","consentConfirmed":true}'` },
+  },
+  {
+    id: "campaign-suppressions",
+    title: "Suppression list and templates",
+    intro: "The suppression list holds addresses that never receive campaigns from the organisation. Unsubscribes and spam reports can only be lifted by the person signing up again and confirming; bounces and manual entries can be removed. Templates are saved messages to start campaigns from.",
+    endpoints: [
+      { method: "GET", path: "/campaign-suppressions", who: MANAGERS, does: "List suppressed addresses.", query: [...PAGING, ["organizationId", "uuid", ""], ["reason", "string", "unsubscribed, hard_bounce, soft_bounce, complaint or manual"]], returns: "A page of { id, organizationId, email, reason, detail, removable, createdAt }." },
+      { method: "POST", path: "/campaign-suppressions", who: MANAGERS, does: "Suppress an address.", body: [["email", "string", "Required"], ["detail", "string", ""], ["organizationId", "uuid", ""]], returns: "The entry." },
+      { method: "DELETE", path: "/campaign-suppressions/{id}", who: MANAGERS, does: "Remove a bounce or manual entry.", returns: "{ ok: true }. 409 suppression_locked for unsubscribes and spam reports." },
+      { method: "GET", path: "/campaign-templates", who: MANAGERS, does: "List templates. GET /campaign-templates/{id} returns one.", query: [...PAGING, ["organizationId", "uuid", ""]], returns: "A page of { id, organizationId, name, subject, html, text, createdAt, updatedAt }." },
+      { method: "POST", path: "/campaign-templates", who: MANAGERS, does: "Create a template. PATCH /campaign-templates/{id} changes one; DELETE removes it.", body: [["name", "string", "Required"], ["subject", "string", ""], ["html", "string", "Up to 80,000 characters"], ["text", "string", ""]], returns: "The template." },
+    ],
+    example: { label: "Suppress an address", code: `curl -X POST https://mail.example.org/api/v1/campaign-suppressions \\
+  -H "Authorization: Bearer $REXO_TOKEN" -H "Content-Type: application/json" \\
+  -d '{"email":"someone@example.com","detail":"Asked by phone not to be mailed"}'` },
+  },
+  {
+    id: "campaigns",
+    title: "Campaigns",
+    intro: "A campaign goes to everyone subscribed to its list when it starts, except suppressed addresses and addresses checked as bad. Sending is paced and stays within the sending domain's daily limit. A campaign pauses by itself when more than 5% of at least 50 messages bounce, or when more than 0.3% of at least 200 messages (or 10 in all) are reported as spam.",
+    object: {
+      name: "Campaign",
+      fields: [
+        ["id", "uuid", ""],
+        ["name", "string", ""],
+        ["listId, sendingDomainId", "uuid", ""],
+        ["subject, html, text", "string", "Merge tags such as {{ first_name | there }} are filled in per person"],
+        ["fromName, fromLocalPart, fromAddress", "string", "The sender, on the sending domain"],
+        ["replyTo", "string", ""],
+        ["status", "string", "draft, scheduled, sending, paused, sent or cancelled"],
+        ["pausedReason, waitingReason", "string", "Why it paused, or what it is waiting for (daily limit, pacing)"],
+        ["trackOpens, trackClicks", "boolean", "Off by default"],
+        ["skipRisky", "boolean", "Leave out addresses checked as risky"],
+        ["totalRecipients, sent", "integer", ""],
+      ],
+    },
+    endpoints: [
+      { method: "GET", path: "/campaigns", who: MANAGERS, does: "List campaigns.", query: [...PAGING, ["organizationId", "uuid", ""], ["status", "string", ""]], returns: "A page of campaigns." },
+      { method: "POST", path: "/campaigns", who: MANAGERS, does: "Create a draft.", body: [["name", "string", "Required"], ["listId", "uuid", "Required"], ["sendingDomainId", "uuid", "Required"], ["fromLocalPart", "string", "Required"], ["templateId", "uuid", "Copies subject, HTML and text"], ["subject, html, text, fromName, replyTo", "string", ""], ["trackOpens, trackClicks, skipRisky", "boolean", ""]], returns: "The campaign." },
+      { method: "PATCH", path: "/campaigns/{id}", who: MANAGERS, does: "Change a draft or scheduled campaign.", returns: "The campaign. 409 campaign_not_editable once it has started." },
+      { method: "DELETE", path: "/campaigns/{id}", who: MANAGERS, does: "Delete a draft, sent or cancelled campaign and its report.", returns: "{ ok: true }" },
+      { method: "POST", path: "/campaigns/{id}/preview", who: MANAGERS, does: "The message as one subscriber would get it.", body: [["subscriberId", "uuid", "Default: the first subscriber"]], returns: "{ subject, html, text, unknownTags, recipients }" },
+      { method: "POST", path: "/campaigns/{id}/test", who: MANAGERS, does: "Send it to up to five addresses, marked [Test]. 20 an hour per campaign.", body: [["to", "array", "Required"]], returns: "{ sent, failed: [{ to, message }] }" },
+      { method: "POST", path: "/campaigns/{id}/schedule", who: MANAGERS, does: "Send now, or at a later time.", body: [["at", "date-time", "Leave out to send now"]], returns: "The campaign. 422 campaign_not_ready says what is missing; 422 no_recipients." },
+      { method: "POST", path: "/campaigns/{id}/pause", who: MANAGERS, does: "Pause sending. POST /campaigns/{id}/resume carries on.", returns: "The campaign." },
+      { method: "POST", path: "/campaigns/{id}/cancel", who: MANAGERS, does: "Stop for good. Unsent messages are not sent.", returns: "The campaign." },
+      { method: "GET", path: "/campaigns/{id}/report", who: MANAGERS, does: "Sent, delivered, delayed, bounced (hard and soft), spam reports, unsubscribes, and opens and clicks when tracking is on. Opens are always an estimate.", returns: "{ recipients, queued, sent, failed, skipped, delivered, deferred, bounced, hardBounced, softBounced, complained, unsubscribed, opens, clicks, byProvider }" },
+      { method: "GET", path: "/campaigns/{id}/recipients", who: MANAGERS, does: "One row per recipient.", query: [...PAGING, ["status", "string", "queued, sent, failed, skipped, delivered, deferred, bounced, complained or unsubscribed"]], returns: "A page of { id, email, provider, status, delivery, bounceType, detail, sentAt, deliveredAt, complainedAt, unsubscribedAt }." },
+    ],
+    example: { label: "Send a campaign now", code: `curl -X POST https://mail.example.org/api/v1/campaigns/$CAMPAIGN/schedule \\
+  -H "Authorization: Bearer $REXO_TOKEN" -H "Content-Type: application/json" -d '{}'` },
+  },
+  {
+    id: "campaign-verification",
+    title: "Address verification",
+    intro: "Checks addresses with ZeroBounce or NeverBounce, using the organisation's own account and API key. The key is stored encrypted and never returned; only its last four characters are.",
+    endpoints: [
+      { method: "GET", path: "/campaign-verification", who: MANAGERS, does: "Which service is connected.", query: [["organizationId", "uuid", ""]], returns: "{ organizationId, provider, keySet, keyLast4, updatedAt, providers: [{ id, name, pricing }] }" },
+      { method: "POST", path: "/campaign-verification", who: MANAGERS, does: "Connect a service. The key is tested with it first. DELETE /campaign-verification disconnects.", body: [["provider", "string", "Required. zerobounce or neverbounce"], ["apiKey", "string", "Required"], ["organizationId", "uuid", ""]], returns: "The settings. 400 when the service refuses the key." },
+      { method: "GET", path: "/campaign-verification/credits", who: MANAGERS, does: "Credits left with the service, and what a check costs.", returns: "{ provider, credits, cost }" },
+      { method: "POST", path: "/campaign-verification/check", who: MANAGERS, does: "Check one address (one credit). Subscribers with it get the result.", body: [["email", "string", "Required"]], returns: "{ email, result: good | risky | bad, detail }" },
+      { method: "POST", path: "/campaign-lists/{id}/verify", who: MANAGERS, does: "Check every subscribed address on a list in the background. GET on the same path lists the checks and their progress.", returns: "{ id, status, total, checked, good, risky, bad, error }" },
+    ],
+    example: { label: "Check one address", code: `curl -X POST https://mail.example.org/api/v1/campaign-verification/check \\
+  -H "Authorization: Bearer $REXO_TOKEN" -H "Content-Type: application/json" \\
+  -d '{"email":"ana@example.com"}'` },
+  },
 ];
 
 const methodColour: Record<Endpoint["method"], string> = {
@@ -676,6 +815,18 @@ X-Request-Id: 3f2b6c1e-…
         ]}
       />
 
+      <H2 id="campaign-links">Sign-up forms and unsubscribe links</H2>
+      <P>
+        These public addresses need no token and use no cookies. A list&apos;s sign-up form posts to{" "}
+        <Mono>/api/v1/public/campaigns/subscribe/{"{formKey}"}</Mono> as an ordinary HTML form, or as JSON when you send{" "}
+        <Mono>Accept: application/json</Mono> (answer <Mono>{"{ ok: true }"}</Mono>). Nobody is subscribed until they click
+        the link in the confirmation message. Unsubscribe links in campaign messages work with one click from mail apps
+        (RFC 8058) and from a page with a button; neither needs a sign-in.
+      </P>
+      <Code label="Sign up from your own code">{`curl -X POST https://mail.example.org/api/v1/public/campaigns/subscribe/$FORM_KEY \\
+  -H "Content-Type: application/json" -H "Accept: application/json" \\
+  -d '{"email":"ana@example.com","name":"Ana"}'`}</Code>
+
       <H2 id="sending">Sending mail from your application</H2>
       <P>
         The API manages the server; it does not send mail. Your application sends through Rexo over standard SMTP,
@@ -815,9 +966,8 @@ def rexo():
       <P>These are planned and not available today. They will be documented here when they ship.</P>
       <List
         items={[
-          <>Campaigns: subscriber lists and bulk sending through the API.<Later /></>,
           <>An HTTP endpoint for sending mail.<Later /></>,
-          <>Address verification connectors and DNS provider connectors.<Later /></>,
+          <>DNS provider connectors.<Later /></>,
           <>Backups and restores through the API. Today they are made with the <A href="/docs/rexo-command">rexo command</A>.<Later /></>,
         ]}
       />

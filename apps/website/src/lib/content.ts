@@ -15,8 +15,8 @@ export const az: { letter: string; items: Feature[] }[] = [
     items: [
       { name: "Aliases and masked addresses", body: "Create as many aliases as you like, including random ones you hand to shops and newsletters and switch off later.", phase: "v2" },
       { name: "AI drafting, trained per domain", body: "Ask for a reply and edit the draft. Each domain trains its own assistant on its tone, signature, saved answers and example replies. Works with the major AI providers or a model you run yourself. Off until an admin turns it on.", phase: "v1" },
-      { name: "Address verification", body: "Connect a checking service such as ZeroBounce to test one address as you type, or a whole list before a send.", phase: "v2" },
-      { name: "App passwords", body: "Separate, revocable passwords for each mail app, made in webmail. An organisation can require them, so the mailbox password works only in webmail.", phase: "v2" },
+      { name: "Address verification", body: "Connect a checking service such as ZeroBounce to test one address as you type, or a whole list before a send.", phase: "v1" },
+      { name: "App passwords", body: "Separate, revocable passwords for each mail app, made in webmail. An organisation can require them, so the mailbox password works only in webmail.", phase: "v1" },
       { name: "Audit log", body: "Every sign-in, role change, password reset, restore and policy change is recorded with who did it.", phase: "v1" },
     ],
   },
@@ -32,7 +32,7 @@ export const az: { letter: string; items: Feature[] }[] = [
     items: [
       { name: "Calendar", body: "Built into the same app as your mail. Invitations open as events, and CalDAV keeps phones and desktops in sync.", phase: "v1" },
       { name: "Contacts", body: "An address book with groups, vCard and CSV import and export, and CardDAV sync to the contacts app on your phone.", phase: "v1" },
-      { name: "Campaigns and newsletters", body: "Send to subscriber lists that opted in, with unsubscribe links, bounce handling and suppression. Campaigns use their own subdomain to protect everyday mail.", phase: "v2" },
+      { name: "Campaigns and newsletters", body: "Send to subscriber lists that opted in, with unsubscribe links, bounce handling and suppression. Campaigns use their own subdomain to protect everyday mail.", phase: "v1" },
       { name: "Catch-all, when you want it", body: "Off by default, with the spam and privacy trade-off explained before you turn it on.", phase: "v1" },
     ],
   },
@@ -40,7 +40,7 @@ export const az: { letter: string; items: Feature[] }[] = [
     letter: "D",
     items: [
       { name: "DNS health centre", body: "Expected and observed values side by side for MX, SPF, DKIM, DMARC and PTR, with copy buttons and plain-English fixes.", phase: "v1" },
-      { name: "Domain warm-up", body: "A sending schedule for new domains: a daily cap that rises on its own, slows when a provider pushes back, and shows bounces and complaints beside it.", phase: "v2" },
+      { name: "Domain warm-up", body: "A sending schedule for new domains: a daily cap that rises on its own, slows when a provider pushes back, and shows bounces and complaints beside it.", phase: "v1" },
       { name: "DKIM keys that rotate", body: "Per-domain keys are generated for you and rotated with an overlap so signed mail never breaks.", phase: "v1" },
       { name: "DMARC report reader", body: "Aggregate reports are parsed into a dashboard instead of piling up as XML attachments.", phase: "v1" },
     ],
@@ -231,11 +231,11 @@ export const faqs: { q: string; a: string }[] = [
   },
   {
     q: "Can I send newsletters and marketing email?",
-    a: "Not yet: campaigns are planned for the second release. They are designed for people who opted in. Campaigns will include unsubscribe links, bounce handling and a suppression list, and will send from their own subdomain so a complaint about a newsletter does not damage your everyday mail. A warm-up schedule will raise a new domain's daily volume gradually. Rexo is not for cold email to purchased lists: it has no fake-engagement networks or IP rotation, and it limits unusual sending.",
+    a: "Yes, to people who opted in. Campaigns keep a consent record for every subscriber, confirm sign-ups by email, add one-click unsubscribe, handle bounces and spam reports, and keep a suppression list that imports cannot override. They send from their own subdomain so a complaint about a newsletter does not damage your everyday mail, and a warm-up schedule raises a new domain's daily volume gradually. Rexo is not for cold email to purchased lists: it has no fake-engagement networks or IP rotation, and it pauses a campaign when bounces or complaints pass safe levels.",
   },
   {
     q: "Can I connect my own apps?",
-    a: "Yes. A REST API with tokens manages organisations, domains, mailboxes, aliases and administrators, and your application can send mail through the server over SMTP, signed in as a mailbox. The API reference in the documentation has examples, including signed webhooks that tell your systems when something happens and how to check their signatures. App passwords let an application send mail without knowing a person's own password. A campaigns API is planned for a later release.",
+    a: "Yes. A REST API with tokens manages organisations, domains, mailboxes, aliases and administrators, and your application can send mail through the server over SMTP, signed in as a mailbox. The API reference in the documentation has examples, including signed webhooks that tell your systems when something happens and how to check their signatures. App passwords let an application send mail without knowing a person's own password. Campaigns have an API too.",
   },
   {
     q: "How does the AI drafting work?",

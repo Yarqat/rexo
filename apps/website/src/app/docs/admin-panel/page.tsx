@@ -455,7 +455,8 @@ export default function AdminPanel() {
 
       <H2 id="not-yet">Not in this release</H2>
       <P>
-        Scheduled and remote backups, address verification and campaigns are planned for later releases. Backups are made from the terminal today: see{" "}
+        Scheduled and remote backups are planned for a later release. Campaigns have their own section in the menu;
+        see <A href="/docs/campaigns">Campaigns</A>. Backups are made from the terminal today: see{" "}
         <A href="/docs/backups">Backups and updates</A>.
       </P>
     </DocPage>

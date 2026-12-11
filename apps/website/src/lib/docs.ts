@@ -32,7 +32,7 @@ export const docs: { group: string; pages: DocLink[] }[] = [
     pages: [
       { href: "/docs/deliverability", title: "Deliverability basics", blurb: "Why mail reaches the inbox, or does not." },
       { href: "/docs/warm-up", title: "Domain warm-up", blurb: "Building a new domain's reputation, step by step." },
-      { href: "/docs/campaigns", title: "Campaigns", blurb: "Newsletters and bulk email. Planned for a later release." },
+      { href: "/docs/campaigns", title: "Campaigns", blurb: "Newsletters to opted-in lists: consent, sign-up forms, unsubscribes, bounces and reports." },
     ],
   },
   {

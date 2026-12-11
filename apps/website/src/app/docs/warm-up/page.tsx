@@ -4,7 +4,7 @@ import { pageMeta } from "@/lib/seo";
 export const metadata = pageMeta({
   title: "Domain warm-up: how to build sender reputation on a new domain",
   description:
-    "A practical guide to warming up a new email domain or IP address: a day-by-day sending schedule, what to watch, when to slow down, and the warm-up tools planned for Rexo.email.",
+    "A practical guide to warming up a new email domain or IP address: a day-by-day sending schedule, what to watch, when to slow down, and how Rexo.email's warm-up schedule does it for you.",
   path: "/docs/warm-up",
 });
 
@@ -80,18 +80,27 @@ export default function WarmUp() {
         it are penalised. Rexo does not include one. Reputation that lasts comes from real recipients.
       </Callout>
 
-      <H2 id="tools">Warm-up tools in Rexo</H2>
-      <P>These are planned for the campaigns area and will be documented in full when they ship.</P>
+      <H2 id="tools">Warm-up in Rexo</H2>
+      <P>
+        Each campaign sending domain has a warm-up schedule. Open it under Campaigns, Sending domains, enter the
+        number of messages a day you want to reach, and start. Rexo then:
+      </P>
       <List
         items={[
-          "A warm-up schedule per domain. Pick a target volume and Rexo sets a daily cap that rises automatically.",
-          "Caps enforced by the mail server itself, so nothing can send past the day's limit by accident.",
-          "Automatic slow-down when a provider starts deferring or bounces climb, with a note explaining why.",
-          "Per-provider pacing, so Gmail, Outlook and Yahoo each get their own rate.",
-          "A health view with bounces, complaints and deferrals by day, next to the schedule.",
-          "A pre-flight check that refuses to start a warm-up until DNS and reverse DNS pass.",
+          "Refuses to start until MX, SPF, DKIM, DMARC and reverse DNS all pass, checked at that moment.",
+          "Sets a daily limit from the cautious schedule above: 50 a day at first, 5,000 by the end of the first month, then up to half again every three days until your target.",
+          "Enforces the limit in the sending engine, which is the only way campaign mail leaves the server. Every campaign on the domain shares it; when it is reached, sending waits for the next day (midnight UTC).",
+          "Moves to the next day of the schedule only after a healthy day that used at least half of its limit. A quiet day holds it where it is.",
+          "Steps back three days, with a note saying why, when more than 2% of a day's messages bounced or more than 0.3% were reported as spam.",
+          "Paces Gmail, Outlook and Hotmail, Yahoo and AOL, and everyone else separately, and halves the pace for a provider for two days when it delayed more than 10% (or bounced more than 5%) of a day's messages.",
+          "Shows sent, delivered, delayed, bounced and spam reports for each day next to the limit.",
         ]}
       />
+      <P>
+        Without a warm-up, a sending domain has a fixed daily limit (500 to start with), which you can change. Delays
+        are learned from the reports receiving servers send back, which Postfix only sends after a message has waited a
+        few hours, so a slow-down reacts to the previous day rather than the last few minutes.
+      </P>
     </DocPage>
   );
 }
