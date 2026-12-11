@@ -35,10 +35,10 @@ export class CreateAliasDto {
   localPart?: string;
 
   /**
-   * Full addresses mail is forwarded to. Each must be an existing mailbox or
-   * alias in the same organisation as the alias; a catch-all may only name
-   * mailboxes. Forwarding to addresses on other servers arrives in a later
-   * release, so outside addresses are refused with 422 for now.
+   * Full addresses mail is delivered to. Addresses on the organisation's own
+   * domains must be existing mailboxes or aliases; a catch-all may only name
+   * mailboxes there. Other addresses (forwarding to other servers) need the
+   * organisation's forwarding switch to be on.
    */
   @IsArray()
   @ArrayMinSize(1)
@@ -64,8 +64,8 @@ export class AliasDto {
   /** Full address; "@domain" for a catch-all. */
   source!: string;
   /**
-   * Where mail is delivered. Aliases saved by earlier versions may still list
-   * addresses on other servers; they keep working and are returned as saved.
+   * Where mail is delivered, as saved. Addresses outside the organisation
+   * only receive mail while the organisation allows forwarding.
    */
   destinations!: string[];
   catchAll!: boolean;

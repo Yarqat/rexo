@@ -163,7 +163,8 @@ CREATE TABLE "sso_providers" (
 -- --- Mail views ------------------------------------------------------------------
 
 -- mail_mailboxes: copied from 20261212300100_sharing (the newest migration
--- that touched it), so a shared mailbox still cannot sign in or send itself.
+-- that touched it), so a shared mailbox still cannot sign in or send itself
+-- and mail-rules' can_forward column stays last.
 -- The only change: "password" is NULL while the mailbox's organisation
 -- requires app passwords, so Dovecot refuses the mailbox password itself and
 -- moves on to the app-password passdb (deployment/dovecot/conf.d/40-identity.conf).
@@ -179,11 +180,13 @@ SELECT
   (m."can_login" AND NOT m."shared" AND d."verified_at" IS NOT NULL
      AND NOT d."suspended" AND NOT o."suspended") AS "can_login",
   (m."can_send" AND m."can_login" AND NOT m."shared" AND NOT d."suspended" AND NOT o."suspended"
-     AND d."verified_at" IS NOT NULL)            AS "can_send"
+     AND d."verified_at" IS NOT NULL)            AS "can_send",
+  COALESCE(ms."allow_external_forwarding", false) AS "can_forward"
 FROM "mailboxes" m
 JOIN "domains" d ON d."id" = m."domain_id"
 JOIN "organizations" o ON o."id" = d."organization_id"
-LEFT JOIN "organization_identity_settings" s ON s."organization_id" = o."id";
+LEFT JOIN "organization_identity_settings" s ON s."organization_id" = o."id"
+LEFT JOIN "organization_mail_settings" ms ON ms."organization_id" = d."organization_id";
 
 -- mail_app_passwords: app passwords Dovecot accepts, one row per
 -- (email, lookup). Only for mailboxes that can sign in (same rule as

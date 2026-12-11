@@ -19,15 +19,18 @@ export class AliasesController {
   }
 
   /**
-   * Create an alias. Every destination must be an existing mailbox or alias in
-   * the same organisation as the alias, and a catch-all may only deliver to a
-   * mailbox there. Forwarding to addresses on other servers arrives in a later
-   * release (it needs sender rewriting so forwarded mail passes SPF); until
-   * then such destinations are refused with 422 `destination_not_local`. An
-   * address in this organisation that does not exist yet gets 422
-   * `destination_not_found`, and a catch-all pointed at an alias gets 422
-   * `catch_all_needs_mailbox`. Loops are refused with 400 `alias_loop`, and a
-   * catch-all with 400 `catch_all_disabled` unless the domain allows it.
+   * Create an alias. A destination on one of the organisation's own domains
+   * must be an existing mailbox or alias there (422 `destination_not_found`
+   * otherwise). Any other address is forwarding to another server: allowed
+   * when the organisation has "Allow forwarding to other servers" switched on
+   * (`PATCH /organizations/:id/mail-settings`), refused with 422
+   * `forwarding_disabled` when it is off. Forwarded mail is sent with a
+   * rewritten sender (SRS) so it passes SPF. A catch-all may only deliver to
+   * a mailbox in the organisation (422 `catch_all_needs_mailbox` for an
+   * alias, 422 `destination_not_local` for anything else). An address on the
+   * server's own host name gets 422 `destination_not_allowed`. Loops are
+   * refused with 400 `alias_loop`, and a catch-all with 400
+   * `catch_all_disabled` unless the domain allows it.
    */
   @Post()
   create(@CurrentActor() actor: Actor, @Body() dto: CreateAliasDto, @ReqCtx() ctx: RequestContext): Promise<AliasDto> {

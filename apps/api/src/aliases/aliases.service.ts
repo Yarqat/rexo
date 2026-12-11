@@ -1,11 +1,13 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import type { Alias, Prisma } from '@prisma/client';
 import { AuditService, type AuditContext } from '../audit/audit.service';
 import type { Actor } from '../auth/actor';
 import { badRequest, conflict, notFound, unprocessable, validationFailed } from '../common/errors';
 import { normalizeDomainName, normalizeEmailAddress, normalizeLocalPart } from '../common/names';
 import { pageOf, paging } from '../common/pagination.dto';
+import { type AppConfig, CONFIG } from '../config/config';
 import { PrismaService } from '../infra/prisma.service';
+import { forwardingAllowed } from '../mail-rules/mail-rules.service';
 import { type AliasWorld, findAliasLoop } from './alias-loop';
 import type { AliasDto, AliasListDto, AliasListQueryDto, CreateAliasDto } from './aliases.dto';
 
@@ -53,6 +55,7 @@ export class AliasesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    @Inject(CONFIG) private readonly config: AppConfig,
   ) {}
 
   async list(actor: Actor, query: AliasListQueryDto): Promise<AliasListDto> {
@@ -89,20 +92,25 @@ export class AliasesService {
   }
 
   /**
-   * Every destination must be a mailbox or an alias in the alias's own
-   * organisation; a catch-all may only deliver to a mailbox there.
+   * Checks every destination before an alias is saved.
    *
-   * Forwarding to other servers waits for sender rewriting (SRS): without it
-   * the receiving server sees mail from someone else's domain arriving from
-   * this server's address, SPF fails, and this server's reputation suffers.
-   * Addresses in another organisation on this server get the same answer as
-   * outside addresses, so a tenant cannot learn which domains are hosted here.
+   * - An address on one of the organisation's own domains must be an existing
+   *   mailbox or alias there (for a catch-all: a mailbox).
+   * - A catch-all only ever delivers inside the organisation: it receives
+   *   mostly spam, which must not be passed on to anyone else.
+   * - Any other address, including one on another organisation's domain on
+   *   this server, is forwarding to another server. That needs the
+   *   organisation's "Allow forwarding to other servers" switch; Postfix then
+   *   rewrites the sender (SRS) so the mail still passes SPF. Such an address
+   *   is never looked up, so a tenant cannot learn which domains or
+   *   addresses another tenant has here.
+   * - This server's own host name is refused: rewritten senders and returned
+   *   mail use it, so mail sent there would come straight back.
    *
-   * Aliases saved before this rule keep working and stay listed; only new
-   * ones are checked.
+   * Aliases saved earlier keep their destinations; only new ones are checked.
    */
-  private async requireLocalDestinations(destinations: string[], organizationId: string, catchAll: boolean): Promise<void> {
-    const [mailboxes, aliases] = await Promise.all([
+  private async checkDestinations(destinations: string[], organizationId: string, catchAll: boolean): Promise<void> {
+    const [mailboxes, aliases, allowOutside] = await Promise.all([
       this.prisma.mailbox.findMany({
         where: { address: { in: destinations }, domain: { organizationId } },
         select: { address: true },
@@ -111,6 +119,7 @@ export class AliasesService {
         where: { source: { in: destinations }, localPart: { not: '' }, domain: { organizationId } },
         select: { source: true },
       }),
+      forwardingAllowed(this.prisma, organizationId),
     ]);
     const mailboxSet = new Set(mailboxes.map((m) => m.address));
     const aliasSet = new Set(aliases.map((a) => a.source));
@@ -136,11 +145,27 @@ export class AliasesService {
           { destinations: `${address} is not a ${what} yet.` },
         );
       }
-      throw unprocessable(
-        'destination_not_local',
-        `Rexo.email cannot forward to ${address} yet. Forwarding to addresses on other servers arrives in a later release. Until then, an alias can only deliver to mailboxes and aliases in this organisation.`,
-        { destinations: `${address} is not a mailbox or alias in this organisation. Forwarding to addresses on other servers arrives in a later release.` },
-      );
+      if (catchAll) {
+        throw unprocessable(
+          'destination_not_local',
+          `A catch-all can only deliver to mailboxes in this organisation, and ${address} is not one. A catch-all receives mostly spam, so its mail is never passed on to other addresses.`,
+          { destinations: `${address} is not a mailbox in this organisation. A catch-all can only deliver to one.` },
+        );
+      }
+      if (domainName === this.config.hostname) {
+        throw unprocessable(
+          'destination_not_allowed',
+          `${address} is on this server's own name, ${this.config.hostname}, which is used for returned mail. Mail sent there would come straight back. Choose a mailbox or another address.`,
+          { destinations: `${address} cannot receive forwarded mail.` },
+        );
+      }
+      if (!allowOutside) {
+        throw unprocessable(
+          'forwarding_disabled',
+          `${address} is not a mailbox or alias in this organisation, and forwarding to other servers is turned off for it. An administrator can turn on "Allow forwarding to other servers" in the organisation's settings, or the alias can deliver to a mailbox here instead.`,
+          { destinations: `${address} is outside this organisation, and forwarding to other servers is turned off.` },
+        );
+      }
     }
   }
 
@@ -196,10 +221,24 @@ export class AliasesService {
       });
     }
 
-    await this.requireLocalDestinations(destinations, domain.organizationId, parsed.catchAll);
+    await this.checkDestinations(destinations, domain.organizationId, parsed.catchAll);
 
     const loop = await findAliasLoop(source, destinations, this.world());
     if (loop) {
+      // A forward to another organisation on this server can loop back
+      // through that organisation's aliases. Its addresses are not ours to
+      // show, so the chain is only spelled out when every step is our own.
+      const ownDomains = new Set(
+        (await this.prisma.domain.findMany({ where: { organizationId: domain.organizationId }, select: { name: true } })).map((d) => d.name),
+      );
+      const foreign = loop.some((step) => step !== '...' && !ownDomains.has(step.slice(step.lastIndexOf('@') + 1)));
+      if (foreign) {
+        throw badRequest(
+          'alias_loop',
+          'This alias would send mail in a circle: mail forwarded to these destinations comes back to the alias. Change the destinations so the chain ends at a real mailbox.',
+          { destinations: 'These destinations lead back to the alias itself.' },
+        );
+      }
       throw badRequest(
         'alias_loop',
         `This alias would send mail in a circle: ${loop.join(' → ')}. Change the destinations so the chain ends at a real mailbox.`,

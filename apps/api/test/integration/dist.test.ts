@@ -151,13 +151,15 @@ describe('the compiled program', () => {
     }
     expect(Object.keys(schemas.DeletedMailboxDto?.properties ?? {}).sort()).toEqual(['mailKeptOnDisk', 'maildir', 'message', 'ok']);
     expect(Object.keys(schemas.DeletedDomainDto?.properties ?? {}).sort()).toEqual(['mailKeptOnDisk', 'mailboxesDeleted', 'maildir', 'message', 'ok']);
-    // Aliases only forward inside the organisation for now, and the document says so.
+    // Forwarding to other servers follows the organisation's switch, and the document says so.
     const createAlias = doc.paths['/api/v1/aliases']?.post as { description?: string; summary?: string } | undefined;
     const aliasText = `${createAlias?.summary ?? ''} ${createAlias?.description ?? ''}`.replace(/\s+/g, ' ');
-    expect(aliasText).toMatch(/Forwarding to addresses on other servers arrives in a later release/);
-    expect(aliasText).toContain('422 `destination_not_local`');
+    expect(aliasText).toMatch(/Allow forwarding to other servers/);
+    expect(aliasText).toContain('422 `forwarding_disabled`');
     const destinationsDoc = (schemas.CreateAliasDto?.properties?.destinations as { description?: string } | undefined)?.description ?? '';
-    expect(destinationsDoc.replace(/\s+/g, ' ')).toMatch(/same organisation .*later release/);
+    expect(destinationsDoc.replace(/\s+/g, ' ')).toMatch(/forwarding switch/);
+    expect(doc.paths['/api/v1/organizations/{id}/mail-settings']?.patch).toBeTruthy();
+    expect(JSON.stringify(doc.paths)).not.toContain('/internal/mail-rules');
     expect(doc.paths['/api/v1/mailboxes']?.post?.requestBody).toBeTruthy();
     expect(doc.paths['/api/v1/domains/{id}']?.get?.responses['200']?.content?.['application/json']?.schema.$ref).toBe('#/components/schemas/DomainDto');
     expect(JSON.stringify(doc)).not.toContain('"nullable"');

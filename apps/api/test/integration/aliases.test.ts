@@ -2,12 +2,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { type Client, startApp, type TestApp } from './harness';
 
 /**
- * Where an alias may send mail. Until sender rewriting (SRS) exists, an alias
- * may only deliver to mailboxes and aliases in its own organisation: mail
- * forwarded to another server would fail SPF there and hurt this server's
- * reputation.
+ * Where an alias may send mail while its organisation has forwarding to other
+ * servers switched off (the default): only to mailboxes and aliases of its own
+ * organisation. With the switch on, see mail-rules.test.ts.
  */
-describe('alias destinations stay inside the organisation', () => {
+describe('alias destinations stay inside the organisation while forwarding is off', () => {
   let t: TestApp;
   let owner: Client;
   let orgA: string;
@@ -42,13 +41,13 @@ describe('alias destinations stay inside the organisation', () => {
     expect(chained.status).toBe(201);
   });
 
-  it('refuses an address on another server with 422 and says forwarding there comes in a later release', async () => {
+  it('refuses an address on another server with 422 and says how to allow forwarding', async () => {
     const res = await owner.post('/aliases', { domainId: main.id, source: 'fwd', destinations: ['Someone@Gmail.com'] });
     expect(res.status).toBe(422);
-    expect(res.body.error.code).toBe('destination_not_local');
+    expect(res.body.error.code).toBe('forwarding_disabled');
     expect(res.body.error.message).toContain('someone@gmail.com');
-    expect(res.body.error.message).toMatch(/Forwarding to addresses on other servers arrives in a later release/);
-    expect(res.body.error.fields.destinations).toMatch(/someone@gmail\.com .*later release/);
+    expect(res.body.error.message).toMatch(/Allow forwarding to other servers/);
+    expect(res.body.error.fields.destinations).toMatch(/someone@gmail\.com .*forwarding to other servers is turned off/);
     expect(res.body.error.requestId).toEqual(expect.any(String));
   });
 
@@ -64,12 +63,12 @@ describe('alias destinations stay inside the organisation', () => {
     for (const target of ['zoe@example.com', 'team@example.com']) {
       const res = await owner.post('/aliases', { domainId: main.id, source: 'partner', destinations: [target] });
       expect(res.status, target).toBe(422);
-      expect(res.body.error.code).toBe('destination_not_local');
+      expect(res.body.error.code).toBe('forwarding_disabled');
     }
     // The same holds the other way round.
     const back = await owner.post('/aliases', { domainId: other.id, source: 'back', destinations: ['hana@example.org'] });
     expect(back.status).toBe(422);
-    expect(back.body.error.code).toBe('destination_not_local');
+    expect(back.body.error.code).toBe('forwarding_disabled');
   });
 
   it('refuses an address on one of the organisation’s own domains that does not exist yet', async () => {

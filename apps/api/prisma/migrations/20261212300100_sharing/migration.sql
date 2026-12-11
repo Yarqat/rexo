@@ -3,7 +3,8 @@
 --
 -- Postfix and Dovecot still read nothing but views. This migration changes
 -- three of the four contract views (mail_mailboxes, mail_aliases,
--- mail_sender_logins; each copied from the newest migration that touched it)
+-- mail_sender_logins; each copied from the newest migration that touched it,
+-- including 20261212200100_mail_rules for the first two)
 -- and adds five read-only views for the Dovecot ACL sync, Dovecot's
 -- shared-mailbox list and the Postfix group policy service.
 
@@ -117,7 +118,8 @@ ALTER TABLE "distribution_group_moderators" ADD CONSTRAINT "distribution_group_m
 
 -- --- Contract views (changed) -------------------------------------------------
 
--- From 20261211000400_maildir_by_id. Changed: a shared mailbox can neither
+-- From 20261212200100_mail_rules (the newest migration that touched it),
+-- keeping its can_forward column last. Changed: a shared mailbox can neither
 -- sign in nor send as itself (`AND NOT m."shared"`). Its mail is still
 -- delivered and its home is still listed for Dovecot.
 CREATE OR REPLACE VIEW "mail_mailboxes" AS
@@ -129,21 +131,26 @@ SELECT
   (m."can_login" AND NOT m."shared" AND d."verified_at" IS NOT NULL
      AND NOT d."suspended" AND NOT o."suspended") AS "can_login",
   (m."can_send" AND m."can_login" AND NOT m."shared" AND NOT d."suspended" AND NOT o."suspended"
-     AND d."verified_at" IS NOT NULL)            AS "can_send"
+     AND d."verified_at" IS NOT NULL)            AS "can_send",
+  COALESCE(s."allow_external_forwarding", false) AS "can_forward"
 FROM "mailboxes" m
 JOIN "domains" d ON d."id" = m."domain_id"
-JOIN "organizations" o ON o."id" = d."organization_id";
+JOIN "organizations" o ON o."id" = d."organization_id"
+LEFT JOIN "organization_mail_settings" s ON s."organization_id" = d."organization_id";
 
--- From 20261211000300_catch_all_same_org. Changed: a third branch lists each
--- group's direct members (mailboxes, and the addresses of nested groups,
--- which Postfix expands in turn). Only members in the group's own
--- organisation are listed. The API refuses group cycles; Postfix's own
--- recursion limit is the last line of defence.
+-- From 20261212200100_mail_rules (the newest migration that touched it),
+-- keeping its rule that a destination outside the alias's organisation is
+-- listed only while that organisation allows forwarding to other servers.
+-- Changed: a third branch lists each group's direct members (mailboxes, and
+-- the addresses of nested groups, which Postfix expands in turn). Only
+-- members in the group's own organisation are listed. The API refuses group
+-- cycles; Postfix's own recursion limit is the last line of defence.
 CREATE OR REPLACE VIEW "mail_aliases" AS
 SELECT a."source"::text AS "source", dest.destination::text AS "destination"
 FROM "aliases" a
 JOIN "domains" d ON d."id" = a."domain_id"
 JOIN "organizations" o ON o."id" = d."organization_id"
+LEFT JOIN "organization_mail_settings" s ON s."organization_id" = d."organization_id"
 CROSS JOIN LATERAL unnest(a."destinations") AS dest(destination)
 WHERE d."verified_at" IS NOT NULL
   AND NOT d."suspended"
@@ -159,6 +166,14 @@ WHERE d."verified_at" IS NOT NULL
         WHERE m."address" = dest.destination
           AND md."organization_id" = d."organization_id"
       )
+    )
+  )
+  AND (
+    COALESCE(s."allow_external_forwarding", false)
+    OR EXISTS (
+      SELECT 1 FROM "domains" od
+      WHERE od."name" = substring(dest.destination FROM '@([^@]*)$')
+        AND od."organization_id" = d."organization_id"
     )
   )
 UNION ALL

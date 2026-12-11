@@ -30,6 +30,8 @@ model Organization {
 
   domains Domain[]
   roles   AdminRole[]
+  // mail-rules
+  mailSettings OrganizationMailSettings?
 
   @@map("organizations")
 }
@@ -852,4 +854,18 @@ model RelayHost {
   updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   @@map("relay_hosts")
+}
+
+// --- mail-rules ---------------------------------------------------------------
+
+/// Per-organisation mail settings. No row means every default (forwarding off).
+model OrganizationMailSettings {
+  organizationId          String   @id @map("organization_id") @db.Uuid
+  /// Aliases and filters may forward to addresses outside the organisation.
+  allowExternalForwarding Boolean  @default(false) @map("allow_external_forwarding")
+  updatedAt               DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("organization_mail_settings")
 }

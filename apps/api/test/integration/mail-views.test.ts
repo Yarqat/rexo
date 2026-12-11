@@ -14,6 +14,7 @@ interface MailboxRow {
   maildir: string;
   can_login: boolean;
   can_send: boolean;
+  can_forward: boolean;
 }
 interface AliasRow {
   source: string;
@@ -93,14 +94,15 @@ describe('the four mail views', () => {
       mail_aliases: ['source:text', 'destination:text'],
       mail_app_passwords: ['email:text', 'lookup:text', 'password:text'],
       mail_domains: ['domain:text'],
-      mail_mailboxes: ['email:text', 'password:text', 'quota_bytes:bigint', 'maildir:text', 'can_login:boolean', 'can_send:boolean'],
+      // can_forward: added by the mail-rules migration for Dovecot's filters (Sieve redirect).
+      mail_mailboxes: ['email:text', 'password:text', 'quota_bytes:bigint', 'maildir:text', 'can_login:boolean', 'can_send:boolean', 'can_forward:boolean'],
       mail_sender_logins: ['sender:text', 'login:text'],
     });
   });
 
   it('let rexo_mail read the views and nothing else', async () => {
     await expect(domains()).resolves.toEqual([]);
-    for (const table of ['mailboxes', 'domains', 'aliases', 'admins', 'sessions', 'api_tokens', 'dkim_keys', 'organizations', 'audit_events', 'mailbox_app_passwords', 'webauthn_credentials', 'webhook_endpoints', 'sso_providers', 'organization_identity_settings']) {
+    for (const table of ['mailboxes', 'domains', 'aliases', 'admins', 'sessions', 'api_tokens', 'dkim_keys', 'organizations', 'audit_events', 'mailbox_app_passwords', 'webauthn_credentials', 'webhook_endpoints', 'sso_providers', 'organization_identity_settings', 'organization_mail_settings']) {
       await expect(t.mailDb.$queryRawUnsafe(`SELECT * FROM ${table} LIMIT 1`), table).rejects.toThrow(/permission denied/);
     }
     // Writing through a view fails one way or another: no privilege, or the view is not writable at all.
@@ -146,6 +148,7 @@ describe('the four mail views', () => {
       maildir: `${domainA.id}/${hana.id}/`,
       can_login: true,
       can_send: true,
+      can_forward: false,
     });
     // Dovecot strips the scheme prefix and checks the rest as bcrypt.
     const hash = row.password.replace('{BLF-CRYPT}', '');
@@ -178,14 +181,24 @@ describe('the four mail views', () => {
 
   it('expand aliases to one row per destination and grant send-as only to local mailboxes of the same organisation', async () => {
     expect((await owner.post('/aliases', { domainId: domainA.id, source: 'sales', destinations: ['hana@example.org', 'omar.k@example.org'] })).status).toBe(201);
-    // The API no longer accepts outside destinations, but an alias saved by an
-    // earlier version may still have one, and it keeps delivering.
+    // An outside destination delivers only while the organisation allows
+    // forwarding to other servers; the alias keeps it either way.
     await t.db.alias.update({ where: { source: 'sales@example.org' }, data: { destinations: ['hana@example.org', 'omar.k@example.org', 'outside@example.net'] } });
+    expect(await aliases()).toEqual([
+      'sales@example.org -> hana@example.org',
+      'sales@example.org -> omar.k@example.org',
+    ]);
+    expect((await owner.patch(`/organizations/${orgA}/mail-settings`, { allowExternalForwarding: true })).status).toBe(200);
     expect(await aliases()).toEqual([
       'sales@example.org -> hana@example.org',
       'sales@example.org -> omar.k@example.org',
       'sales@example.org -> outside@example.net',
     ]);
+    expect(await mailbox('hana@example.org')).toMatchObject({ can_forward: true });
+    expect((await owner.patch(`/organizations/${orgA}/mail-settings`, { allowExternalForwarding: false })).status).toBe(200);
+    expect(await aliases()).not.toContain('sales@example.org -> outside@example.net');
+    expect(await mailbox('hana@example.org')).toMatchObject({ can_forward: false });
+    await t.db.alias.update({ where: { source: 'sales@example.org' }, data: { destinations: ['hana@example.org', 'omar.k@example.org'] } });
     expect(await senders()).toEqual([
       'hana@example.org as hana@example.org',
       'omar.k@example.org as omar.k@example.org',
@@ -196,11 +209,12 @@ describe('the four mail views', () => {
 
   it('never let an alias in one organisation grant send-as to a mailbox in another', async () => {
     await owner.post('/mailboxes', { domainId: domainB.id, localPart: 'zoe', password: 'zoe-password-12345' });
-    // Organisation A forwards to a mailbox in organisation B. The API refuses
-    // that now, so the row is written as an earlier version could have; B's
+    // Organisation A forwards to a mailbox in organisation B. That is
+    // forwarding outside the organisation, so it needs A's switch; B's
     // mailbox must still never send as A's address.
     expect((await owner.post('/aliases', { domainId: domainA.id, source: 'partner', destinations: ['zoe@example.com'] })).status).toBe(422);
-    await t.db.alias.create({ data: { domainId: domainA.id, localPart: 'partner', source: 'partner@example.org', destinations: ['zoe@example.com'] } });
+    expect((await owner.patch(`/organizations/${orgA}/mail-settings`, { allowExternalForwarding: true })).status).toBe(200);
+    expect((await owner.post('/aliases', { domainId: domainA.id, source: 'partner', destinations: ['zoe@example.com'] })).status).toBe(201);
     expect(await aliases()).toContain('partner@example.org -> zoe@example.com');
     const rows = await senders();
     expect(rows).toContain('zoe@example.com as zoe@example.com');
@@ -243,7 +257,7 @@ describe('the four mail views', () => {
     await owner.patch(`/domains/${domainA.id}`, { suspended: false });
     expect(await domains()).toEqual(['example.com', 'example.org']);
     expect(await mailbox('hana@example.org')).toMatchObject({ can_login: true, can_send: true });
-    expect(await aliases()).toHaveLength(4);
+    expect(await aliases()).toHaveLength(3);
   });
 
   it('do the same for a suspended organisation, across all of its domains', async () => {
