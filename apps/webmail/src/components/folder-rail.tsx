@@ -113,7 +113,7 @@ function StorageMeter({ onCleanUp }: { onCleanUp: () => void }) {
   const percent = Math.min(100, Math.round((storage.usedBytes / storage.limitBytes) * 100));
   const tone = percent >= 95 ? "var(--danger)" : percent >= 80 ? "var(--warn)" : "var(--brand)";
   return (
-    <div className="px-3 pb-2 pt-1">
+    <div className="mx-2 border-t border-line px-2 pb-2 pt-3">
       <div
         role="meter"
         aria-label="Storage used"
