@@ -186,7 +186,16 @@ describe("downloads", () => {
 describe("buildSearch", () => {
   it("maps the search form to IMAP search keys", () => {
     const s = buildSearch({ text: "lease", from: "amara@example.org", to: "hana@example.org", subject: "signed", body: "keys", since: "2026-11-01", before: "2026-11-05", unread: true, flagged: true });
-    expect(s).toMatchObject({ text: "lease", from: "amara@example.org", to: "hana@example.org", subject: "signed", body: "keys", seen: false, flagged: true });
+    // A plain word in the search box matches the subject, the sender or the body.
+    expect(s).toMatchObject({
+      or: [{ subject: "lease" }, { from: "lease" }, { body: "lease" }],
+      from: "amara@example.org",
+      to: "hana@example.org",
+      subject: "signed",
+      body: "keys",
+      seen: false,
+      flagged: true,
+    });
     expect((s.since as Date).toISOString()).toBe("2026-11-01T00:00:00.000Z");
     // "Until the 5th" includes the 5th.
     expect((s.before as Date).toISOString()).toBe("2026-11-06T00:00:00.000Z");

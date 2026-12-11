@@ -150,6 +150,25 @@ export function makePreview(text: string, isHtml: boolean, maxLength = 160): str
   return plain.length > maxLength ? `${plain.slice(0, maxLength - 1).trimEnd()}…` : plain;
 }
 
+/** Every occurrence of a header in a raw header block, top first, each unfolded. */
+export function readHeaders(block: Buffer | string | undefined, name: string): string[] {
+  if (!block) return [];
+  const lines = block.toString("latin1").split(/\r?\n/);
+  const wanted = `${name.toLowerCase()}:`;
+  const out: string[] = [];
+  let current: string | null = null;
+  for (const line of lines) {
+    if (current !== null && /^[ \t]/.test(line)) {
+      current += ` ${line.trim()}`;
+      continue;
+    }
+    if (current !== null) out.push(current);
+    current = line.toLowerCase().startsWith(wanted) ? line.slice(wanted.length).trim() : null;
+  }
+  if (current !== null) out.push(current);
+  return out;
+}
+
 /** Reads one header from a raw header block, unfolding continuation lines. */
 export function readHeader(block: Buffer | string | undefined, name: string): string {
   if (!block) return "";

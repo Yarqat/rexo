@@ -1,7 +1,7 @@
 import type { ImapFlow, ListResponse } from "imapflow";
 import type { AllMailList, Folder, SearchQuery } from "@/lib/shared/types";
 import { HttpError } from "../errors";
-import { addPreviews, applyThreads, buildSearch, locked, sharedPrefixes, SUMMARY_QUERY, toFetched, toFolder, type FetchedSummary } from "../imap";
+import { addPreviews, applyThreads, compileQuery, locked, sharedPrefixes, SUMMARY_QUERY, toFetched, toFolder, withAttachments, type FetchedSummary, type SearchContext } from "../imap";
 
 /**
  * Search across every folder. Dovecot 2.4 has no multi-folder SEARCH
@@ -54,9 +54,12 @@ export function mergeHits(perFolder: FolderHits[], page: number, pageSize: numbe
   return { items: all.slice((page - 1) * pageSize, page * pageSize), total: truncated ? all.length : total, truncated };
 }
 
-async function searchOne(client: ImapFlow, folder: string, query: SearchQuery): Promise<FolderHits> {
+async function searchOne(client: ImapFlow, folder: string, query: SearchQuery, ctx: SearchContext): Promise<FolderHits> {
   return locked(client, folder, async () => {
-    const found = (await client.search(buildSearch(query), { uid: true })) || [];
+    const compiled = compileQuery(query, ctx);
+    let found = (await client.search(Object.keys(compiled.search).length > 0 ? compiled.search : { all: true }, { uid: true })) || [];
+    // has:attachment is decided from the structure of the newest candidates.
+    if (compiled.attachments) found = await withAttachments(client, [...found].sort((a, b) => b - a), compiled.attachments);
     if (found.length === 0) return { folder, hits: [], count: 0 };
     const newest = [...found].sort((a, b) => b - a).slice(0, MAX_HITS_PER_FOLDER);
     const rows = await client.fetchAll(newest, { uid: true, internalDate: true }, { uid: true });
@@ -82,7 +85,7 @@ export async function searchAllMail(
   query: SearchQuery,
   page: number,
   pageSize: number,
-  options: { includeTrashAndJunk: boolean },
+  options: { includeTrashAndJunk: boolean; search?: SearchContext },
 ): Promise<AllMailList> {
   // Shared and delegated mailboxes are searched too; their prefixes keep their Trash and Junk recognisable.
   const { entries, prefixes } = await imap(async (client) => ({ entries: await client.list(), prefixes: sharedPrefixes(client) }));
@@ -102,7 +105,7 @@ export async function searchAllMail(
     }
     throw err;
   };
-  const perFolder = (await Promise.all(folders.map((folder) => imap((client) => searchOne(client, folder, query)).catch(refusedBy(folder))))).filter(
+  const perFolder = (await Promise.all(folders.map((folder) => imap((client) => searchOne(client, folder, query, options.search ?? {})).catch(refusedBy(folder))))).filter(
     (f): f is FolderHits => f !== null,
   );
 

@@ -1,3 +1,4 @@
+import { Readable } from "node:stream";
 import type { ImapFlow } from "imapflow";
 
 /**
@@ -25,7 +26,7 @@ export interface FakeMessage {
   messageId?: string;
   text?: string;
   /** Extra header fields, by name (any case), e.g. { "List-Id": "<news.example.com>" }. */
-  headers?: Record<string, string>;
+  headers?: Record<string, string | string[]>;
   /** A BODYSTRUCTURE to report instead of a single text/plain part. */
   structure?: Record<string, unknown>;
 }
@@ -157,7 +158,8 @@ export class FakeImap {
         if (m.messageId !== value) return false;
         continue;
       }
-      const found = Object.entries(m.headers ?? {}).find(([k]) => k.toLowerCase() === lower)?.[1];
+      const raw = Object.entries(m.headers ?? {}).find(([k]) => k.toLowerCase() === lower)?.[1];
+      const found = Array.isArray(raw) ? raw.join("\n") : raw;
       if (found === undefined) return false;
       if (typeof value === "string" && value !== "" && !found.toLowerCase().includes(value.toLowerCase())) return false;
     }
@@ -176,6 +178,12 @@ export class FakeImap {
   async fetchOne(range: string, query: Record<string, unknown>, opts?: { uid?: boolean }) {
     const rows = await this.fetchAll(/^\d+$/.test(range) ? [Number(range)] : range, query, opts);
     return rows[0] ?? false;
+  }
+
+  /** Every part of a message downloads as its `text`. */
+  async download(range: string) {
+    const m = this.selected().messages.find((x) => x.uid === Number(range));
+    return { meta: {}, content: m ? Readable.from([Buffer.from(m.text ?? "")]) : null };
   }
 
   async mailboxSubscribe(path: string) {
@@ -197,8 +205,11 @@ export class FakeImap {
       }
       if (query.bodyStructure) row.bodyStructure = m.structure ?? { type: "text/plain", encoding: "7bit", size: (m.text ?? "").length, parameters: { charset: "utf-8" } };
       if (query.headers) {
-        const extra = Object.entries(m.headers ?? {}).map(([k, v]) => `${k}: ${v}\r\n`).join("");
-        row.headers = Buffer.from(`References: \r\n${extra}\r\n`);
+        const extra = Object.entries(m.headers ?? {})
+          .flatMap(([k, v]) => (Array.isArray(v) ? v : [v]).map((x) => `${k}: ${x}\r\n`))
+          .join("");
+        const hasReferences = Object.keys(m.headers ?? {}).some((k) => k.toLowerCase() === "references");
+        row.headers = Buffer.from(`${hasReferences ? "" : "References: \r\n"}${extra}\r\n`);
       }
       if (query.bodyParts) row.bodyParts = new Map([["1", Buffer.from(m.text ?? "")]]);
       return row;

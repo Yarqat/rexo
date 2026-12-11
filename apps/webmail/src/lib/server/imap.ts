@@ -16,10 +16,11 @@ import { parseSharedPath } from "@/lib/shared/sharing";
 import { findByContentId } from "@/lib/shared/inline-images";
 import { imapEndpoint, imapIdleMs, imapPoolSize } from "./env";
 import { HttpError } from "./errors";
-import { decodeBodyFragment, makePreview, readHeader, summariseStructure, type StructureSummary } from "./mime";
+import { decodeBodyFragment, makePreview, readHeader, readHeaders, summariseStructure, type StructureSummary } from "./mime";
 import { KeyedPool } from "./pool";
+import { allOf, compileTerms, parseSearch, PINNED_KEYWORD, type CompileContext } from "./search-syntax";
 import { assignThreads, normaliseMessageId, parseMessageIds } from "./threading";
-import { FLAG_CHANGES, isFlagAction, undoForCopy, undoForFlagChange, undoForFlags, undoForMove, type LabelKeyword, type UndoPlan } from "./undo/plan";
+import { FLAG_CHANGES, isFlagAction, undoForCopy, undoForFlagChange, undoForFlags, undoForMove, type LabelKeyword, type UndoFlag, type UndoPlan } from "./undo/plan";
 
 /* ------------------------------ Connections ------------------------------ */
 
@@ -413,6 +414,7 @@ export function toFetched(folder: string, msg: FetchMessageObject): FetchedSumma
       preview: "",
       hasAttachments: structure.attachments.length > 0,
       labels: labelsFromFlags(msg.flags),
+      pinned: [...(msg.flags ?? [])].some((f) => f.toLowerCase() === PINNED_KEYWORD.toLowerCase()),
       isNewsletter: listUnsubscribe !== "" || readHeader(msg.headers, "list-id") !== "",
     },
   };
@@ -471,12 +473,31 @@ export function hasSearch(q: SearchQuery | undefined): boolean {
   return !!q && Object.values(q).some((v) => v !== undefined && v !== "" && v !== false);
 }
 
-/** Translates the search form into IMAP SEARCH keys. */
-export function buildSearch(q: SearchQuery): SearchObject {
-  const s: SearchObject = {};
+/** What the search box needs to know about the mailbox (label names). */
+export type SearchContext = CompileContext;
+
+export interface CompiledQuery {
+  search: SearchObject;
+  /** `has:attachment` (or its negation): the results are checked against their structure afterwards. */
+  attachments: "with" | "without" | null;
+}
+
+/**
+ * Translates the search form into IMAP SEARCH keys. The search text goes
+ * through the search syntax (from:, is:unread, "phrases", -word and so on);
+ * everything becomes an imapflow search object, never raw IMAP text.
+ */
+export function compileQuery(q: SearchQuery, ctx: SearchContext = {}): CompiledQuery {
+  const parts: SearchObject[] = [];
   const clean = (v: string | undefined) => (v ?? "").replace(/[\r\n\0]+/g, " ").trim().slice(0, 200);
-  // TEXT matches headers and body, which is what "search everything" means.
-  if (clean(q.text)) s.text = clean(q.text);
+  let attachments: CompiledQuery["attachments"] = null;
+  if (clean(q.text)) {
+    // The search syntax keeps each term to 200 characters and 30 terms.
+    const compiled = compileTerms(parseSearch((q.text ?? "").slice(0, 1000)), ctx);
+    parts.push(compiled.search);
+    attachments = compiled.attachments;
+  }
+  const s: SearchObject = {};
   if (clean(q.from)) s.from = clean(q.from);
   if (clean(q.to)) s.to = clean(q.to);
   if (clean(q.subject)) s.subject = clean(q.subject);
@@ -488,32 +509,85 @@ export function buildSearch(q: SearchQuery): SearchObject {
   if (before) s.before = new Date(before.getTime() + 24 * 60 * 60 * 1000);
   if (q.unread) s.seen = false;
   if (q.flagged) s.flagged = true;
-  return s;
+  parts.push(s);
+  return { search: allOf(parts), attachments };
+}
+
+export function buildSearch(q: SearchQuery, ctx: SearchContext = {}): SearchObject {
+  return compileQuery(q, ctx).search;
 }
 
 /** The quick filters above the message list. */
-export type MessageFilter = { kind: "unread" | "flagged" | "attachments" | "newsletters" } | { kind: "label"; id: string };
+export type MessageFilter =
+  | { kind: "unread" | "flagged" | "attachments" | "newsletters" | "needs-reply" | "pinned" | "waiting" | "tracked" }
+  | { kind: "label"; id: string };
 
-/** Reads `unread | flagged | attachments | newsletters | labels:<id>`; null for none, throws for anything else. */
+const SIMPLE_FILTERS = ["unread", "flagged", "attachments", "newsletters", "needs-reply", "pinned", "waiting", "tracked"] as const;
+
+/** Reads `unread | flagged | attachments | newsletters | needs-reply | pinned | waiting | tracked | labels:<id>`; null for none, throws for anything else. */
 export function parseFilter(value: string | null): MessageFilter | null {
   if (value === null || value === "") return null;
-  if (value === "unread" || value === "flagged" || value === "attachments" || value === "newsletters") return { kind: value };
+  const simple = SIMPLE_FILTERS.find((f) => f === value);
+  if (simple) return { kind: simple };
   const label = /^labels?:([a-z0-9]{8})$/.exec(value);
   if (label) return { kind: "label", id: label[1]! };
   throw new HttpError(400, "invalid_filter", "That filter is not known.");
 }
 
-/** IMAP SEARCH keys for a filter. Attachments are narrowed here and decided from the body structure afterwards. */
-export function filterSearch(filter: MessageFilter): SearchObject {
+export interface FilterContext {
+  /** The signed-in mailbox, for "needs reply" (not from yourself). */
+  self?: string;
+  /** Message-IDs (without brackets) of sent messages with a follow-up reminder, for "waiting". */
+  waitingIds?: string[];
+  /** Message-IDs of sent messages with the "opened" signal, for "tracked". */
+  trackedIds?: Iterable<string>;
+  now?: number;
+}
+
+/** How far back "needs reply" looks. */
+export const NEEDS_REPLY_DAYS = 14;
+/** At most this many follow-ups are looked up for "waiting" (the per-mailbox limit). */
+const MAX_WAITING_IDS = 200;
+/** At most this many tracked messages are looked up for "tracked", to keep the SEARCH command a sensible size. */
+export const MAX_TRACKED_IDS = 500;
+
+/** Messages whose Message-ID is one of these (without brackets); null when there are none to look for. */
+function byMessageIds(list: Iterable<string> | undefined, max: number): SearchObject | null {
+  const ids = [...new Set(list ?? [])]
+    .map((id) => id.trim().replace(/^<|>$/g, ""))
+    .filter((id) => /^[^\s<>"\\]{1,250}$/.test(id))
+    .slice(0, max);
+  if (ids.length === 0) return null;
+  return { or: ids.map((id) => ({ header: { "message-id": `<${id}>` } })) };
+}
+
+/**
+ * IMAP SEARCH keys for a filter, or null when the filter cannot match
+ * anything (no follow-ups for "waiting"). Attachments are narrowed here and
+ * decided from the body structure afterwards.
+ */
+export function filterSearch(filter: MessageFilter, ctx: FilterContext = {}): SearchObject | null {
   switch (filter.kind) {
     case "unread":
       return { seen: false };
     case "flagged":
       return { flagged: true };
+    case "pinned":
+      return { keyword: PINNED_KEYWORD };
     case "newsletters":
       return { or: [{ header: { "list-unsubscribe": true } }, { header: { "list-id": true } }] };
     case "label":
       return { keyword: labelKeyword(filter.id) };
+    case "needs-reply": {
+      const since = new Date((ctx.now ?? Date.now()) - NEEDS_REPLY_DAYS * 24 * 60 * 60 * 1000);
+      const notThese: SearchObject[] = [{ header: { "list-unsubscribe": true } }, { header: { "list-id": true } }];
+      if (ctx.self) notThese.push({ from: ctx.self });
+      return { answered: false, draft: false, since: new Date(since.toISOString().slice(0, 10)), not: { or: notThese } };
+    }
+    case "waiting":
+      return byMessageIds(ctx.waitingIds, MAX_WAITING_IDS);
+    case "tracked":
+      return byMessageIds(ctx.trackedIds, MAX_TRACKED_IDS);
     case "attachments":
       // There is no SEARCH key for attachments. Nearly every message with one is multipart/mixed;
       // the few others are a lone file or a multipart/related with a part that is not a picture.
@@ -526,15 +600,27 @@ export function filterSearch(filter: MessageFilter): SearchObject {
 /** How many candidates of the attachment filter have their structure checked: the newest ones. */
 export const ATTACHMENT_FILTER_SCAN = 1000;
 
-/** Keeps the UIDs (newest first) whose structure shows a real attachment, not just pictures in the body. The mailbox must be locked. */
-async function withAttachments(client: ImapFlow, uids: number[]): Promise<number[]> {
+/**
+ * Keeps the UIDs (newest first) whose structure shows a real attachment, not
+ * just pictures in the body, or with `without` the ones that have none. The
+ * mailbox must be locked.
+ */
+export async function withAttachments(client: ImapFlow, uids: number[], mode: "with" | "without" = "with"): Promise<number[]> {
   const scan = uids.slice(0, ATTACHMENT_FILTER_SCAN);
   const keep = new Set<number>();
   for (let i = 0; i < scan.length; i += 200) {
     const rows = await client.fetchAll(scan.slice(i, i + 200), { uid: true, bodyStructure: true }, { uid: true });
-    for (const row of rows) if (summariseStructure(row.bodyStructure).attachments.length > 0) keep.add(row.uid);
+    for (const row of rows) if ((summariseStructure(row.bodyStructure).attachments.length > 0) === (mode === "with")) keep.add(row.uid);
   }
   return scan.filter((uid) => keep.has(uid));
+}
+
+/** How many pinned messages head the first page of a folder. */
+export const MAX_PINNED_FIRST = 20;
+
+export interface ListOptions {
+  search?: SearchContext;
+  filter?: FilterContext;
 }
 
 export async function listMessages(
@@ -544,29 +630,41 @@ export async function listMessages(
   pageSize: number,
   query?: SearchQuery,
   filter?: MessageFilter | null,
+  options: ListOptions = {},
 ): Promise<MessageList> {
   return locked(client, folder, async () => {
     const exists = client.mailbox ? client.mailbox.exists : 0;
     let rows: FetchMessageObject[] = [];
     let total = exists;
+    let pinnedRows: FetchMessageObject[] = [];
 
     if (hasSearch(query) || filter) {
-      // The search form never uses OR, so the filter's keys can simply be added: both must hold.
-      const criteria: SearchObject = { ...(hasSearch(query) ? buildSearch(query!) : {}), ...(filter ? filterSearch(filter) : {}) };
-      const found = (await client.search(Object.keys(criteria).length > 0 ? criteria : { all: true }, { uid: true })) || [];
-      let uids = [...found].sort((a, b) => b - a);
-      if (filter?.kind === "attachments") uids = await withAttachments(client, uids);
+      const compiled = hasSearch(query) ? compileQuery(query!, options.search) : { search: {}, attachments: null };
+      const fromFilter = filter ? filterSearch(filter, options.filter) : {};
+      let uids: number[] = [];
+      if (fromFilter !== null) {
+        const criteria = allOf([compiled.search, fromFilter]);
+        const found = (await client.search(Object.keys(criteria).length > 0 ? criteria : { all: true }, { uid: true })) || [];
+        uids = [...found].sort((a, b) => b - a);
+        if (filter?.kind === "attachments") uids = await withAttachments(client, uids);
+        if (compiled.attachments) uids = await withAttachments(client, uids, compiled.attachments);
+      }
       total = uids.length;
       const slice = uids.slice((page - 1) * pageSize, page * pageSize);
       if (slice.length > 0) rows = await client.fetchAll(slice, SUMMARY_QUERY, { uid: true });
     } else {
+      // Pinned messages head the first page and are left out of every page below, so each appears once.
+      const pinned = exists > 0 ? ((await client.search({ keyword: PINNED_KEYWORD }, { uid: true })) || []).sort((a, b) => b - a).slice(0, MAX_PINNED_FIRST) : [];
+      const pinnedSet = new Set(pinned);
+      if (page === 1 && pinned.length > 0) pinnedRows = await client.fetchAll(pinned, SUMMARY_QUERY, { uid: true });
       // Sequence numbers run in arrival order, so the newest page is the highest numbers.
       const end = exists - (page - 1) * pageSize;
       const start = Math.max(1, end - pageSize + 1);
-      if (end >= 1) rows = await client.fetchAll(`${start}:${end}`, SUMMARY_QUERY);
+      if (end >= 1) rows = (await client.fetchAll(`${start}:${end}`, SUMMARY_QUERY)).filter((r) => !pinnedSet.has(r.uid));
     }
 
-    const items = rows.map((row) => toFetched(folder, row)).sort((a, b) => b.summary.uid - a.summary.uid);
+    const pinnedItems = pinnedRows.map((row) => toFetched(folder, row)).sort((a, b) => b.summary.uid - a.summary.uid);
+    const items = [...pinnedItems, ...rows.map((row) => toFetched(folder, row)).sort((a, b) => b.summary.uid - a.summary.uid)];
     await addPreviews(client, items);
     applyThreads(items);
     return { folder, items: items.map((i) => i.summary), total, page, pageSize };
@@ -593,6 +691,8 @@ export interface RawMessage extends FetchedSummary {
   /** Unsanitised. Must go through the sanitiser before it leaves the server. */
   rawHtml: string | null;
   text: string;
+  /** Every Authentication-Results header, top first. Anyone can write these; see trust.ts. */
+  authResults?: string[];
 }
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -600,11 +700,13 @@ const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export async function getMessage(client: ImapFlow, folder: string, uid: number): Promise<RawMessage> {
   return locked(client, folder, async () => {
     const fetched = await fetchOne(client, folder, uid);
+    const authRow = await client.fetchOne(String(uid), { uid: true, headers: ["authentication-results"] }, { uid: true });
+    const authResults = authRow ? readHeaders(authRow.headers, "authentication-results") : [];
     const { text: textRef, html: htmlRef } = fetched.structure;
     const text = textRef ? (await downloadBuffer(client, uid, textRef.part, MAX_BODY_BYTES)).toString("utf8") : "";
     const rawHtml = htmlRef ? (await downloadBuffer(client, uid, htmlRef.part, MAX_BODY_BYTES)).toString("utf8") : null;
     fetched.summary.preview = makePreview(text || rawHtml || "", !text);
-    return { ...fetched, rawHtml, text };
+    return { ...fetched, rawHtml, text, authResults };
   });
 }
 
@@ -679,7 +781,7 @@ export async function getAttachment(client: ImapFlow, folder: string, uid: numbe
 /* --------------------------------- Actions -------------------------------- */
 
 /** The list's actions, plus labelling for the label menu. */
-export type ServerAction = MessageAction | "label" | "unlabel";
+export type ServerAction = MessageAction | "label" | "unlabel" | "pin" | "unpin";
 
 export interface ActionRequest {
   folder: string;
@@ -741,10 +843,11 @@ export async function performAction(client: ImapFlow, req: ActionRequest): Promi
     return { affected, destination, undo: undoForMove(folder, destination, uids, uidMap) ?? undefined };
   };
 
-  if (action === "label" || action === "unlabel") {
-    if (!req.labelId || !/^[a-z0-9]{8}$/.test(req.labelId)) throw new HttpError(400, "invalid_label", "Choose a label.");
-    const keyword = labelKeyword(req.labelId);
-    const add = action === "label";
+  if (action === "label" || action === "unlabel" || action === "pin" || action === "unpin") {
+    const pin = action === "pin" || action === "unpin";
+    if (!pin && (!req.labelId || !/^[a-z0-9]{8}$/.test(req.labelId))) throw new HttpError(400, "invalid_label", "Choose a label.");
+    const keyword: UndoFlag = pin ? PINNED_KEYWORD : labelKeyword(req.labelId!);
+    const add = action === "label" || action === "pin";
     return locked(client, folder, async () => {
       assertWritable(client);
       // As for flags: undo only touches the messages this really changed.

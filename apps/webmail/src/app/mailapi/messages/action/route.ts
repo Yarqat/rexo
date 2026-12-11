@@ -6,7 +6,7 @@ import { getLabel, isLabelId } from "@/lib/server/labels";
 import { assertCanChange } from "@/lib/server/rights";
 import { saveUndo } from "@/lib/server/undo/store";
 
-const ACTIONS: ServerAction[] = ["read", "unread", "flag", "unflag", "archive", "delete", "junk", "notjunk", "move", "copy", "label", "unlabel"];
+const ACTIONS: ServerAction[] = ["read", "unread", "flag", "unflag", "archive", "delete", "junk", "notjunk", "move", "copy", "label", "unlabel", "pin", "unpin"];
 
 export const POST = authed(async ({ request, session, imap }) => {
   const body = await readJson<{ folder?: unknown; uids?: unknown; action?: unknown; target?: unknown; labelId?: unknown }>(request);
@@ -22,8 +22,8 @@ export const POST = authed(async ({ request, session, imap }) => {
     labelId = body.labelId;
   }
   const { undo, ...result } = await imap(async (client) => {
-    // Labels are new kinds of changes; ask before making them in another mailbox.
-    if (labelId) await assertCanChange(session.address, client, folder);
+    // Labels and pins are keywords, which Dovecot quietly ignores without the right; ask first in another mailbox.
+    if (labelId || action === "pin" || action === "unpin") await assertCanChange(session.address, client, folder);
     return performAction(client, { folder, uids, action, target, labelId });
   });
   const response: ActionResult = undo ? { ...result, undoId: await saveUndo(session.address, undo) } : result;

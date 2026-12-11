@@ -1,0 +1,21 @@
+/**
+ * The Message-IDs of sent messages that carry the opt-in "opened" signal,
+ * for the `tracked` list filter. The real lookup (the API's tracking ids)
+ * is connected where it lives; until then the default knows of none.
+ */
+
+export type TrackedLookup = (session: { address: string }) => Promise<Set<string>>;
+
+const holder = globalThis as typeof globalThis & { __rexoWebmailTrackedLookup?: TrackedLookup };
+
+const none: TrackedLookup = async () => new Set();
+
+/** The lookup in use. */
+export function trackedLookup(): TrackedLookup {
+  return holder.__rexoWebmailTrackedLookup ?? none;
+}
+
+/** Replaces the lookup (at start-up, or in tests); `null` goes back to the default. */
+export function setTrackedLookup(lookup: TrackedLookup | null): void {
+  holder.__rexoWebmailTrackedLookup = lookup ?? undefined;
+}

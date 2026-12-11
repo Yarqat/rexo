@@ -86,6 +86,13 @@ export async function listLabels(address: string): Promise<Label[]> {
   return (await stored(address)).map(toLabel);
 }
 
+/** The label ids that exist, and `label:<name>` lookups for the search syntax, from one Redis read. */
+export async function labelSearchContext(address: string): Promise<{ ids: Set<string>; context: { labelId: (name: string) => string | null } }> {
+  const labels = await listLabels(address);
+  const byName = new Map(labels.map((l) => [l.name.toLowerCase(), l.id]));
+  return { ids: new Set(labels.map((l) => l.id)), context: { labelId: (name) => byName.get(name.trim().toLowerCase()) ?? null } };
+}
+
 export async function labelIds(address: string): Promise<Set<string>> {
   return new Set((await redis().hkeys(key(address))).filter(isLabelId));
 }

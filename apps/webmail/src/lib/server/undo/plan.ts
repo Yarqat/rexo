@@ -18,7 +18,7 @@ export type UndoPlan =
 
 /** A label keyword: `$rexo_` and the label's id. */
 export type LabelKeyword = `$rexo_${string}`;
-export type UndoFlag = "\\Seen" | "\\Flagged" | LabelKeyword;
+export type UndoFlag = "\\Seen" | "\\Flagged" | "$RexoPinned" | LabelKeyword;
 export const LABEL_KEYWORD = /^\$rexo_[a-z0-9]{8}$/;
 
 export const FLAG_CHANGES = {
@@ -80,7 +80,7 @@ export function isUndoPlan(value: unknown): value is UndoPlan {
   const uidsOk =
     Array.isArray(p.uids) && p.uids.length > 0 && p.uids.length <= MAX_UIDS && p.uids.every((u) => typeof u === "number" && Number.isInteger(u) && u > 0 && u <= 0xffffffff);
   if (!folderOk(p.folder) || !uidsOk) return false;
-  if (p.kind === "flags") return (p.flag === "\\Seen" || p.flag === "\\Flagged" || (typeof p.flag === "string" && LABEL_KEYWORD.test(p.flag))) && typeof p.add === "boolean";
+  if (p.kind === "flags") return (p.flag === "\\Seen" || p.flag === "\\Flagged" || p.flag === "$RexoPinned" || (typeof p.flag === "string" && LABEL_KEYWORD.test(p.flag))) && typeof p.add === "boolean";
   if (p.kind === "move" || p.kind === "unsnooze") return folderOk(p.target) && p.target !== p.folder;
   return p.kind === "delete";
 }
