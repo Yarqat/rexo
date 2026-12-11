@@ -9,6 +9,7 @@ import {
   FolderInput,
   Forward,
   ImageOff,
+  ListFilter,
   Mail,
   MailOpen,
   OctagonAlert,
@@ -45,6 +46,8 @@ interface Props {
   onCompose: (kind: ComposeKind, original?: MessageSummary) => void;
   /** Another mailbox opened with read rights only: no moving or deleting. */
   readOnly?: boolean;
+  /** mail-rules: start a filter for messages like this one. */
+  onCreateFilter?: (message: MessageSummary) => void;
 }
 
 export function Reader(props: Props) {
@@ -107,6 +110,11 @@ export function Reader(props: Props) {
         ) : (
           <IconButton label="Report as junk" disabled={here.length === 0 || props.folderRole === "sent" || props.readOnly} onClick={() => void props.onAct("junk", here)}>
             <OctagonAlert className="size-4" aria-hidden />
+          </IconButton>
+        )}
+        {props.onCreateFilter && (
+          <IconButton label="Create a filter from this message" disabled={!last} onClick={() => last && props.onCreateFilter?.(last)}>
+            <ListFilter className="size-4" aria-hidden />
           </IconButton>
         )}
         <Menu

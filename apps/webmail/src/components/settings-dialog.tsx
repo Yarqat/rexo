@@ -1,11 +1,12 @@
 "use client";
 
-import { Check, Copy, Monitor, Moon, Smartphone, Sun } from "lucide-react";
+import { Check, Copy, Filter, Monitor, Moon, Plane, Smartphone, Sun } from "lucide-react";
 import { useState } from "react";
 import { api, ApiError } from "@/lib/client/api";
 import { DEFAULT_UNDO_SEND_DELAY, UNDO_SEND_DELAYS, type Density, type SessionInfo, type Settings, type Theme, type UndoSendDelay } from "@/lib/shared/types";
 import { AppPasswordsSection } from "./identity/app-passwords";
 import { PasskeysSection } from "./identity/passkeys";
+import type { MailRulesTab } from "./mail-rules/mail-rules-dialog";
 import { Button, cx, Field, InlineError, inputClass, Modal } from "./ui";
 import { DelegationSection } from "./sharing/delegation-section";
 import { SyncCard } from "./workspace/sync-card";
@@ -20,12 +21,34 @@ const DENSITIES: Array<{ value: Density; label: string; hint: string }> = [
   { value: "compact", label: "Compact", hint: "More messages on screen" },
 ];
 
-export function SettingsDialog({ open, session, onClose, onSaved }: { open: boolean; session: SessionInfo; onClose: () => void; onSaved: (settings: Settings) => void }) {
+export function SettingsDialog({
+  open,
+  session,
+  onClose,
+  onSaved,
+  onOpenMailRules,
+}: {
+  open: boolean;
+  session: SessionInfo;
+  onClose: () => void;
+  onSaved: (settings: Settings) => void;
+  onOpenMailRules?: (tab: MailRulesTab) => void;
+}) {
   // Remounting on open resets the form to what is saved, so abandoned edits do not linger.
-  return open ? <SettingsForm session={session} onClose={onClose} onSaved={onSaved} /> : null;
+  return open ? <SettingsForm session={session} onClose={onClose} onSaved={onSaved} onOpenMailRules={onOpenMailRules} /> : null;
 }
 
-function SettingsForm({ session, onClose, onSaved }: { session: SessionInfo; onClose: () => void; onSaved: (settings: Settings) => void }) {
+function SettingsForm({
+  session,
+  onClose,
+  onSaved,
+  onOpenMailRules,
+}: {
+  session: SessionInfo;
+  onClose: () => void;
+  onSaved: (settings: Settings) => void;
+  onOpenMailRules?: (tab: MailRulesTab) => void;
+}) {
   const [form, setForm] = useState<Settings>(session.settings);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
@@ -131,6 +154,22 @@ function SettingsForm({ session, onClose, onSaved }: { session: SessionInfo; onC
         </section>
 
         {error && Object.keys(error.fields).length === 0 && <InlineError>{error.message}</InlineError>}
+
+        {onOpenMailRules && (
+          <section className="grid gap-3" aria-labelledby="settings-rules">
+            <h3 id="settings-rules" className="label text-[0.7rem] text-muted">
+              Filters and automatic reply
+            </h3>
+            <div className="flex flex-wrap gap-2">
+              <Button onClick={() => onOpenMailRules("vacation")}>
+                <Plane className="size-4" aria-hidden /> Automatic reply
+              </Button>
+              <Button onClick={() => onOpenMailRules("filters")}>
+                <Filter className="size-4" aria-hidden /> Filters
+              </Button>
+            </div>
+          </section>
+        )}
 
         <MailAppCard session={session} />
         <SyncCard session={session} />

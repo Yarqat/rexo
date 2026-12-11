@@ -20,6 +20,7 @@ import type {
 } from "@/lib/shared/types";
 import { ComposeWindow, type ComposeRequest } from "./compose";
 import { FolderRail } from "./folder-rail";
+import { filterFromMessage, MailRulesDialog, type MailRulesRequest } from "./mail-rules/mail-rules-dialog";
 import { MessageList } from "./message-list";
 import { OutboxTray, useOutbox } from "./outbox/outbox-tray";
 import { Reader } from "./reader";
@@ -227,6 +228,8 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
   const [railOpen, setRailOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
+  // mail-rules: the filters and automatic-reply dialog.
+  const [mailRules, setMailRules] = useState<MailRulesRequest | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -652,6 +655,7 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
         // Opening a message marks it read; that is not something to offer to undo.
         onAct={(action, messages, target) => (action === "read" ? perform(action, messages, target, { quiet: true }) : act(action, messages, target))}
         onCompose={startCompose}
+        onCreateFilter={(message) => setMailRules({ tab: "filters", draft: filterFromMessage(message) })}
         readOnly={readerReadOnly}
       />
 
@@ -692,7 +696,12 @@ function Workspace({ session, onSettingsSaved }: { session: SessionInfo; onSetti
           onSettingsSaved(settings);
           toast("Settings saved.");
         }}
+        onOpenMailRules={(tab) => {
+          setSettingsOpen(false);
+          setMailRules({ tab });
+        }}
       />
+      <MailRulesDialog request={mailRules} folders={folderList} onClose={() => setMailRules(null)} />
       <ShortcutsDialog open={helpOpen} onClose={() => setHelpOpen(false)} />
       <ConfirmDialog
         open={confirmDelete !== null}
