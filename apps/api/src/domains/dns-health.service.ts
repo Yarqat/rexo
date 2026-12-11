@@ -28,6 +28,12 @@ export interface DnsHealthInput {
   dkimPublicKey: string | null;
   /** mail-ops: the MTA-STS policy id when MTA-STS is on for the domain; the two MTA-STS rows are left out otherwise. */
   mtaStsPolicyId?: string | null;
+  /**
+   * mail-ops: include the TLS reporting record (the default). Campaign
+   * sending subdomains leave it out: they accept only delivery reports and
+   * complaints, so TLS reports sent to them would be refused.
+   */
+  tlsReporting?: boolean;
 }
 
 const LOOKUP_FAILED_HELP =
@@ -100,7 +106,9 @@ export class DnsHealthService {
       this.guard(this.dmarc(input.domain), { type: 'DMARC', recordType: 'TXT', name: `_dmarc.${input.domain}`, expected: suggestedDmarcRecord(input.domain) }),
       this.guard(this.ptr(serverIps), { type: 'PTR', recordType: 'PTR', name: this.config.hostname, expected: this.config.hostname }),
       // --- mail-ops: TLS reporting always; MTA-STS while it is switched on.
-      this.guard(this.tlsRpt(input.domain), { type: 'TLS-RPT', recordType: 'TXT', name: `_smtp._tls.${input.domain}`, expected: tlsRptRecord(input.domain) }),
+      ...(input.tlsReporting === false
+        ? []
+        : [this.guard(this.tlsRpt(input.domain), { type: 'TLS-RPT', recordType: 'TXT', name: `_smtp._tls.${input.domain}`, expected: tlsRptRecord(input.domain) })]),
       ...(input.mtaStsPolicyId
         ? [
             this.guard(this.mtaStsTxt(input.domain, input.mtaStsPolicyId), {

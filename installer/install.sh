@@ -1551,52 +1551,92 @@ ipv4_to_int() {
   printf '%s' $(((a << 24) | (b << 16) | (c << 8) | d))
 }
 
-# True when "a.b.c.d[/len]" overlaps the /24 network "x.y.z".
-cidr_overlaps_net24() {
-  local cidr="$1" net="$2" ip len mine theirs shorter mask
+# True when "a.b.c.d[/len]" overlaps the network "x.x.x.x" / len.
+cidr_overlaps_net() {
+  local cidr="$1" base="$2" base_len="$3" ip len mine theirs shorter mask
   ip="${cidr%%/*}"
   len=32
   if [[ "$cidr" == */* ]]; then len="${cidr#*/}"; fi
   [[ "$len" =~ ^[0-9]+$ && "$len" -ge 1 && "$len" -le 32 ]] || return 1
   theirs="$(ipv4_to_int "$ip")" || return 1
-  mine="$(ipv4_to_int "$net.0")" || return 1
+  mine="$(ipv4_to_int "$base")" || return 1
   shorter="$len"
-  if [[ "$shorter" -gt 24 ]]; then shorter=24; fi
+  if [[ "$shorter" -gt "$base_len" ]]; then shorter="$base_len"; fi
   mask=$(((0xFFFFFFFF << (32 - shorter)) & 0xFFFFFFFF))
   [[ $((theirs & mask)) -eq $((mine & mask)) ]]
 }
 
-# The host interface Docker created for Rexo's own resolver network, if it
-# exists already (a re-run or `rexo doctor`); its addresses are not a clash.
-own_resolver_bridge() {
+# True when "a.b.c.d[/len]" overlaps the /24 network "x.y.z".
+cidr_overlaps_net24() {
+  cidr_overlaps_net "$1" "$2.0" 24
+}
+
+# The host interface Docker created for one of Rexo's own fixed-range
+# networks ("dns", "campaigns"), if it exists already (a re-run or
+# `rexo doctor`); its addresses are not a clash.
+own_bridge() {
   local id
   if have docker; then
-    id="$(docker network inspect --format '{{.Id}}' "${REXO_PROJECT}_dns" 2>/dev/null || true)"
+    id="$(docker network inspect --format '{{.Id}}' "${REXO_PROJECT}_$1" 2>/dev/null || true)"
     if [[ -n "$id" ]]; then printf 'br-%s' "${id:0:12}"; fi
   fi
 }
 
-check_resolver_network() {
-  local net own line token clash=""
+own_resolver_bridge() {
+  own_bridge dns
+}
+
+own_campaign_bridge() {
+  own_bridge campaigns
+}
+
+# Prints the first route or address on this server that overlaps base/len,
+# ignoring lines for the interface named in $3 (Rexo's own bridge).
+network_clash() {
+  local base="$1" base_len="$2" own="$3" line token
   have ip || return 0
-  net="$(resolver_net)"
-  own="$(own_resolver_bridge)"
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
     if [[ -n "$own" && " $line " == *" $own "* ]]; then continue; fi
     for token in $line; do
       [[ "$token" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]] || continue
-      if cidr_overlaps_net24 "$token" "$net"; then
-        clash="$token"
-        break 2
+      if cidr_overlaps_net "$token" "$base" "$base_len"; then
+        printf '%s' "$token"
+        return 0
       fi
     done
   done < <({ ip -4 route show 2>/dev/null; ip -4 -o addr show 2>/dev/null; } || true)
+}
+
+check_resolver_network() {
+  local net clash
+  have ip || return 0
+  net="$(resolver_net)"
+  clash="$(network_clash "$net.0" 24 "$(own_resolver_bridge)")"
   if [[ -n "$clash" ]]; then
     add_finding warn "This server already uses $clash, which overlaps the private network $net.0/24 Rexo gives its DNS resolver." \
       "Choose another range: set REXO_RESOLVER_NET=<three numbers, for example 10.123.45> in $REXO_ENV_FILE, then run: rexo restart"
   else
     add_finding ok "The DNS resolver's private network ($net.0/24) is free"
+  fi
+}
+
+# --- campaigns: the private network between the API and Postfix ----------------
+
+# Fixed in deployment/compose.yaml (rexo_campaigns), Postfix's main.cf
+# (rexo_campaign_networks) and Rspamd (sign_networks, local_addrs).
+REXO_CAMPAIGN_NET="10.254.254.248"
+REXO_CAMPAIGN_NET_LEN=29
+
+check_campaign_network() {
+  local clash
+  have ip || return 0
+  clash="$(network_clash "$REXO_CAMPAIGN_NET" "$REXO_CAMPAIGN_NET_LEN" "$(own_campaign_bridge)")"
+  if [[ -n "$clash" ]]; then
+    add_finding warn "This server already uses $clash, which overlaps the private network $REXO_CAMPAIGN_NET/$REXO_CAMPAIGN_NET_LEN that campaign mail takes from the API to the mail server." \
+      "Campaigns cannot send while the two overlap. Move the other network or VPN route off $REXO_CAMPAIGN_NET/$REXO_CAMPAIGN_NET_LEN, then run: rexo restart"
+  else
+    add_finding ok "The campaigns' private network ($REXO_CAMPAIGN_NET/$REXO_CAMPAIGN_NET_LEN) is free"
   fi
 }
 
@@ -1850,6 +1890,7 @@ run_preflight() {
   check_time_sync
   check_dns_resolution
   check_resolver_network
+  check_campaign_network
   check_internet
   detect_public_ips
   check_hostname_dns

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { verify as bcryptVerify } from '@node-rs/bcrypt';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
+import { MAIL_VIEWS } from '../../src/infra/prisma.service';
 import { type Client, startApp, type TestApp, verifyDomain } from './harness';
 
 interface MailboxRow {
@@ -116,6 +117,8 @@ describe('the four mail views', () => {
     await expect(t.mailDb.$executeRawUnsafe(`CREATE TABLE mail_scratch (id int)`)).rejects.toThrow(/permission denied/);
     const grants = await t.db.$queryRaw<Array<{ table_name: string; privilege_type: string }>>`
       SELECT table_name, privilege_type FROM information_schema.role_table_grants WHERE grantee = 'rexo_mail' ORDER BY table_name`;
+    // The grants repeated at start cover exactly the views the migrations grant.
+    expect([...MAIL_VIEWS].sort()).toEqual(grants.map((g) => g.table_name));
     expect(grants.map((g) => `${g.table_name}:${g.privilege_type}`)).toEqual([
       'mail_acl:SELECT',
       'mail_aliases:SELECT',

@@ -1651,6 +1651,30 @@ test_resolver_network_preflight() {
   assert_contains "${FIND_TITLE[0]}" "172.30.53.0/24"
 }
 
+test_campaign_network_preflight() {
+  cidr_overlaps_net 10.254.254.250 10.254.254.248 29 || fail "an address inside the campaign range"
+  cidr_overlaps_net 10.254.0.0/16 10.254.254.248 29 || fail "a wider network covers it"
+  if cidr_overlaps_net 10.254.254.240/29 10.254.254.248 29; then fail "the range just below does not overlap"; fi
+  if cidr_overlaps_net 10.201.53.0/24 10.254.254.248 29; then fail "the resolver's range does not overlap it"; fi
+
+  own_campaign_bridge() { printf 'br-ba9876543210'; }
+  STUB_ROUTES="default via 203.0.113.1 dev eth0
+10.254.254.248/29 dev br-ba9876543210 proto kernel scope link src 10.254.254.249"
+  ip() { [[ "$2" == "route" ]] && printf '%s\n' "$STUB_ROUTES"; [[ "$3" == "addr" ]] && printf '2: eth0    inet 203.0.113.25/24 brd 203.0.113.255 scope global eth0\n'; return 0; }
+  reset_findings
+  check_campaign_network
+  assert_eq "${FIND_LEVEL[0]}" ok "Rexo's own campaign network is not a clash"
+  assert_contains "${FIND_TITLE[0]}" "10.254.254.248/29"
+
+  STUB_ROUTES="default via 203.0.113.1 dev eth0
+10.254.0.0/16 via 10.8.0.1 dev tun0"
+  reset_findings
+  check_campaign_network
+  assert_eq "${FIND_LEVEL[0]}" warn "a VPN route over the campaign range clashes"
+  assert_contains "${FIND_TITLE[0]}" "10.254.0.0/16"
+  assert_contains "${FIND_FIX[0]}" "rexo restart"
+}
+
 DRILL_NS=';; ->>HEADER<<- opcode: QUERY, rcode: NOERROR, id: 1
 ;; QUESTION SECTION:
 ;; .	IN	NS

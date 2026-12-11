@@ -249,7 +249,13 @@ export class SendingDomainsService {
   /** The five checks, with DMARC allowed to come from the parent domain (receivers fall back to it). */
   async lookup(row: Row): Promise<DnsRecordResult[]> {
     const key = row.dkimKeys.find((k) => k.current) ?? null;
-    const records = await this.support.dnsHealth.check({ domain: row.name, dkimSelector: key?.selector ?? null, dkimPublicKey: key?.publicKey ?? null });
+    const records = await this.support.dnsHealth.check({
+      domain: row.name,
+      dkimSelector: key?.selector ?? null,
+      dkimPublicKey: key?.publicKey ?? null,
+      // Only bounces+…@ and fbl@ are accepted there, so no TLS reports.
+      tlsReporting: false,
+    });
     const parent = await this.prisma.domain.findUnique({ where: { id: row.parentDomainId }, select: { name: true } });
     return Promise.all(
       records.map(async (record) => {
