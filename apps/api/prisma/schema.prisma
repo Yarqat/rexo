@@ -387,6 +387,8 @@ model DistributionGroupModerator {
   @@unique([groupId, mailboxId])
   @@index([mailboxId])
   @@map("distribution_group_moderators")
+}
+
 // --- delivery ----------------------------------------------------------------
 
 /// One message as Postfix handled it (one queue id), with who sent it.
