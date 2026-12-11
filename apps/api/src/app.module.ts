@@ -44,6 +44,8 @@ import { SetupController } from './setup/setup.controller';
 import { SetupService } from './setup/setup.service';
 // sharing
 import { SharingModule } from './sharing/sharing.module';
+// --- AI drafting ---
+import { AiModule } from './ai/ai.module';
 
 @Module({})
 export class AppModule {
@@ -65,6 +67,8 @@ export class AppModule {
         DeliveryModule,
         // identity: app passwords, passkeys, webhooks, single sign-on.
         IdentityModule,
+        // --- AI drafting ---
+        AiModule,
       ],
       controllers: [
         ServicesController,

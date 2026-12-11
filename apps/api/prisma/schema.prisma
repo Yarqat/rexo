@@ -607,3 +607,101 @@ model SsoProvider {
 
   @@map("sso_providers")
 }
+
+// --- AI drafting ---
+// Foreign keys to organizations and domains are declared in the migration
+// (20261212500100_ai_drafting) but not as Prisma relations, so the core
+// models above stay untouched by this feature.
+
+/// A provider set up by an administrator. `organizationId` is null for a
+/// server-wide provider (owner only). The key is SecretBox ciphertext and is
+/// never returned; only its last four characters are shown.
+model AiProvider {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String?  @map("organization_id") @db.Uuid
+  /// One of PROVIDER_KINDS in src/ai/providers/catalog.ts.
+  kind           String
+  name           String
+  apiKeyEnc      String?  @map("api_key_enc")
+  apiKeyLast4    String?  @map("api_key_last4")
+  /// Only for providers whose address the administrator chooses (Azure, OpenAI-compatible).
+  baseUrl        String?  @map("base_url")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  domainSettings AiDomainSetting[]
+
+  @@index([organizationId])
+  @@map("ai_providers")
+}
+
+/// AI settings and training for one domain. No row means AI is off.
+model AiDomainSetting {
+  domainId           String   @id @map("domain_id") @db.Uuid
+  enabled            Boolean  @default(false)
+  providerId         String?  @map("provider_id") @db.Uuid
+  model              String   @default("")
+  learnFromSent      Boolean  @default(false) @map("learn_from_sent")
+  learnFromSentCount Int      @default(10) @map("learn_from_sent_count")
+  tone               String   @default("")
+  signature          String   @default("")
+  updatedAt          DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  provider AiProvider? @relation(fields: [providerId], references: [id], onDelete: SetNull)
+
+  @@index([providerId])
+  @@map("ai_domain_settings")
+}
+
+model AiSavedAnswer {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId  String   @map("domain_id") @db.Uuid
+  title     String
+  body      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([domainId])
+  @@map("ai_saved_answers")
+}
+
+model AiExampleReply {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId  String   @map("domain_id") @db.Uuid
+  incoming  String   @default("")
+  reply     String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([domainId])
+  @@map("ai_example_replies")
+}
+
+/// Monthly limits for one organisation. Null means no limit.
+model AiOrgLimit {
+  organizationId  String   @id @map("organization_id") @db.Uuid
+  monthlyRequests Int?     @map("monthly_requests")
+  monthlyTokens   BigInt?  @map("monthly_tokens")
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("ai_org_limits")
+}
+
+/// Totals per organisation, domain and month. Never any message content.
+model AiUsage {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  domainId       String?  @map("domain_id") @db.Uuid
+  domainName     String   @map("domain_name")
+  /// First day of the month, UTC.
+  month          DateTime @db.Date
+  requests       Int      @default(0)
+  failedRequests Int      @default(0) @map("failed_requests")
+  inputTokens    BigInt   @default(0) @map("input_tokens")
+  outputTokens   BigInt   @default(0) @map("output_tokens")
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([organizationId, domainId, month])
+  @@index([month])
+  @@map("ai_usage")
+}
