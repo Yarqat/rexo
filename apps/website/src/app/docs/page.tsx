@@ -8,7 +8,7 @@ import { site } from "@/lib/site";
 export const metadata = pageMeta({
   title: "Documentation",
   description:
-    "Rexo.email documentation: installation, first-time setup, the admin panel, webmail and mail apps, backups and updates, troubleshooting, DNS records, deliverability and the API.",
+    "Rexo.email documentation: installation, first-time setup, the admin panel, webmail and mail apps, calendar and contacts, backups and updates, troubleshooting, DNS records, deliverability and the API.",
   path: "/docs",
 });
 
@@ -34,13 +34,14 @@ export default function DocsHome() {
       <H2 id="what">What Rexo.email is</H2>
       <P>
         Rexo.email is a free, open-source email server that you host on your own Linux server. One installation gives
-        you mailboxes and webmail for as many domains and organisations as the server can carry, with no fee per user.
+        you mailboxes, webmail, a calendar and an address book for as many domains and organisations as the server can carry, with no fee per user.
       </P>
       <H3 id="today">In this release</H3>
       <List
         items={[
           "Mail for any number of domains and organisations, with spam filtering, DKIM signing and optional virus scanning",
           "Webmail in the browser, and standard IMAP and SMTP for phone and desktop mail apps",
+          "Calendar and contacts in webmail, with email invitations, synced with the calendar and contacts apps on your phone and computer",
           "An admin panel for organisations, domains, mailboxes, aliases, administrators, DNS checks, the mail queue and the audit log",
           "Shared mailboxes such as support@, delegation of a mailbox to a colleague, and group addresses with moderation",
           "Two-step sign-in for administrators",
@@ -51,7 +52,6 @@ export default function DocsHome() {
       <H3 id="later">Planned for later releases</H3>
       <List
         items={[
-          <>Calendar and contacts that sync with the apps on your devices<Later /></>,
           <>Campaigns for newsletters, with a warm-up schedule and address verification<Later /></>,
           <>Vacation replies, forwarding and filter rules in webmail<Later /></>,
           <>Webhooks, app passwords, scheduled backups and backups to remote storage<Later /></>,

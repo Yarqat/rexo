@@ -191,7 +191,10 @@ services:
       # Calls to the API for the signed-in mailbox (see the api service).
       REXO_INTERNAL_TOKEN: ${REXO_INTERNAL_TOKEN:?Set REXO_INTERNAL_TOKEN in /opt/rexo/.env}
       REXO_API_INTERNAL_URL: http://api:4000
-    networks: [rexo]
+      # workspace: webmail talks CalDAV/CardDAV to Radicale with the
+      # signed-in person's own address and password.
+      REXO_DAV_URL: http://radicale:5232
+    networks: [rexo, dav]
     # Not on dovecot or postfix: webmail connects to them when someone signs
     # in, and a mail service that is slow to start must not keep the web
     # side (and with it Caddy and the certificate) from coming up.
@@ -294,6 +297,10 @@ services:
         aliases: [dovecot-core]
       # Rspamd's controller, for training on Junk moves.
       rspamdctl: {}
+      # workspace: Radicale checks calendar and contacts sign-ins on port
+      # 12346, which listens only on this network's address.
+      davauth:
+        aliases: [dovecot-dav]
     depends_on:
       postgres:
         condition: service_healthy
@@ -393,7 +400,7 @@ services:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-    networks: [rexo]
+    networks: [rexo, dav]
     # Only "started": Caddy must come up and fetch the certificate even while
     # an app is still booting, because the mail services wait for that file.
     depends_on:
@@ -411,6 +418,45 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+    logging: *logging
+
+  # --- workspace: calendars and contacts (CalDAV and CardDAV) ---
+  radicale:
+    build:
+      context: ./radicale
+    restart: unless-stopped
+    cap_drop: [NET_RAW]
+    volumes:
+      - dav:/var/lib/radicale/collections
+    # Only these two private networks: no route to the internet and nothing
+    # else to talk to. Phones reach it through Caddy at /dav/.
+    networks:
+      # Caddy and webmail.
+      dav: {}
+      # Dovecot, to check passwords.
+      davauth: {}
+    # No depends_on: Radicale asks Dovecot only when someone signs in, and
+    # refuses the sign-in while Dovecot is unreachable.
+    #
+    # Radicale writes only to its storage volume.
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    healthcheck:
+      # A plain TCP connect, with Python because the image has no HTTP
+      # client. An HTTP request would add a log line on every check.
+      test:
+        - CMD
+        - python
+        - -c
+        - "import socket; socket.create_connection(('127.0.0.1', 5232), 3).close()"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     logging: *logging
 
 networks:
@@ -434,6 +480,17 @@ networks:
   av:
     name: rexo_av
     driver: bridge
+  # --- workspace: calendars and contacts ---
+  # Caddy and webmail to Radicale.
+  dav:
+    name: rexo_dav
+    driver: bridge
+    internal: true
+  # Radicale to Dovecot's sign-in check. Nothing else is attached.
+  davauth:
+    name: rexo_davauth
+    driver: bridge
+    internal: true
 
 volumes:
   pgdata:
@@ -461,3 +518,6 @@ volumes:
   # delivery
   postfix_log:
     name: rexo_postfix_log
+  # workspace: everyone's calendars and address books.
+  dav:
+    name: rexo_dav

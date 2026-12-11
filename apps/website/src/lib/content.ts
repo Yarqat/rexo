@@ -30,8 +30,8 @@ export const az: { letter: string; items: Feature[] }[] = [
   {
     letter: "C",
     items: [
-      { name: "Calendar", body: "Built into the same app as your mail. Invitations open as events, and CalDAV keeps phones and desktops in sync.", phase: "v2" },
-      { name: "Contacts", body: "Address books with groups, vCard and CSV import, and CardDAV sync to native phone apps.", phase: "v2" },
+      { name: "Calendar", body: "Built into the same app as your mail. Invitations open as events, and CalDAV keeps phones and desktops in sync.", phase: "v1" },
+      { name: "Contacts", body: "An address book with groups, vCard and CSV import and export, and CardDAV sync to the contacts app on your phone.", phase: "v1" },
       { name: "Campaigns and newsletters", body: "Send to subscriber lists that opted in, with unsubscribe links, bounce handling and suppression. Campaigns use their own subdomain to protect everyday mail.", phase: "v2" },
       { name: "Catch-all, when you want it", body: "Off by default, with the spam and privacy trade-off explained before you turn it on.", phase: "v1" },
     ],
@@ -219,7 +219,7 @@ export const faqs: { q: string; a: string }[] = [
   },
   {
     q: "Does it include a calendar and contacts?",
-    a: "Yes. Calendar and contacts are part of the Rexo workspace alongside mail, and they sync with phone and desktop apps over CalDAV and CardDAV. They arrive in the second release, after the mail core is stable.",
+    a: "Yes. Calendar and contacts are part of the Rexo workspace alongside mail, and they sync with phone and desktop apps over CalDAV and CardDAV. Both are available now: every mailbox gets a calendar and an address book in webmail, and invitations that arrive by email can be answered from the message.",
   },
   {
     q: "Can I host email for several companies on one server?",

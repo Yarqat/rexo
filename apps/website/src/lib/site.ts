@@ -22,7 +22,7 @@ export const site = {
   installUrl: "https://rexo.email/install.sh",
   tagline: "Your mail. Your server. Your control.",
   description:
-    "Rexo.email is a free, open-source email and workspace server you host yourself. One install on a Linux VPS gives you mail, webmail and an admin panel for unlimited domains, with no per-user fees. Calendar, contacts and campaigns follow in later releases.",
+    "Rexo.email is a free, open-source email and workspace server you host yourself. One install on a Linux VPS gives you mail, webmail with calendar and contacts, and an admin panel for unlimited domains, with no per-user fees. Campaigns follow in a later release.",
   // Fixed so sitemap and structured data stay deterministic between builds.
   updated: "2026-12-11",
 } as const;

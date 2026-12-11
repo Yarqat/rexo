@@ -139,3 +139,10 @@ export function internalApiUrl(): string {
 export function internalApiToken(): string {
   return str("REXO_INTERNAL_TOKEN", "");
 }
+
+// --- workspace (calendar and contacts) ---
+
+/** The calendar and contacts server (Radicale) on the private network. */
+export function davUrl(): string {
+  return str("REXO_DAV_URL", "http://radicale:5232").replace(/\/+$/, "");
+}

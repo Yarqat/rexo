@@ -40,7 +40,7 @@ REXO_DEFAULT_REF="main"
 REXO_PROJECT="rexo"
 REXO_COMPOSE_REL="deployment/compose.yaml"
 REXO_PORTS="25 80 443 465 587 993 4190"
-REXO_SERVICES="postgres redis api admin webmail postfix dovecot rspamd clamav caddy"
+REXO_SERVICES="postgres redis api admin webmail postfix dovecot rspamd clamav caddy radicale"
 REXO_HEALTH_TIMEOUT="${REXO_HEALTH_TIMEOUT:-600}"
 REXO_DOCS_URL="https://docs.rexo.email"
 REXO_ISSUES_URL="https://github.com/Yarqat/rexo/issues"
@@ -2645,7 +2645,7 @@ print_plan() {
     say "    - Rexo source, version \"$SOURCE_REF\", from $REXO_REPO_URL"
   fi
   say "    - Rexo's containers, built on this server (the first build takes several minutes):"
-  say "      PostgreSQL, Redis, API, admin panel, webmail, Postfix, Dovecot, Rspamd, Caddy"
+  say "      PostgreSQL, Redis, API, admin panel, webmail, Postfix, Dovecot, Rspamd, Caddy, Radicale"
   if [[ "$ANTIVIRUS_VALUE" == "1" ]]; then
     say "      and ClamAV virus scanning"
   fi
@@ -2669,7 +2669,7 @@ print_plan() {
   say "    $REXO_HOME           install folder"
   say "    $REXO_ENV_FILE      passwords and keys (readable by root only)"
   say "    $REXO_BACKUP_DIR   backups made with 'rexo backup' and the daily backup"
-  say "    Docker volumes     mail, database, DKIM keys and certificates (names start with rexo_)"
+  say "    Docker volumes     mail, database, DKIM keys, calendars, contacts and certificates (names start with rexo_)"
   say "    $REXO_LOG_FILE   install log, with secrets removed"
   say ""
   say "  What will not be touched"

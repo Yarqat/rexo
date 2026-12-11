@@ -38,10 +38,12 @@ REXO_INSTALL_SOURCED=1
 VOL_MAIL="${REXO_PROJECT}_maildata"
 VOL_DKIM="${REXO_PROJECT}_dkim"
 VOL_SPOOL="${REXO_PROJECT}_postfix_spool"
+# workspace: calendars and address books (Radicale).
+VOL_DAV="${REXO_PROJECT}_dav"
 # Postfix's queue folders inside its spool volume. The rest (pid, sockets,
 # private, public) is recreated by Postfix and must not be copied.
 POSTFIX_QUEUE_DIRS="active bounce corrupt defer deferred flush hold incoming maildrop saved trace"
-BACKUP_MEMBERS="manifest.txt db.dump maildata.tar.gz dkim.tar.gz postfix-queue.tar.gz env"
+BACKUP_MEMBERS="manifest.txt db.dump maildata.tar.gz dkim.tar.gz postfix-queue.tar.gz env dav.tar.gz"
 BACKUP_FILE=""
 MAIL_PAUSED=0
 
@@ -61,7 +63,8 @@ Usage: rexo <command> [options]
   stop                   Stop every service (mail is not accepted while stopped)
   restart [service]      Restart everything, or one service
   update [--ref <ref>]   Back up the database, fetch a newer version, rebuild, check health
-  backup                 Save the database, all mail and the DKIM keys to one archive
+  backup                 Save the database, all mail, the DKIM keys, calendars and
+                         contacts to one archive
                          (--db-only for just the database, --offline to pause mail
                          services while mail is copied, which also saves the queue
                          of outgoing mail; --keep N to delete all but the newest N)
@@ -74,7 +77,7 @@ Usage: rexo <command> [options]
   uninstall              Remove Rexo; mail and data are kept unless --purge-data is given
   help                   Show this help
 
-Services: postgres redis api admin webmail postfix dovecot rspamd clamav caddy
+Services: postgres redis api admin webmail postfix dovecot rspamd clamav caddy radicale
 
 Documentation: https://docs.rexo.email
 USAGE
@@ -528,6 +531,16 @@ do_backup() {
     else
       warn "The DKIM volume ($VOL_DKIM) does not exist yet, so no DKIM keys were saved."
     fi
+    # workspace: Radicale replaces each file in one step (write, then
+    # rename), so a copy taken while it runs holds whole events and contacts.
+    if volume_exists "$VOL_DAV"; then
+      info "Saving calendars and contacts"
+      volume_to_gzip "$VOL_DAV" "$stage/dav.tar.gz" "$image" || die "Copying the calendars and contacts failed."
+      members="$members dav.tar.gz"
+      contents="$contents dav"
+    else
+      warn "The calendars and contacts volume ($VOL_DAV) does not exist yet, so no calendars or contacts were saved."
+    fi
     (umask 077 && cp "$REXO_ENV_FILE" "$stage/env") || die "Could not copy $REXO_ENV_FILE into the backup."
     members="$members env"
     contents="$contents env"
@@ -614,7 +627,7 @@ cmd_backup() {
   ok "Backup saved: $BACKUP_FILE ($(du -h "$BACKUP_FILE" 2>/dev/null | awk '{print $1}' || echo 'size unknown'))"
   info "Checksum:     $BACKUP_FILE.sha256"
   if [[ "$mode" == "full" ]]; then
-    info "It holds the database, all mail, the DKIM keys and a copy of $REXO_ENV_FILE."
+    info "It holds the database, all mail, the DKIM keys, calendars and contacts, and a copy of $REXO_ENV_FILE."
     info "That file contains this server's passwords and keys: treat the archive as secret."
     if [[ "$offline" != "1" ]]; then
       info "Mail that arrived while the copy was running may not be in it."
@@ -626,7 +639,7 @@ cmd_backup() {
       info "No outgoing mail was waiting in the queue, so there was none to include."
     fi
   else
-    info "It holds the database only (no mail, no DKIM keys)."
+    info "It holds the database only (no mail, no DKIM keys, no calendars or contacts)."
   fi
   if [[ -n "$keep" ]]; then
     if [[ "$mode" == "full" ]]; then prefix="rexo-backup"; else prefix="rexo-db"; fi
@@ -722,6 +735,7 @@ cmd_restore() {
   case " $contents " in *" maildata "*) say "  - all mail in every mailbox" ;; esac
   case " $contents " in *" dkim "*) say "  - the DKIM signing keys" ;; esac
   case " $contents " in *" queue "*) say "  - the queue of outgoing mail that was waiting to be delivered" ;; esac
+  case " $contents " in *" dav "*) say "  - calendars and address books" ;; esac
   say "Anything created since the backup was made will be lost. Mail is paused during the restore."
   say ""
   confirm_typed "restore" "Type restore to continue:" || die "Nothing was changed."
@@ -743,7 +757,7 @@ cmd_restore() {
 
   ensure_postgres || die "The database could not be started. Nothing was changed. See: rexo logs postgres"
   step "Pausing Rexo"
-  compose_all stop api admin webmail postfix dovecot rspamd </dev/null 2>&1 | log_stream || true
+  compose_all stop api admin webmail postfix dovecot rspamd radicale </dev/null 2>&1 | log_stream || true
 
   step "Restoring the database"
   compose exec -T postgres psql -U postgres -d postgres -Atc \
@@ -777,7 +791,7 @@ SQL
   fi
   ok "Database restored"
 
-  if [[ -f "$stage/maildata.tar.gz" || -f "$stage/dkim.tar.gz" || -f "$stage/postfix-queue.tar.gz" ]]; then
+  if [[ -f "$stage/maildata.tar.gz" || -f "$stage/dkim.tar.gz" || -f "$stage/postfix-queue.tar.gz" || -f "$stage/dav.tar.gz" ]]; then
     image="$(helper_image)" || die "Could not find the database container, which is needed to write the mail volume."
   fi
   if [[ -f "$stage/maildata.tar.gz" ]]; then
@@ -789,6 +803,11 @@ SQL
     step "Restoring DKIM keys"
     gzip_to_volume "$stage/dkim.tar.gz" "$VOL_DKIM" "$image" || die "Restoring the DKIM keys failed. Rexo has been left stopped; run the restore again."
     ok "DKIM keys restored"
+  fi
+  if [[ -f "$stage/dav.tar.gz" ]]; then
+    step "Restoring calendars and contacts"
+    gzip_to_volume "$stage/dav.tar.gz" "$VOL_DAV" "$image" || die "Restoring the calendars and contacts failed. Rexo has been left stopped; run the restore again."
+    ok "Calendars and contacts restored"
   fi
   if [[ -f "$stage/postfix-queue.tar.gz" ]]; then
     step "Restoring the queue of outgoing mail"
@@ -1064,13 +1083,13 @@ cmd_uninstall() {
   say "  - the rexo command ($REXO_BIN_PATH)"
   say "  - the daily backup job"
   if [[ "$purge" == "1" ]]; then
-    say "  - ALL MAIL, the database, DKIM keys and certificates (Docker volumes rexo_*)"
+    say "  - ALL MAIL, the database, DKIM keys, calendars, contacts and certificates (Docker volumes rexo_*)"
     say "  - $REXO_ENV_FILE (passwords and keys)"
   fi
   say ""
   say "This keeps:"
   if [[ "$purge" != "1" ]]; then
-    say "  - all mail, the database, DKIM keys and certificates (Docker volumes rexo_*)"
+    say "  - all mail, the database, DKIM keys, calendars, contacts and certificates (Docker volumes rexo_*)"
     say "  - $REXO_ENV_FILE, which holds the passwords those volumes need if you install again"
   fi
   say "  - backups in $REXO_BACKUP_DIR"

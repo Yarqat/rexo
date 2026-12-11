@@ -1,6 +1,6 @@
 "use client";
 
-import { Mail, type LucideIcon } from "lucide-react";
+import { CalendarDays, Mail, Users, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { cx } from "./ui";
 
@@ -16,7 +16,12 @@ export interface Area {
  * The parts of webmail, in the order they appear. Add an area here once its
  * page exists; every entry must lead somewhere that works.
  */
-export const AREAS: readonly Area[] = [{ id: "mail", label: "Mail", href: "/", icon: Mail }];
+export const AREAS: readonly Area[] = [
+  { id: "mail", label: "Mail", href: "/", icon: Mail },
+  // --- workspace ---
+  { id: "calendar", label: "Calendar", href: "/calendar", icon: CalendarDays },
+  { id: "contacts", label: "Contacts", href: "/contacts", icon: Users },
+];
 
 /** Compact switcher between webmail's areas, shown at the top of each area's sidebar. */
 export function AreaSwitcher({ current, className }: { current: string; className?: string }) {
@@ -32,7 +37,7 @@ export function AreaSwitcher({ current, className }: { current: string; classNam
                 href={area.href}
                 aria-current={active ? "page" : undefined}
                 className={cx(
-                  "flex h-8 items-center justify-center gap-1.5 rounded-full px-3 text-sm transition-colors",
+                  "flex h-8 items-center justify-center gap-1 rounded-full px-2 text-[0.8rem] transition-colors",
                   active ? "bg-surface font-semibold text-ink shadow-sm ring-1 ring-line" : "text-muted hover:bg-surface/70 hover:text-ink",
                 )}
               >

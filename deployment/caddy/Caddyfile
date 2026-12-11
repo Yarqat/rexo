@@ -59,6 +59,28 @@
 		reverse_proxy admin:3000
 	}
 
+	# --- workspace: calendars and contacts (CalDAV and CardDAV) ---
+	# Phones and desktop apps look up these addresses (RFC 6764) to find
+	# the calendar and contacts server from just the host name.
+	@davdiscovery path /.well-known/caldav /.well-known/carddav /dav
+	handle @davdiscovery {
+		redir /dav/ 301
+	}
+
+	# Radicale at /dav/. The prefix is removed before the request is passed
+	# on, and X-Script-Name tells Radicale to put it back in the links it
+	# returns. X-Remote-Addr is always replaced with the real client address,
+	# whatever a client sent: Radicale hands it to Dovecot, which slows down
+	# repeated failed sign-ins per address.
+	@dav path /dav/*
+	handle @dav {
+		uri strip_prefix /dav
+		reverse_proxy radicale:5232 {
+			header_up X-Script-Name /dav
+			header_up X-Remote-Addr {client_ip}
+		}
+	}
+
 	# Everything else is webmail, including its own /mailapi/* routes.
 	handle {
 		reverse_proxy webmail:3001

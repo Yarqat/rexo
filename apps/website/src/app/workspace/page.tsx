@@ -35,18 +35,19 @@ const areas = [
     lede: "Your week next to your inbox, synced with the calendar app already on your phone.",
     points: [
       "Invitations in mail open as events with accept, maybe and decline",
-      "Personal and team calendars, shared with the people you choose",
+      "Invite guests by email; they get updates and cancellations automatically",
+      "Several calendars, each with its own colour, and repeating events",
       "Syncs over CalDAV with Apple, Android and desktop calendars",
-      "Time zones handled per person, not per server",
+      "A time zone for each event, so meetings across borders line up",
     ],
   },
   {
     icon: Users,
     color: "var(--orange)",
     name: "Contacts",
-    lede: "One address book for the person and one for the organisation.",
+    lede: "Everyone you write to, in one address book that follows you to your phone.",
     points: [
-      "Groups, notes and the last message and next meeting with each person",
+      "Groups, notes, phone numbers, addresses and birthdays",
       "Import and export as vCard or CSV",
       "Syncs over CardDAV with your phone's own contacts app",
       "Suggestions as you type a recipient",

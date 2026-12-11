@@ -30,6 +30,7 @@ import { DeliveryPanel } from "./delivery/delivery-status";
 import { ReceiptRequestBanner } from "./delivery/receipt-request";
 import { folderIcon } from "./folder-rail";
 import { Avatar, Button, cx, EmptyState, ErrorState, IconButton, Menu, Spinner } from "./ui";
+import { calendarPart, InvitationCard } from "./workspace/invitation-card";
 
 interface Props {
   hidden: boolean;
@@ -302,6 +303,7 @@ function MessageCard({
             </div>
           ) : (
             <>
+              {calendarPart(detail.data.attachments) && <InvitationCard folder={summary.folder} uid={summary.uid} part={calendarPart(detail.data.attachments)!} />}
               {detail.data.hasRemoteImages && !detail.data.remoteImagesLoaded && (
                 <p className="mb-3 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl border border-line bg-blush/60 px-3 py-2 text-xs text-muted">
                   <ImageOff className="size-3.5 shrink-0" aria-hidden />

@@ -201,6 +201,8 @@ case "$all" in
   *"pg_restore"*) cat >/dev/null; exit "${STUB_PG_RESTORE_RC:-0}" ;;
   *"ps -aq postgres"*) echo abc123; exit 0 ;;
   "inspect --format {{.Image}} abc123") echo sha256:helperimage; exit 0 ;;
+  # STUB_NO_DAV=1: a server installed before calendars and contacts existed.
+  "volume inspect rexo_dav") [ "${STUB_NO_DAV:-0}" = 1 ] && exit 1; exit 0 ;;
   "volume inspect"*) exit 0 ;;
   run*"rexo_postfix_spool:/data:ro"*)
     [ -d "${STUB_SPOOL_DIR:-}" ] && tar -C "$STUB_SPOOL_DIR" -cf - deferred; exit 0 ;;
@@ -1147,7 +1149,8 @@ test_cli_backup_and_checksum() {
   [[ -f "$archive.sha256" ]] || fail "no checksum file was written"
   assert_eq "$(awk '{print $1}' "$archive.sha256")" "$(sha256_of "$archive")" "checksum matches the archive"
   listing="$(tar -tf "$archive" | sort | tr '\n' ' ')"
-  assert_eq "$listing" "db.dump dkim.tar.gz env maildata.tar.gz manifest.txt " "archive contents"
+  assert_eq "$listing" "dav.tar.gz db.dump dkim.tar.gz env maildata.tar.gz manifest.txt " "archive contents"
+  assert_contains "$(tar -xOf "$archive" manifest.txt)" "contents=db maildata dkim dav env"
   assert_contains "$(tar -xOf "$archive" manifest.txt)" "hostname=mail.example.org"
   assert_contains "$(tar -xOf "$archive" db.dump)" "PGDMP-fake"
   assert_contains "$(tar -xOf "$archive" maildata.tar.gz | gzip -dc | tar -tf -)" "example.org/hana/cur/1.eml"
@@ -1156,10 +1159,28 @@ test_cli_backup_and_checksum() {
   [[ ! -e "$WORK/cli-lock" ]] || fail "lock was not released"
   # The read-only mount and no-network flags are what keep a backup harmless.
   assert_contains "$(cat "$STUB_LOG")" "docker run --rm --network none --user 0:0 -v rexo_maildata:/data:ro"
+  assert_contains "$(cat "$STUB_LOG")" "docker run --rm --network none --user 0:0 -v rexo_dav:/data:ro"
 
   out="$(run_cli backup --db-only)" || fail "db-only backup failed: $out"
   archive="$(ls "$CLI_HOME"/backups/rexo-db-*.tar | head -n 1)"
   assert_eq "$(tar -tf "$archive" | sort | tr '\n' ' ')" "db.dump manifest.txt "
+}
+
+# A server set up before calendars and contacts existed has no DAV volume
+# yet: the backup still works, says what is missing, and restores cleanly.
+test_cli_backup_without_dav_volume() {
+  local out archive tty="$WORK/restore-tty-nodav"
+  setup_cli_home
+  out="$(STUB_NO_DAV=1 run_cli backup)" || fail "backup without the DAV volume failed: $out"
+  assert_contains "$out" "no calendars or contacts were saved"
+  archive="$(ls "$CLI_HOME"/backups/rexo-backup-*.tar | head -n 1)"
+  assert_eq "$(tar -tf "$archive" | sort | tr '\n' ' ')" "db.dump dkim.tar.gz env maildata.tar.gz manifest.txt "
+  assert_contains "$(tar -xOf "$archive" manifest.txt)" "contents=db maildata dkim env"
+  printf 'restore\n' >"$tty"
+  out="$(STUB_NO_DAV=1 TEST_TTY="$tty" run_cli restore "$archive")" || fail "restore without calendars failed: $out"
+  assert_contains "$out" "Restore finished"
+  assert_not_contains "$out" "Calendars and contacts restored"
+  assert_not_contains "$out" "calendars and address books"
 }
 
 test_cli_restore_checks() {
@@ -1217,9 +1238,12 @@ test_cli_restore_runs() {
   out="$(TEST_TTY="$tty" run_cli restore "$archive")" || fail "restore failed: $out"
   assert_contains "$out" "Database restored"
   assert_contains "$out" "Mail restored"
+  assert_contains "$out" "calendars and address books"
+  assert_contains "$out" "Calendars and contacts restored"
   assert_contains "$out" "Restore finished"
   assert_contains "$(cat "$STUB_LOG")" "pg_restore -U postgres --role=rexo_app --no-owner --exit-on-error -d rexo"
-  assert_contains "$(cat "$STUB_LOG")" "stop api admin webmail postfix dovecot rspamd"
+  assert_contains "$(cat "$STUB_LOG")" "stop api admin webmail postfix dovecot rspamd radicale"
+  assert_contains "$(cat "$STUB_LOG")" "-v rexo_dav:/data --entrypoint sh"
   assert_eq "$(env_get "$CLI_HOME/.env" POSTGRES_PASSWORD)" "$key_before" "passwords untouched by a restore"
   [[ -z "$(ls -A "$CLI_HOME/backups" | grep '^\.restore' || true)" ]] || fail "restore folder left behind"
 }
@@ -1472,8 +1496,8 @@ test_cli_backup_queue() {
   out="$(STUB_SPOOL_DIR="$spool" run_cli backup --offline)" || fail "offline backup failed: $out"
   assert_contains "$out" "It also holds the queue of outgoing mail"
   archive="$(ls "$CLI_HOME"/backups/rexo-backup-*.tar | head -n 1)"
-  assert_eq "$(tar -tf "$archive" | sort | tr '\n' ' ')" "db.dump dkim.tar.gz env maildata.tar.gz manifest.txt postfix-queue.tar.gz "
-  assert_contains "$(tar -xOf "$archive" manifest.txt)" "contents=db maildata queue dkim env"
+  assert_eq "$(tar -tf "$archive" | sort | tr '\n' ' ')" "dav.tar.gz db.dump dkim.tar.gz env maildata.tar.gz manifest.txt postfix-queue.tar.gz "
+  assert_contains "$(tar -xOf "$archive" manifest.txt)" "contents=db maildata queue dkim dav env"
   assert_contains "$(tar -xOf "$archive" postfix-queue.tar.gz | gzip -dc | tar -tf -)" "deferred/A/ABC123"
   # The queue is copied only between stopping and starting Postfix.
   local stop_at copy_at start_at

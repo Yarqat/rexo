@@ -29,6 +29,13 @@ export default function Webmail() {
         ]}
       />
 
+      <H2 id="areas">Mail, Calendar and Contacts</H2>
+      <P>
+        Webmail has three areas: Mail, Calendar and Contacts. Switch between them with the area switcher at the top of
+        the folder list. Your calendar and address book sync with the apps on your phone and computer; see{" "}
+        <A href="/docs/calendar-contacts">Calendar and contacts</A>. The rest of this page is about mail.
+      </P>
+
       <H2 id="features">What webmail does today</H2>
       <Table
         head={["Area", "What you can do"]}
@@ -40,7 +47,8 @@ export default function Webmail() {
           ["Organising", "Archive, delete to Trash, move to a folder, star, mark read or unread, on one message or a selection, each with Undo for 10 seconds. Delete for good in Trash asks first and cannot be undone."],
           ["Spam", "Report as junk moves a message to Junk; Not junk moves it back. Both teach the spam filter."],
           ["Search", "Searches the current folder or all your mail on the server. More search options: from, to, subject, message text, dates, unread only, starred only."],
-          ["Settings", "Your name as people see it, a plain-text signature, theme (match device, light or dark), comfortable or compact list, undo send, delegation, and the settings for mail apps."],
+          ["Contacts", <>Addresses from your address book are suggested as you type a recipient, along with people you have written to. See <A key="c" href="/docs/calendar-contacts#contacts">Contacts</A>.</>],
+          ["Settings", "Your name as people see it, a plain-text signature, theme (match device, light or dark), comfortable or compact list, undo send, delegation, the settings for mail apps, and the address for syncing your calendar and contacts."],
           ["Shared mailboxes", "Shared mailboxes you are a member of, and colleagues' mailboxes delegated to you, appear in the folder list under their own name."],
           ["Sending from", "When you may send from another address (an alias, a shared mailbox, or a colleague who made you a delegate), choose it in the From menu when writing. Only addresses you have been given appear there."],
           ["Moderation", "If you moderate a group, Moderation lists the messages waiting for you, with Release and Decline."],
@@ -92,9 +100,8 @@ export default function Webmail() {
 
       <H3 id="not-yet">Not in webmail yet</H3>
       <P>
-        Changing your own password, storage usage, filters and rules, vacation replies, forwarding, calendar and
-        contacts are not in this release. Vacation replies, forwarding, filters, calendar and contacts are planned
-        for a later release.
+        Changing your own password, storage usage, filters and rules, vacation replies and forwarding are not in
+        this release. Vacation replies, forwarding and filters are planned for a later release.
       </P>
 
       {/* sharing */}

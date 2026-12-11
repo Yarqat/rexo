@@ -46,6 +46,7 @@ export default function Backups() {
           [<Mono key="1">db.dump</Mono>, "The database: organisations, domains, mailboxes and their passwords, aliases, administrators, API tokens and the audit log"],
           [<Mono key="2">maildata.tar.gz</Mono>, "Every message in every mailbox, with folders and people's filter rules"],
           [<Mono key="3">dkim.tar.gz</Mono>, "The DKIM signing keys, so restored domains keep signing with keys that match their DNS"],
+          [<Mono key="6">dav.tar.gz</Mono>, "Everyone's calendars and address books"],
           [<Mono key="4">env</Mono>, <>A copy of <Mono>/opt/rexo/.env</Mono>, the server&apos;s passwords and keys</>],
           [<Mono key="5">manifest.txt</Mono>, "When the backup was made, on which server, and what it contains"],
         ]}
@@ -98,8 +99,8 @@ export default function Backups() {
       </Code>
       <P>
         Restore checks the archive, shows where and when it was made, and asks you to type <Mono>restore</Mono>. It
-        offers to back up the current data first; say yes. It then pauses mail, replaces the database, all mail and
-        the DKIM keys with the ones in the backup, and starts everything again. Anything created since the backup was
+        offers to back up the current data first; say yes. It then pauses mail, replaces the database, all mail, the DKIM
+        keys and the calendars and contacts with the ones in the backup, and starts everything again. Anything created since the backup was
         made is lost.
       </P>
 

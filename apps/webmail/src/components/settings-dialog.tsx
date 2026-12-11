@@ -6,6 +6,7 @@ import { api, ApiError } from "@/lib/client/api";
 import { DEFAULT_UNDO_SEND_DELAY, UNDO_SEND_DELAYS, type Density, type SessionInfo, type Settings, type Theme, type UndoSendDelay } from "@/lib/shared/types";
 import { Button, cx, Field, InlineError, inputClass, Modal } from "./ui";
 import { DelegationSection } from "./sharing/delegation-section";
+import { SyncCard } from "./workspace/sync-card";
 
 const THEMES: Array<{ value: Theme; label: string; icon: typeof Sun }> = [
   { value: "system", label: "Match my device", icon: Monitor },
@@ -130,6 +131,7 @@ function SettingsForm({ session, onClose, onSaved }: { session: SessionInfo; onC
         {error && Object.keys(error.fields).length === 0 && <InlineError>{error.message}</InlineError>}
 
         <MailAppCard session={session} />
+        <SyncCard session={session} />
       </form>
       {/* Outside the form: each change here is saved on its own, straight away. */}
       <div className="mt-7 border-t border-line pt-6">

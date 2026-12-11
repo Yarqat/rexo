@@ -21,6 +21,8 @@ export const docs: { group: string; pages: DocLink[] }[] = [
       { href: "/docs/troubleshooting", title: "Troubleshooting", blurb: "Concrete problems and how to fix them." },
       // sharing
       { href: "/docs/sharing", title: "Shared mailboxes and groups", blurb: "Team inboxes, delegation, and group addresses with moderation." },
+      // Workspace: calendar and contacts in webmail, synced over CalDAV and CardDAV.
+      { href: "/docs/calendar-contacts", title: "Calendar and contacts", blurb: "Calendar, address book, invitations and phone sync." },
     ],
   },
   {
