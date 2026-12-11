@@ -1408,6 +1408,139 @@ describe("admin panel client against the real API", () => {
     });
   });
 
+  // identity: passkeys, app passwords, webhooks, single sign-on.
+  describe("identity", () => {
+    const PASSKEY = ["id", "name", "createdAt", "lastUsedAt", "deviceType", "backedUp"];
+    const WEBHOOK = [
+      "id",
+      "organizationId",
+      "url",
+      "description",
+      "eventTypes",
+      "enabled",
+      "disabledReason",
+      "disabledAt",
+      "consecutiveFailures",
+      "secretLast4",
+      "createdAt",
+      "updatedAt",
+    ];
+    const SSO_PROVIDER = ["id", "kind", "name", "enabled", "createdAt", "updatedAt", "oidc", "ldap", "autoProvision"];
+    let priya: Browser;
+
+    beforeAll(async () => {
+      priya = browser(stack);
+      await priya.api.auth.login({ email: ORG_ADMIN.email, password: ORG_ADMIN.password });
+    });
+
+    it("lists passkeys and starts adding one", async () => {
+      const list = await owner.api.passkeys.list();
+      expectShape(list, ["items"]);
+      for (const item of list.items) expectShape(item, PASSKEY);
+      const options = await owner.api.passkeys.registrationOptions();
+      expect(options.rp.id).toBe("mail.example.org");
+      expect(options.challenge).toMatch(/\S/);
+      const challenge = await owner.api.passkeys.loginOptions();
+      expectShape(challenge, ["challengeId", "options"]);
+      expect(challenge.options.userVerification).toBe("required");
+      const missing = await failure(owner.api.passkeys.remove("00000000-0000-4000-8000-000000000000", { currentPassword: OWNER.password }));
+      expect(missing.status).toBe(404);
+      const refused = await failure(
+        owner.api.passkeys.login({ challengeId: challenge.challengeId, response: { id: "x" } as never }),
+      );
+      expect(refused.code).toBe("invalid_passkey");
+    });
+
+    it("lists and guards a mailbox's app passwords, and sets the organisation option", async () => {
+      const list = await owner.api.appPasswords.list(mailbox.id);
+      expectShape(list, ["items"]);
+      expect(list.items).toEqual([]);
+      const missing = await failure(owner.api.appPasswords.remove(mailbox.id, "00000000-0000-4000-8000-000000000000"));
+      expect(missing.status).toBe(404);
+
+      const current = await owner.api.organizationIdentity.get(firstOrg.id);
+      expectShape(current, ["organizationId", "requireAppPasswords"]);
+      expect(current).toEqual({ organizationId: firstOrg.id, requireAppPasswords: false });
+      expect(await priya.api.organizationIdentity.update(firstOrg.id, { requireAppPasswords: true })).toEqual({
+        organizationId: firstOrg.id,
+        requireAppPasswords: true,
+      });
+      expect((await owner.api.organizationIdentity.update(firstOrg.id, { requireAppPasswords: false })).requireAppPasswords).toBe(false);
+      expect((await failure(priya.api.organizationIdentity.get(secondOrg.id))).status).toBe(404);
+    });
+
+    it("creates, changes and removes a webhook, with the secret shown once", async () => {
+      const types = await owner.api.webhooks.eventTypes();
+      expectShape(types, ["items"]);
+      expect(types.items.map((t) => t.type)).toContain("domain.*");
+
+      const blocked = await failure(owner.api.webhooks.create({ organizationId: firstOrg.id, url: "https://127.0.0.1/hook", eventTypes: ["*"] }));
+      expect(blocked.status).toBe(400);
+      expect(blocked.fields.url).toMatch(/private or local/);
+
+      // A public address that never receives anything here: no event below is a backup event.
+      const created = await priya.api.webhooks.create({
+        organizationId: firstOrg.id,
+        url: "https://192.0.43.10/rexo",
+        description: "Backups to the office",
+        eventTypes: ["backup.*"],
+      });
+      expectShape(created, [...WEBHOOK, "secret"]);
+      expect(created.secret).toMatch(/^whsec_/);
+      const got = await owner.api.webhooks.get(created.id);
+      expectShape(got, WEBHOOK);
+
+      const page = await priya.api.webhooks.list();
+      expectPage(page);
+      expect(page.items.map((w) => w.id)).toEqual([created.id]);
+      const serverWide = await failure(priya.api.webhooks.create({ url: "https://192.0.43.10/all", eventTypes: ["*"] }));
+      expect(serverWide.status).toBe(403);
+
+      const off = await priya.api.webhooks.update(created.id, { enabled: false, description: "Paused" });
+      expect(off).toMatchObject({ enabled: false, description: "Paused" });
+      const rotated = await priya.api.webhooks.rotateSecret(created.id);
+      expectShape(rotated, ["secret"]);
+      expect(rotated.secret.slice(-4)).toBe((await owner.api.webhooks.get(created.id)).secretLast4);
+      const deliveries = await priya.api.webhooks.deliveries(created.id, { status: "failed" });
+      expectPage(deliveries);
+      expect((await failure(priya.api.webhooks.resend(created.id, "00000000-0000-4000-8000-000000000000"))).status).toBe(409);
+      expect(await priya.api.webhooks.remove(created.id)).toEqual({ ok: true });
+    });
+
+    it("lets only the owner set up single sign-on, and never returns secrets", async () => {
+      const pub = await browser(stack).api.sso.publicInfo();
+      expect(pub).toEqual({ providers: [], requireSso: false });
+      expect((await failure(priya.api.sso.providers())).status).toBe(403);
+
+      const provider = await owner.api.sso.createProvider({
+        kind: "ldap",
+        name: "Office directory",
+        ldap: {
+          url: "ldaps://ldap.example.com",
+          bindDn: "cn=rexo,dc=example,dc=com",
+          bindPassword: "directory-secret",
+          baseDn: "ou=people,dc=example,dc=com",
+          groupMappings: [{ group: "cn=admins,dc=example,dc=com", organizationId: firstOrg.id }],
+        },
+      });
+      expectShape(provider, SSO_PROVIDER);
+      expect(provider.ldap).toMatchObject({ bindPasswordSet: true, bindPasswordLast4: "cret", userFilter: "(|(uid={username})(mail={username}))" });
+      expect(JSON.stringify(provider)).not.toContain("directory-secret");
+
+      const invalid = await failure(owner.api.sso.createProvider({ kind: "oidc", name: "Staff", oidc: { issuer: "http://idp.example.com", clientId: "rexo" } }));
+      expect(invalid.fields["oidc.issuer"]).toMatch(/https/);
+
+      const settings = await owner.api.sso.settings();
+      expectShape(settings, ["requireSso", "breakGlassAdminIds"]);
+      const noProvider = await failure(owner.api.sso.updateSettings({ requireSso: true, breakGlassAdminIds: [] }));
+      expect(noProvider.status).toBe(400);
+      const renamed = await owner.api.sso.updateProvider(provider.id, { name: "Directory" });
+      expect(renamed.name).toBe("Directory");
+      expect((await owner.api.sso.providers()).items.map((p) => p.id)).toEqual([provider.id]);
+      expect(await owner.api.sso.removeProvider(provider.id)).toEqual({ ok: true });
+    });
+  });
+
   describe("deleting", () => {
     it("deletes a mailbox and takes it out of the aliases that pointed at it", async () => {
       const deleted = await owner.api.mailboxes.remove(mailbox.id);

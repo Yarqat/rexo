@@ -237,8 +237,9 @@ sudo rexo doctor              # check the whole server`}</Code>
         administrator. Afterwards, add a second owner so this is not needed again.
       </P>
       <Callout tone="warn" title="Recovery codes">
-        The server creates one-time recovery codes when two-step sign-in is turned on, but the admin panel does not
-        show them in this release and its sign-in form only takes 6-digit codes. Do not count on recovery codes yet.
+        The panel shows ten one-time recovery codes when you turn on two-step sign-in or add your first passkey, and
+        you can make a new set under Account security. At sign-in, type one in place of the code or passkey. Each
+        code works once.
       </Callout>
 
       <H3 id="lost-passkey">Lost passkey</H3>
