@@ -52,6 +52,8 @@ import { SetupService } from './setup/setup.service';
 import { SharingModule } from './sharing/sharing.module';
 // --- AI drafting ---
 import { AiModule } from './ai/ai.module';
+// tracking
+import { TrackingModule } from './tracking/tracking.module';
 
 @Module({})
 export class AppModule {
@@ -84,6 +86,8 @@ export class AppModule {
         // --- migration-backup-release
         MigrationModule,
         BackupsModule,
+        // tracking: opt-in open and link-click tracking for sent mail.
+        TrackingModule,
       ],
       controllers: [
         ServicesController,

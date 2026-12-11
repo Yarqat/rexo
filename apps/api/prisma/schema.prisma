@@ -1320,3 +1320,68 @@ model BackupRun {
   @@index([kind, status])
   @@map("backup_runs")
 }
+
+// --- tracking: opens and link clicks, opt-in per message ----------------------
+// No foreign keys to tenants, like the delivery tables: rows of a deleted
+// mailbox are removed by the clean-up job. Kept as long as delivery results.
+
+/// One sent message whose sender asked for open or click tracking.
+model TrackingMessage {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Random id carried (signed) in every tracking address of this message.
+  publicId       String   @unique @map("public_id")
+  mailboxId      String   @map("mailbox_id") @db.Uuid
+  /// The sending mailbox's address, lowercase, to match the admin message trace.
+  mailboxAddress String   @map("mailbox_address")
+  organizationId String?  @map("organization_id") @db.Uuid
+  domainId       String?  @map("domain_id") @db.Uuid
+  /// The Message-ID header without angle brackets.
+  messageId      String   @map("message_id")
+  trackOpens     Boolean  @default(false) @map("track_opens")
+  trackClicks    Boolean  @default(false) @map("track_clicks")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  links  TrackingLink[]
+  events TrackingEvent[]
+
+  @@unique([mailboxId, messageId])
+  @@index([messageId])
+  @@index([createdAt])
+  @@map("tracking_messages")
+}
+
+/// A link in the sent copy, recorded at send time. A click address can only
+/// ever lead to one of these.
+model TrackingLink {
+  id                String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  trackingMessageId String @map("tracking_message_id") @db.Uuid
+  /// Position in the message's list of links, from 0.
+  index             Int
+  url               String
+
+  message TrackingMessage @relation(fields: [trackingMessageId], references: [id], onDelete: Cascade)
+
+  @@unique([trackingMessageId, index])
+  @@map("tracking_links")
+}
+
+/// One open or click. No address or user agent is kept: only a keyed hash of
+/// the network (/24 or /48) and a coarse kind of mail app.
+model TrackingEvent {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  trackingMessageId String   @map("tracking_message_id") @db.Uuid
+  /// open | click
+  kind              String
+  linkIndex         Int?     @map("link_index")
+  /// desktop | mobile | webmail | proxy | unknown
+  client            String
+  likelyAutomatic   Boolean  @default(false) @map("likely_automatic")
+  networkHash       String   @map("network_hash")
+  at                DateTime @default(now()) @db.Timestamptz(6)
+
+  message TrackingMessage @relation(fields: [trackingMessageId], references: [id], onDelete: Cascade)
+
+  @@index([trackingMessageId, at])
+  @@index([at])
+  @@map("tracking_events")
+}

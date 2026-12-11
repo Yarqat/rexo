@@ -257,7 +257,7 @@ describe('delivery status', () => {
       expect((await adminB.patch('/delivery/settings', { readSignalAllowed: false })).status).toBe(403);
       const off = await owner.patch('/delivery/settings', { readSignalAllowed: false });
       expect(off.status).toBe(200);
-      expect(off.body).toEqual({ retentionDays: 30, readSignalAllowed: false });
+      expect(off.body).toEqual({ retentionDays: 30, readSignalAllowed: false, clickTrackingAllowed: true });
       expect((await t.client().get('/internal/delivery/options', asMailbox('hana@example.org'))).body).toEqual({ readSignalAllowed: false });
       const refused = await t.client().post('/internal/delivery/read-signals', { messageId: 'new@example.org' }, asMailbox('hana@example.org'));
       expect(refused.status).toBe(403);

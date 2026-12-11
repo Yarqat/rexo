@@ -212,10 +212,15 @@ export class DeliverySettingsUpdateDto {
   @Max(365)
   retentionDays?: number;
 
-  /** Whether webmail offers the opt-in "opened" signal. */
+  /** Whether webmail offers the opt-in "opened" signal (open tracking). */
   @IsOptional()
   @IsBoolean()
   readSignalAllowed?: boolean;
+
+  /** tracking: whether webmail offers link-click tracking. */
+  @IsOptional()
+  @IsBoolean()
+  clickTrackingAllowed?: boolean;
 }
 
 /* ------------------------------ Answers ---------------------------------- */
@@ -263,6 +268,8 @@ export class TraceMessageSummaryDto {
   firstAt!: Date;
   lastAt!: Date;
   recipients!: TraceRecipientSummaryDto[];
+  /** tracking: counts when the sender tracked this message; null otherwise. */
+  tracking!: TraceTrackingDto | null;
 }
 
 export class TraceMessageDto {
@@ -276,6 +283,7 @@ export class TraceMessageDto {
   firstAt!: Date;
   lastAt!: Date;
   recipients!: TraceRecipientDto[];
+  tracking!: TraceTrackingDto | null;
 }
 
 export class TraceListDto {
@@ -288,4 +296,12 @@ export class TraceListDto {
 export class DeliverySettingsDto {
   retentionDays!: number;
   readSignalAllowed!: boolean;
+  clickTrackingAllowed!: boolean;
+}
+
+/** tracking: opens and clicks of a message its sender chose to track. */
+export class TraceTrackingDto {
+  opens!: number;
+  uniqueOpens!: number;
+  clicks!: number;
 }

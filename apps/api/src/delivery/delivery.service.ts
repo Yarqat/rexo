@@ -11,6 +11,7 @@ import { EventsService } from '../events/events.service';
 import { PrismaService } from '../infra/prisma.service';
 import type { MailboxActor } from '../internal/mailbox-actor';
 import { JobsService } from '../jobs/jobs.service';
+import { countsFor, NO_COUNTS } from '../tracking/counts';
 import {
   type DeliveryEventDto,
   type DeliverySettingsDto,
@@ -24,11 +25,12 @@ import {
   type TraceMessageDto,
   type TraceQueryDto,
   type TraceRecipientDto,
+  type TraceTrackingDto,
 } from './delivery.dto';
 import { type DeliveryStatus, explain, isLocalRelay } from './reasons';
 
 export const DELIVERY_SETTINGS_KEY = 'delivery';
-export const DEFAULT_DELIVERY_SETTINGS: DeliverySettingsDto = { retentionDays: 30, readSignalAllowed: true };
+export const DEFAULT_DELIVERY_SETTINGS: DeliverySettingsDto = { retentionDays: 30, readSignalAllowed: true, clickTrackingAllowed: true };
 export const PRUNE_QUEUE = 'rexo:delivery:prune';
 const PRUNE_EVERY_MS = 6 * 3600 * 1000;
 /** Postfix gives up on a message after five days; a queue id older than this is a different message. */
@@ -177,6 +179,8 @@ export class DeliveryService implements OnModuleInit {
           ? (value.retentionDays as number)
           : DEFAULT_DELIVERY_SETTINGS.retentionDays,
       readSignalAllowed: typeof value.readSignalAllowed === 'boolean' ? value.readSignalAllowed : DEFAULT_DELIVERY_SETTINGS.readSignalAllowed,
+      clickTrackingAllowed:
+        typeof value.clickTrackingAllowed === 'boolean' ? value.clickTrackingAllowed : DEFAULT_DELIVERY_SETTINGS.clickTrackingAllowed,
     };
   }
 
@@ -185,6 +189,7 @@ export class DeliveryService implements OnModuleInit {
     const next: DeliverySettingsDto = {
       retentionDays: input.retentionDays ?? current.retentionDays,
       readSignalAllowed: input.readSignalAllowed ?? current.readSignalAllowed,
+      clickTrackingAllowed: input.clickTrackingAllowed ?? current.clickTrackingAllowed,
     };
     await this.prisma.$transaction(async (tx) => {
       await tx.setting.upsert({
@@ -366,7 +371,7 @@ export class DeliveryService implements OnModuleInit {
   async statusFor(mailbox: MailboxActor, rawIds: string[]) {
     const ids = [...new Set(rawIds.map(normaliseMessageId).filter((id): id is string => id !== null))];
     if (ids.length === 0) return { items: [] };
-    const [messages, receipts, signals] = await Promise.all([
+    const [messages, receipts, signals, tracked] = await Promise.all([
       this.prisma.deliveryMessage.findMany({
         where: {
           messageId: { in: ids },
@@ -376,7 +381,19 @@ export class DeliveryService implements OnModuleInit {
       }),
       this.prisma.deliveryReadReceipt.findMany({ where: { mailboxId: mailbox.mailboxId, messageId: { in: ids } }, orderBy: { at: 'asc' } }),
       this.prisma.deliveryReadSignal.findMany({ where: { mailboxId: mailbox.mailboxId, messageId: { in: ids } } }),
+      // tracking: messages sent with open tracking report their opens here too.
+      this.prisma.trackingMessage.findMany({
+        where: { mailboxId: mailbox.mailboxId, messageId: { in: ids }, trackOpens: true },
+        select: { id: true, messageId: true },
+      }),
     ]);
+    const trackedCounts = await countsFor(this.prisma, tracked.map((t) => t.id));
+    const openSignal = (messageId: string) => {
+      const row = tracked.find((t) => t.messageId === messageId);
+      if (!row) return null;
+      const counts = trackedCounts.get(row.id) ?? NO_COUNTS;
+      return { firstOpenedAt: counts.firstOpenAt, opens: counts.opens };
+    };
     return {
       items: ids.map((messageId) => {
         const rows = messages.filter((m) => m.messageId === messageId).flatMap((m) => m.events);
@@ -391,7 +408,7 @@ export class DeliveryService implements OnModuleInit {
           receipts: receipts
             .filter((r) => r.messageId === messageId)
             .map((r) => ({ recipient: r.recipient, disposition: r.disposition, at: r.at })),
-          readSignal: signal ? { firstOpenedAt: signal.firstOpenedAt, opens: signal.opens } : null,
+          readSignal: signal ? { firstOpenedAt: signal.firstOpenedAt, opens: signal.opens } : openSignal(messageId),
         };
       }),
     };
@@ -445,6 +462,30 @@ export class DeliveryService implements OnModuleInit {
 
   /* -------------------------------- Admin --------------------------------- */
 
+  /**
+   * tracking: open and click counts for trace rows whose sender tracked the
+   * message, matched by Message-ID and the mailbox that sent it.
+   */
+  private async trackingFor(rows: Array<{ id: string; messageId: string | null; login: string | null; sender: string }>): Promise<Map<string, TraceTrackingDto>> {
+    const out = new Map<string, TraceTrackingDto>();
+    const ids = [...new Set(rows.map((r) => r.messageId).filter((id): id is string => id !== null))];
+    if (ids.length === 0) return out;
+    const tracked = await this.prisma.trackingMessage.findMany({
+      where: { messageId: { in: ids } },
+      select: { id: true, messageId: true, mailboxAddress: true },
+    });
+    if (tracked.length === 0) return out;
+    const counts = await countsFor(this.prisma, tracked.map((t) => t.id));
+    for (const row of rows) {
+      const by = row.login ?? row.sender;
+      const match = tracked.find((t) => t.messageId === row.messageId && t.mailboxAddress === by);
+      if (!match) continue;
+      const c = counts.get(match.id) ?? NO_COUNTS;
+      out.set(row.id, { opens: c.opens, uniqueOpens: c.uniqueOpens, clicks: c.clicks });
+    }
+    return out;
+  }
+
   private scopeWhere(actor: Actor): Prisma.DeliveryMessageWhereInput {
     if (actor.isOwner) return {};
     // An empty list matches nothing: no roles, no rows.
@@ -496,6 +537,7 @@ export class DeliveryService implements OnModuleInit {
       }),
       this.prisma.deliveryMessage.count({ where }),
     ]);
+    const tracking = await this.trackingFor(rows);
     return pageOf(
       rows.map(({ events, ...m }) => ({
         id: m.id,
@@ -508,6 +550,7 @@ export class DeliveryService implements OnModuleInit {
         firstAt: m.firstAt,
         lastAt: m.lastAt,
         recipients: summariseRecipients(events).map(({ events: _events, ...r }) => r),
+        tracking: tracking.get(m.id) ?? null,
       })),
       total,
       p,
@@ -520,6 +563,7 @@ export class DeliveryService implements OnModuleInit {
       include: { events: { select: EVENT_SELECT } },
     });
     if (!m) throw notFound('This message');
+    const tracking = await this.trackingFor([m]);
     return {
       id: m.id,
       queueId: m.queueId,
@@ -531,6 +575,7 @@ export class DeliveryService implements OnModuleInit {
       firstAt: m.firstAt,
       lastAt: m.lastAt,
       recipients: summariseRecipients(m.events),
+      tracking: tracking.get(m.id) ?? null,
     };
   }
 }

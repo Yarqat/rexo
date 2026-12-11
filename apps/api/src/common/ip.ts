@@ -22,7 +22,7 @@ export function clientKey(ip: string): string {
 }
 
 /** The eight 16-bit groups of an IPv6 address, each as lowercase hex without leading zeros. */
-function expandIPv6(address: string): string[] | null {
+export function expandIPv6(address: string): string[] | null {
   let text = address;
   // An embedded IPv4 tail (::ffff:1.2.3.4, 64:ff9b::1.2.3.4) becomes two groups.
   const v4 = /(\d{1,3}(?:\.\d{1,3}){3})$/.exec(text);
