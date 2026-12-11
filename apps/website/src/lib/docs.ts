@@ -23,6 +23,8 @@ export const docs: { group: string; pages: DocLink[] }[] = [
       { href: "/docs/sharing", title: "Shared mailboxes and groups", blurb: "Team inboxes, delegation, and group addresses with moderation." },
       // Workspace: calendar and contacts in webmail, synced over CalDAV and CardDAV.
       { href: "/docs/calendar-contacts", title: "Calendar and contacts", blurb: "Calendar, address book, invitations and phone sync." },
+      // --- AI drafting ---
+      { href: "/docs/ai-drafting", title: "AI drafting", blurb: "Providers, self-hosted models, training per domain, privacy and limits." },
     ],
   },
   {

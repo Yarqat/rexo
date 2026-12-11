@@ -49,6 +49,7 @@ export default function Webmail() {
           ["Spam", "Report as junk moves a message to Junk; Not junk moves it back. Both teach the spam filter."],
           ["Search", "Searches the current folder or all your mail on the server. More search options: from, to, subject, message text, dates, unread only, starred only."],
           ["Contacts", <>Addresses from your address book are suggested as you type a recipient, along with people you have written to. See <A key="c" href="/docs/calendar-contacts#contacts">Contacts</A>.</>],
+          ["AI drafting", <>When your administrator has switched it on for your domain: Draft with AI, Improve, Shorter, More formal and saved answers, under the message while you write. You review every draft and send it yourself. See <A key="ai" href="/docs/ai-drafting">AI drafting</A>.</>],
           ["Settings", "Your name as people see it, a plain-text signature, theme (match device, light or dark), comfortable or compact list, undo send, delegation, the settings for mail apps, app passwords, passkeys, and the address for syncing your calendar and contacts."],
           ["Shared mailboxes", "Shared mailboxes you are a member of, and colleagues' mailboxes delegated to you, appear in the folder list under their own name."],
           ["Sending from", "When you may send from another address (an alias, a shared mailbox, or a colleague who made you a delegate), choose it in the From menu when writing. Only addresses you have been given appear there."],

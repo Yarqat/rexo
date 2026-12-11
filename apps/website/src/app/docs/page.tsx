@@ -49,6 +49,7 @@ export default function DocsHome() {
           "Single sign-on for administrators through OpenID Connect or LDAP",
           "A REST API with tokens, so your own software can manage domains and mailboxes, and signed webhooks",
           "A rexo command on the server for status, logs, updates, backups and restores",
+          <>AI drafting in webmail, off until you switch it on for a domain, with the AI provider of your choice or a model you run yourself (<A key="ai" href="/docs/ai-drafting">AI drafting</A>)</>,
         ]}
       />
       <H3 id="later">Planned for later releases</H3>

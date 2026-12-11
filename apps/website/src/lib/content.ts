@@ -14,7 +14,7 @@ export const az: { letter: string; items: Feature[] }[] = [
     letter: "A",
     items: [
       { name: "Aliases and masked addresses", body: "Create as many aliases as you like, including random ones you hand to shops and newsletters and switch off later.", phase: "v2" },
-      { name: "AI drafting, trained per domain", body: "Ask for a reply and edit the draft. Each domain trains its own assistant on its tone, signature and saved answers. Off until an admin turns it on.", phase: "v2" },
+      { name: "AI drafting, trained per domain", body: "Ask for a reply and edit the draft. Each domain trains its own assistant on its tone, signature, saved answers and example replies. Works with the major AI providers or a model you run yourself. Off until an admin turns it on.", phase: "v1" },
       { name: "Address verification", body: "Connect a checking service such as ZeroBounce to test one address as you type, or a whole list before a send.", phase: "v2" },
       { name: "App passwords", body: "Separate, revocable passwords for each mail app, made in webmail. An organisation can require them, so the mailbox password works only in webmail.", phase: "v2" },
       { name: "Audit log", body: "Every sign-in, role change, password reset, restore and policy change is recorded with who did it.", phase: "v1" },
@@ -235,7 +235,7 @@ export const faqs: { q: string; a: string }[] = [
   },
   {
     q: "How does the AI drafting work?",
-    a: "It is planned for the second release and is not available yet. It will be optional and off by default. An administrator turns it on for a domain and gives it that domain's tone, signature and saved answers. Users then ask for a draft, edit it and send it themselves. Nothing is sent automatically, and one domain's training is not shared with another. Which AI model it runs on is still being decided and will be documented before release.",
+    a: "It is optional and off by default. An administrator connects an AI provider (OpenAI, Anthropic, Google Gemini, xAI, Mistral, Groq, DeepSeek, OpenRouter, Together, Azure OpenAI) or a model you run yourself with Ollama, vLLM or LM Studio, then turns it on for a domain and gives it that domain's tone, sign-off, saved answers and example replies. In webmail, people ask for a draft or have their own text improved, edit it and send it themselves. Nothing is sent automatically, one domain's training is not shared with another, and each organisation has monthly limits. The message being answered goes to the provider you chose; with a self-hosted model it stays on your own network.",
   },
   {
     q: "What does the read status actually tell me?",

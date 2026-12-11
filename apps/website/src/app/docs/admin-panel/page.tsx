@@ -344,6 +344,14 @@ export default function AdminPanel() {
         two-step sign-in, and use it only in an emergency. API tokens keep working.
       </P>
 
+      <H2 id="ai-drafting">AI drafting</H2>
+      <P>
+        Add AI providers and their keys, test them, switch AI drafting on for a domain with a provider and model, teach
+        it the domain&apos;s tone, sign-off, saved answers and example replies, and see each organisation&apos;s use
+        against its monthly limits. It is off for every domain until you switch it on. The full guide is{" "}
+        <A href="/docs/ai-drafting">AI drafting</A>.
+      </P>
+
       <H2 id="not-yet">Not in this release</H2>
       <P>
         Scheduled and remote backups, address verification and campaigns are planned for later releases. Backups are made from the terminal today: see{" "}
