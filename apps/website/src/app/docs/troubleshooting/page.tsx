@@ -264,6 +264,18 @@ sudo rexo doctor              # check the whole server`}</Code>
         cannot be recorded, and they are filled in once the problem is fixed.
       </P>
 
+      <H2 id="forwarding">Forwarding, automatic replies or filters do not work</H2>
+      <List
+        items={[
+          <><strong>An alias cannot be saved with an outside address</strong> (&quot;forwarding to other servers is turned off&quot;): turn on Allow forwarding to other servers for the organisation. See <A href="/docs/admin-panel#forwarding">Forwarding to other servers</A>.</>,
+          <><strong>Forwarded mail is rejected or lands in spam at the other end</strong>: publish an SPF record for the server&apos;s own name, such as <Mono>mail.example.org TXT &quot;v=spf1 a -all&quot;</Mono>. Forwarded mail is sent from an address on that name. Mail marked as spam here is never forwarded.</>,
+          "Forwarding stopped after it worked: someone turned the organisation's forwarding switch off. The aliases are still there and work again when it is turned back on.",
+          "An automatic reply was not sent: each person gets at most one reply in the period you chose (7 days unless changed), and lists, newsletters, other automatic messages, no-reply addresses and mail filed into Junk never get one. Check the first and last days too.",
+          "Filters and the automatic reply stopped together: another mail app may have switched on its own filters. Open Filters in webmail; it says so, and saving there switches webmail's filters back on while keeping the other app's running.",
+          <>Look at what the mail services did with <Mono>sudo rexo logs postfix</Mono> (forwarding and replies) and <Mono>sudo rexo logs dovecot</Mono> (filters). If forwarding fails with &quot;temporary lookup failure&quot;, check <Mono>sudo rexo logs postsrsd</Mono>; Postfix keeps the mail and retries.</>,
+        ]}
+      />
+
       <H2 id="mailbox-full">A mailbox is full</H2>
       <P>
         When a mailbox reaches its space limit, new mail for it is refused with &quot;Mailbox is full&quot;, and the

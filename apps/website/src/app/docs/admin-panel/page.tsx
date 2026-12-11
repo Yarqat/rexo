@@ -199,9 +199,34 @@ export default function AdminPanel() {
         items={[
           "An alias cannot have the same address as a mailbox, and Rexo refuses aliases that would send mail round in a circle.",
           "A mailbox can send as an alias that delivers straight to it, as long as both are in the same organisation.",
-          "Delivering to addresses at other providers works, but such forwarded mail is more likely to be filtered as spam there. Proper forwarding with sender rewriting comes in a later release.",
+          "Addresses on this organisation's own domains must exist first. A catch-all can only deliver to mailboxes of the organisation.",
+          "Delivering to addresses on other servers (another provider, or another organisation on this server) needs the organisation's forwarding switch, below.",
         ]}
       />
+
+      <H3 id="forwarding">Forwarding to other servers</H3>
+      <P>
+        Each organisation has a switch, <strong>Allow forwarding to other servers</strong>, on the organisation&apos;s
+        page and under the alias list. It is off for new organisations. While it is on:
+      </P>
+      <List
+        items={[
+          "aliases may deliver to any address, and people may forward mail with filters in webmail;",
+          "forwarded mail leaves with a rewritten sender address on the server's own name, so the receiving server's SPF check passes and returned mail finds its way back to the original sender;",
+          "mail the spam filter marked as spam is not forwarded, and a catch-all never forwards.",
+        ]}
+      />
+      <P>
+        Turning it off stops aliases from delivering outside the organisation straight away. The aliases stay saved and
+        work again when it is turned back on. Filters in webmail that forward stop forwarding too; those messages stay
+        in the person&apos;s inbox. Server owners and the organisation&apos;s administrators can change the switch;
+        domain administrators can see it. Every change is recorded in the Activity log.
+      </P>
+      <Callout tone="info" title="One DNS record for forwarding">
+        Forwarded mail is sent from an address on the server&apos;s own name (such as <Mono>mail.example.org</Mono>).
+        Publish an SPF record for that name, for example <Mono>mail.example.org TXT &quot;v=spf1 a -all&quot;</Mono>, so
+        receiving servers accept it.
+      </Callout>
 
       {/* sharing */}
       <H2 id="shared-mailboxes">Shared mailboxes</H2>

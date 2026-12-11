@@ -42,6 +42,7 @@ export default function DocsHome() {
           "Mail for any number of domains and organisations, with spam filtering, DKIM signing and optional virus scanning",
           "Webmail in the browser, and standard IMAP and SMTP for phone and desktop mail apps",
           "Calendar and contacts in webmail, with email invitations, synced with the calendar and contacts apps on your phone and computer",
+          "Automatic replies, filters and forwarding, with forwarded mail rewritten so it is not rejected as forged",
           "An admin panel for organisations, domains, mailboxes, aliases, administrators, DNS checks, the mail queue and the audit log",
           "Shared mailboxes such as support@, delegation of a mailbox to a colleague, and group addresses with moderation",
           "Two-step sign-in for administrators, with an authenticator app or passkeys",
@@ -56,7 +57,6 @@ export default function DocsHome() {
       <List
         items={[
           <>Campaigns for newsletters, with a warm-up schedule and address verification<Later /></>,
-          <>Vacation replies, forwarding and filter rules in webmail<Later /></>,
           <>Scheduled backups and backups to remote storage<Later /></>,
         ]}
       />

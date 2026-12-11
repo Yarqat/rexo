@@ -54,8 +54,8 @@ export const az: { letter: string; items: Feature[] }[] = [
   {
     letter: "F",
     items: [
-      { name: "Filters without the syntax", body: "Build rules in a form. They are saved as Sieve, so they keep working in any other client.", phase: "v2" },
-      { name: "Forwarding, verified", body: "External forwarding is off until the destination confirms, with loop detection built in.", phase: "v2" },
+      { name: "Filters without the syntax", body: "Build rules in a form. They are saved as Sieve on the server, and filters made in other mail apps keep running.", phase: "v2" },
+      { name: "Forwarding that passes SPF", body: "Off until an administrator allows it. Forwarded mail gets a rewritten sender, spam is never passed on, and loops are refused.", phase: "v2" },
     ],
   },
   {
@@ -168,7 +168,7 @@ export const az: { letter: string; items: Feature[] }[] = [
   {
     letter: "V",
     items: [
-      { name: "Vacation replies", body: "Out-of-office messages with dates, rate limits and loop prevention.", phase: "v2" },
+      { name: "Vacation replies", body: "Out-of-office messages with dates, one reply per sender every few days, and none to lists or automatic mail.", phase: "v2" },
     ],
   },
   {
@@ -224,6 +224,10 @@ export const faqs: { q: string; a: string }[] = [
   {
     q: "Can I host email for several companies on one server?",
     a: "Yes. Organisations are the isolation boundary. Each one has its own domains, mailboxes, aliases and administrators, and its administrators cannot see anyone else's.",
+  },
+  {
+    q: "Can mail be forwarded, and can people set an out-of-office reply?",
+    a: "Yes. Aliases can deliver to addresses on other servers once an administrator allows forwarding for the organisation (it is off by default). Forwarded mail leaves with a rewritten sender address, so the receiving server's SPF check passes and returned mail still reaches the original sender, and mail marked as spam is never forwarded. In webmail, people set an automatic reply with first and last days and build filters that file, mark, star or forward mail; filters they made in other mail apps keep running.",
   },
   {
     q: "Can I send newsletters and marketing email?",

@@ -51,6 +51,8 @@ export default function Webmail() {
           ["Contacts", <>Addresses from your address book are suggested as you type a recipient, along with people you have written to. See <A key="c" href="/docs/calendar-contacts#contacts">Contacts</A>.</>],
           ["AI drafting", <>When your administrator has switched it on for your domain: Draft with AI, Improve, Shorter, More formal and saved answers, under the message while you write. You review every draft and send it yourself. See <A key="ai" href="/docs/ai-drafting">AI drafting</A>.</>],
           ["Settings", "Your name as people see it, a plain-text signature, theme (match device, light or dark), comfortable or compact list, undo send, delegation, the settings for mail apps, app passwords, passkeys, and the address for syncing your calendar and contacts."],
+          ["Automatic reply", "An out-of-office message with optional first and last days, sent at most once every few days to each person. See below."],
+          ["Filters", "Rules that move, mark, star, forward or delete incoming mail, in the order you choose. Make one from any message with the filter button above it. See below."],
           ["Shared mailboxes", "Shared mailboxes you are a member of, and colleagues' mailboxes delegated to you, appear in the folder list under their own name."],
           ["Sending from", "When you may send from another address (an alias, a shared mailbox, or a colleague who made you a delegate), choose it in the From menu when writing. Only addresses you have been given appear there."],
           ["Moderation", "If you moderate a group, Moderation lists the messages waiting for you, with Release and Decline."],
@@ -102,8 +104,7 @@ export default function Webmail() {
 
       <H3 id="not-yet">Not in webmail yet</H3>
       <P>
-        Changing your own password, storage usage, filters and rules, vacation replies and forwarding are not in
-        this release. Vacation replies, forwarding and filters are planned for a later release.
+        Changing your own password and seeing your storage usage are not in this release.
       </P>
 
       {/* sharing */}
@@ -328,9 +329,56 @@ export default function Webmail() {
         silently. Moving a message into Junk, or out of it, from webmail or any mail app teaches the filter. Virus
         scanning is available when the server was installed with <Mono>--antivirus</Mono>.
       </P>
+
+      <H2 id="automatic-reply">Automatic reply</H2>
       <P>
-        Mail apps that support ManageSieve can store filter rules on the server through port 4190. Webmail has no rule
-        editor yet.
+        Open <strong>Settings</strong>, then <strong>Automatic reply</strong>. Turn on &quot;Send an automatic reply&quot;,
+        write the message and save. Everything else is optional:
+      </P>
+      <List
+        items={[
+          "First day and last day: replies start and stop on those days, in your own time zone. Leave both empty to reply until you turn it off.",
+          "Subject: left empty, replies are titled “Auto:” followed by the subject of the message being answered.",
+          "Reply to the same person at most once every 1 to 30 days (7 unless you change it).",
+          "Only reply to people I have written to: replies go only to addresses found in your Sent folder. The list is taken again each time you save.",
+        ]}
+      />
+      <P>
+        To avoid endless back-and-forth, no reply is sent to mailing lists and newsletters, to other automatic messages
+        (including other people&apos;s out-of-office replies), to no-reply and system addresses, to mail that was filed
+        into Junk, or to mail that does not name you in To or Cc. Mail sent to an alias that delivers to you is answered
+        too, from that alias. Replies are signed for your domain, like mail you send yourself.
+      </P>
+
+      <H2 id="filters">Filters</H2>
+      <P>
+        Open <strong>Settings</strong>, then <strong>Filters</strong>, or press the filter button above a message you are
+        reading to start a filter for mail from the same sender. A filter checks each message that arrives and, when it
+        matches, does what you chose:
+      </P>
+      <Table
+        head={["A filter can check", "and then"]}
+        rows={[
+          ["From, To or Cc, Subject, or any other header, for text it contains, is exactly or does not contain", "move the message to a folder (made if it is missing)"],
+          ["the size, larger or smaller than a number of megabytes", "mark it as read, or star it"],
+          ["whether it has an attachment", "forward it to another address, keeping a copy here or not"],
+          ["all of its checks, or any one of them", "delete it straight away, or stop so the filters below are skipped"],
+        ]}
+      />
+      <List
+        items={[
+          "Filters run from top to bottom, after spam has been moved to Junk. Use the arrows to change the order, and the tick box to pause a filter without deleting it.",
+          "Forwarding is only offered when your organisation allows forwarding to other servers. If an administrator turns that off, filters that forward are paused the next time you save your filters; until then the messages they would forward stay in your inbox.",
+          "Up to four forward addresses in total across all filters.",
+        ]}
+      />
+      <H3 id="filters-other-apps">Filters from other mail apps</H3>
+      <P>
+        Webmail keeps its filters and automatic reply in one filter set on the server, called{" "}
+        <Mono>rexo-webmail</Mono>. Mail apps that support ManageSieve (port 4190) can keep their own sets. When you save in
+        webmail, any set another app had switched on keeps running after webmail&apos;s filters, unchanged. If you change{" "}
+        <Mono>rexo-webmail</Mono> itself in another app, webmail says so and keeps a copy called{" "}
+        <Mono>rexo-webmail-previous</Mono> before it saves over it.
       </P>
       <P>
         Problems signing in? See <A href="/docs/troubleshooting#mail-sign-in">Troubleshooting</A>.
