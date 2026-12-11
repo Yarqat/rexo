@@ -454,6 +454,29 @@ describe('campaigns', () => {
       await owner.patch(`/sending-domains/${sendingId}`, { dailyCap: 500 });
     });
 
+    it('stops sending while the organisation is suspended, and carries on afterwards', async () => {
+      const list = await newList(owner, sendingId, 'Suspension list');
+      await addSubscriber(owner, list, 'held1@example.com');
+      const id = await newCampaign(owner, list, sendingId, { subject: 'Suspension test' });
+      expect((await owner.patch(`/organizations/${orgA}`, { suspended: true })).status).toBe(200);
+      try {
+        // Nothing new can start, not even a test message.
+        const scheduled = await owner.post(`/campaigns/${id}/schedule`, {});
+        expect(scheduled.status).toBe(422);
+        expect(scheduled.body.error.message).toMatch(/suspended/);
+        expect((await owner.post(`/campaigns/${id}/test`, { to: ['me@example.com'] })).status).toBe(422);
+        // A campaign already sending waits instead of sending.
+        await t.db.campaign.update({ where: { id }, data: { status: 'scheduled' } });
+        expect(await engine.start(id)).toBe(true);
+        await engine.tick(id);
+        expect((await t.db.campaign.findUniqueOrThrow({ where: { id } })).waitingReason).toMatch(/suspended/);
+        expect(sink.messages.filter((m) => /Subject: Suspension test/.test(m.data))).toHaveLength(0);
+      } finally {
+        expect((await owner.patch(`/organizations/${orgA}`, { suspended: false })).status).toBe(200);
+      }
+      await t.db.campaign.update({ where: { id }, data: { status: 'cancelled' } });
+    });
+
     it('paces each mailbox provider separately', async () => {
       const list = await newList(owner, sendingId, 'Pace list');
       await addSubscriber(owner, list, 'p1@gmail.com');

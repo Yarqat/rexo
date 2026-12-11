@@ -66,6 +66,10 @@ chmod 750 "$pgsql_dir"
   write_map send-denied "SELECT 'REJECT Sending is suspended for this account' FROM mail_mailboxes WHERE email = '%s' AND NOT can_send"
   # campaigns: verified sending subdomains (relay_domains in main.cf).
   write_map campaign-domains "SELECT domain FROM mail_campaign_domains WHERE domain = '%s'"
+  # campaigns: envelope senders the API may use on port 2525. Only the full
+  # address is looked up (%d), and only verified sending subdomains of
+  # domains and organisations that are not suspended answer OK.
+  write_map campaign-senders "SELECT 'OK' FROM mail_campaign_domains WHERE domain = '%d'"
 )
 chown root:postfix "$pgsql_dir"/*.cf
 

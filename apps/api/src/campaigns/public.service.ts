@@ -7,6 +7,7 @@ import { log } from '../common/logger';
 import { EventsService } from '../events/events.service';
 import { PrismaService } from '../infra/prisma.service';
 import { RedisService } from '../infra/redis.service';
+import { sendingAllowed } from './engine.service';
 import { normalizeEmail } from './lib/addresses';
 import { escapeHtml } from './lib/render';
 import { CampaignMailer } from './mailer.service';
@@ -61,7 +62,7 @@ export class PublicCampaignsService {
     if (ipWait) return { kind: 'rate_limited', retryAfter: ipWait };
     const listWait = await this.limited(`campaigns:signup:list:${list.id}`, PER_LIST, 3600);
     if (listWait) return { kind: 'rate_limited', retryAfter: listWait };
-    if (!list.sendingDomain?.verifiedAt) return { kind: 'unavailable' };
+    if (!list.sendingDomain?.verifiedAt || !(await sendingAllowed(this.prisma, list.sendingDomain.id))) return { kind: 'unavailable' };
 
     const email = typeof body.email === 'string' ? normalizeEmail(body.email) : null;
     if (!email) return { kind: 'invalid', message: 'Enter a valid email address.' };

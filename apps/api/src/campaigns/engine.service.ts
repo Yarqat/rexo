@@ -49,6 +49,23 @@ type FullCampaign = Campaign & { list: CampaignList; sendingDomain: CampaignSend
  * - a per-minute pace for each mailbox provider, halved while a provider is
  *   slowed down, and half of the daily cap for a slowed provider.
  */
+type Db = PrismaService | Prisma.TransactionClient;
+
+/**
+ * A sending subdomain may only send while its own domain is verified and
+ * neither that domain nor its organisation is suspended, the same rule as
+ * Postfix's mail_campaign_domains view on port 2525.
+ */
+export async function sendingAllowed(db: Db, sendingDomainId: string): Promise<boolean> {
+  const count = await db.campaignSendingDomain.count({
+    where: { id: sendingDomainId, verifiedAt: { not: null }, parentDomain: { verifiedAt: { not: null }, suspended: false, organization: { suspended: false } } },
+  });
+  return count > 0;
+}
+
+export const SENDING_SUSPENDED =
+  'Sending is stopped because this domain or its organisation is suspended, or the domain is no longer verified. It carries on by itself once that is resolved.';
+
 @Injectable()
 export class CampaignEngine implements OnModuleInit, OnModuleDestroy {
   private timer: NodeJS.Timeout | null = null;
@@ -268,6 +285,11 @@ export class CampaignEngine implements OnModuleInit, OnModuleDestroy {
       await this.prisma.campaign.update({ where: { id: campaign.id }, data: { lastTickAt: now } });
 
       const domain = campaign.sendingDomain;
+      if (!(await sendingAllowed(this.prisma, domain.id))) {
+        await this.setWaiting(campaign.id, SENDING_SUSPENDED);
+        next = 15 * 60_000;
+        return;
+      }
       const day = utcDay(now);
       const cap = todayCapOf(domain);
       const capReached = `Today's limit of ${cap} messages for ${domain.name} has been reached. Sending carries on after midnight (UTC).`;

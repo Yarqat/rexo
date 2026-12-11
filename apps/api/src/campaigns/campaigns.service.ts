@@ -27,7 +27,7 @@ import type {
 import { normalizeEmail, PROVIDERS } from './lib/addresses';
 import { mergeTags, renderFor } from './lib/render';
 import { SmtpError } from './lib/smtp';
-import { CampaignEngine } from './engine.service';
+import { CampaignEngine, sendingAllowed } from './engine.service';
 import { CampaignMailer } from './mailer.service';
 import { REQUIRED_DNS } from './sending-domains.service';
 import { orgFilter, scoped } from './scope';
@@ -239,6 +239,8 @@ export class CampaignsService {
     const failing = REQUIRED_DNS.filter((type) => records.find((r) => r.type === type)?.status !== 'ok');
     if (!row.sendingDomain.verifiedAt || failing.length > 0) {
       problems.push(`${row.sendingDomain.name} is not ready to send: check its DNS records (${(failing.length ? failing : REQUIRED_DNS).join(', ')}) on the sending domain's page.`);
+    } else if (!(await sendingAllowed(this.prisma, row.sendingDomain.id))) {
+      problems.push(`${row.sendingDomain.name} cannot send while its domain or organisation is suspended, or while its domain is not verified.`);
     }
     if (problems.length > 0) throw unprocessable('campaign_not_ready', problems.join(' '));
     if ((await this.engine.eligibleCount(row)) === 0) {
@@ -309,6 +311,9 @@ export class CampaignsService {
     const row = await this.find(actor, id);
     if (!row.sendingDomain.verifiedAt) {
       throw unprocessable('domain_not_ready', `${row.sendingDomain.name} is not verified yet. Check its DNS records first.`);
+    }
+    if (!(await sendingAllowed(this.prisma, row.sendingDomain.id))) {
+      throw unprocessable('domain_not_ready', `${row.sendingDomain.name} cannot send while its domain or organisation is suspended, or while its domain is not verified.`);
     }
     const addresses = dto.to.map((to) => ({ raw: to, email: normalizeEmail(to) }));
     const invalid = addresses.find((a) => !a.email);
