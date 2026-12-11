@@ -2,6 +2,7 @@ import { Parser } from "htmlparser2";
 import postcss from "postcss";
 import sanitizeHtml from "sanitize-html";
 import { composeImageUrl, uploadIdFromSrc } from "@/lib/shared/inline-images";
+import { SIGNATURE_ATTR } from "@/lib/shared/signatures";
 
 /**
  * Turns the HTML of a received message into something safe to show.
@@ -239,6 +240,18 @@ export interface ComposeSanitizeOptions {
    * or null to keep it. Used only for the copy that is sent.
    */
   linkHref?: (href: string, position: number) => string | null;
+  /**
+   * signatures: decides the address of a picture that is not an upload or a
+   * `cid:` reference (a saved signature's own picture); null drops it. By
+   * default every such picture is dropped.
+   */
+  otherImageSrc?: (src: string) => string | null;
+  /**
+   * signatures: keeps the marker on the signature's wrapper (default). Off
+   * for the quoted text of a message being answered, so a signature quoted
+   * from someone else is never taken for this person's own.
+   */
+  signatureMarker?: boolean;
 }
 
 /**
@@ -255,8 +268,9 @@ export function sanitizeComposeHtml(input: string, options: ComposeSanitizeOptio
       "*": ["style", "dir", "align", "valign", "bgcolor", "color", "width", "height", "border", "cellpadding", "cellspacing", "colspan", "rowspan", "face", "size"],
       a: ["href", "target", "rel"],
       img: ["src", "alt"],
+      div: [SIGNATURE_ATTR],
     },
-    allowedSchemes: ["http", "https", "mailto"],
+    allowedSchemes: ["http", "https", "mailto", "tel"],
     // Our own pictures are a same-origin path in the editor and a cid: reference in the sent message.
     allowedSchemesByTag: { img: ["cid"] },
     allowProtocolRelative: false,
@@ -270,10 +284,24 @@ export function sanitizeComposeHtml(input: string, options: ComposeSanitizeOptio
         styleTransform(attribs, "compose");
         if (tagName === "img") {
           const raw = tidyUrl(attribs.src ?? "");
-          const id = /^cid:/i.test(raw) ? (options.resolveCid?.(raw) ?? null) : uploadIdFromSrc(raw);
-          const src = id ? (options.imageSrc ? options.imageSrc(id) : composeImageUrl(id)) : null;
+          const isCid = /^cid:/i.test(raw);
+          const id = isCid ? (options.resolveCid?.(raw) ?? null) : uploadIdFromSrc(raw);
+          const other = !id && !isCid && options.otherImageSrc ? options.otherImageSrc(raw) : null;
+          const src = id ? (options.imageSrc ? options.imageSrc(id) : composeImageUrl(id)) : other;
           if (src) attribs.src = src;
           else delete attribs.src;
+        }
+        if (tagName === "div" && attribs[SIGNATURE_ATTR] !== undefined) {
+          // Only ever an empty marker; whatever value it came with is dropped.
+          if (options.signatureMarker === false) delete attribs[SIGNATURE_ATTR];
+          else attribs[SIGNATURE_ATTR] = "";
+        }
+        // signatures: a phone number link. Not a web link, so never counted or tracked.
+        const tel = tagName === "a" ? /^tel:\+?[\d\-. ()]{3,32}$/i.exec(tidyUrl(attribs.href ?? "")) : null;
+        if (tel) {
+          attribs.href = tel[0];
+          delete attribs.target;
+          return { tagName, attribs };
         }
         if (tagName === "a") {
           const href = safeLink(attribs.href);

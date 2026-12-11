@@ -59,6 +59,8 @@ export function joinPlainText(own: string, rest: string): string {
 export interface EditorBlock {
   tag: string;
   text: string;
+  /** signatures: the block is the person's signature (it carries the signature marker). */
+  signature?: boolean;
 }
 
 /**
@@ -68,7 +70,7 @@ export interface EditorBlock {
  */
 export function ownBlockCount(blocks: EditorBlock[]): number {
   const index = blocks.findIndex((block) => {
-    if (block.tag.toUpperCase() === "BLOCKQUOTE") return true;
+    if (block.tag.toUpperCase() === "BLOCKQUOTE" || block.signature) return true;
     const text = block.text.replace(/ /g, " ").trim();
     return /^--(\s|$)/.test(text) || /^On [\s\S]+ wrote:$/.test(text) || /^-{5,} ?Forwarded message/.test(text);
   });

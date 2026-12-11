@@ -1,8 +1,9 @@
 "use client";
 
-import { Check, Copy, Filter, Monitor, Moon, Plane, Smartphone, Sun } from "lucide-react";
+import { Check, Copy, Filter, Monitor, Moon, PenLine, Plane, Smartphone, Sun } from "lucide-react";
 import { useState } from "react";
 import { api, ApiError } from "@/lib/client/api";
+import { useSignatureBook } from "@/lib/client/signatures";
 import { DEFAULT_UNDO_SEND_DELAY, UNDO_SEND_DELAYS, type Density, type SessionInfo, type Settings, type Theme, type UndoSendDelay } from "@/lib/shared/types";
 import { AppPasswordsSection } from "./identity/app-passwords";
 import { PasskeysSection } from "./identity/passkeys";
@@ -31,6 +32,7 @@ export function SettingsDialog({
   onOpenMailRules,
   aiAvailable = false,
   onTrustedChanged,
+  onOpenSignatures,
 }: {
   open: boolean;
   session: SessionInfo;
@@ -39,9 +41,40 @@ export function SettingsDialog({
   onOpenMailRules?: (tab: MailRulesTab) => void;
   aiAvailable?: boolean;
   onTrustedChanged?: (list: string[]) => void;
+  onOpenSignatures?: () => void;
 }) {
   // Remounting on open resets the form to what is saved, so abandoned edits do not linger.
-  return open ? <SettingsForm session={session} onClose={onClose} onSaved={onSaved} onOpenMailRules={onOpenMailRules} aiAvailable={aiAvailable} onTrustedChanged={onTrustedChanged} /> : null;
+  return open ? (
+    <SettingsForm session={session} onClose={onClose} onSaved={onSaved} onOpenMailRules={onOpenMailRules} aiAvailable={aiAvailable} onTrustedChanged={onTrustedChanged} onOpenSignatures={onOpenSignatures} />
+  ) : null;
+}
+
+/** signatures: what is set up now, and the way into the signatures editor. */
+function SignaturesCard({ onOpen }: { onOpen?: () => void }) {
+  const { book } = useSignatureBook();
+  const items = book?.items ?? [];
+  const forNew = items.find((s) => s.id === book?.defaults.newMessages);
+  const forReplies = items.find((s) => s.id === book?.defaults.replies);
+  return (
+    <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-line px-4 py-3">
+      <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-brand-tint text-brand-text">
+        <PenLine className="size-4" aria-hidden />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-semibold">Signatures</p>
+        <p className="truncate text-xs text-muted">
+          {items.length === 0
+            ? "None yet. Design one with your logo, photo and links."
+            : `${items.length} saved · New messages: ${forNew?.name ?? "none"} · Replies: ${forReplies?.name ?? "none"}`}
+        </p>
+      </div>
+      {onOpen && (
+        <Button onClick={onOpen} className="h-9">
+          {items.length === 0 ? "Create a signature" : "Edit signatures"}
+        </Button>
+      )}
+    </div>
+  );
 }
 
 function SettingsForm({
@@ -51,6 +84,7 @@ function SettingsForm({
   onOpenMailRules,
   aiAvailable,
   onTrustedChanged,
+  onOpenSignatures,
 }: {
   session: SessionInfo;
   onClose: () => void;
@@ -58,6 +92,7 @@ function SettingsForm({
   onOpenMailRules?: (tab: MailRulesTab) => void;
   aiAvailable: boolean;
   onTrustedChanged?: (list: string[]) => void;
+  onOpenSignatures?: () => void;
 }) {
   const [form, setForm] = useState<Settings>(session.settings);
   const [trusted, setTrusted] = useState<string[]>(session.settings.trustedImageSenders ?? []);
@@ -106,11 +141,7 @@ function SettingsForm({
           <Field label="Your name" hint={`Shown to people you write to, next to ${session.address}.`} error={error?.fields.displayName}>
             {(p) => <input {...p} value={form.displayName} maxLength={100} autoComplete="name" onChange={(e) => set({ displayName: e.target.value })} className={inputClass} />}
           </Field>
-          <Field label="Signature" hint="Added to the end of new messages and replies. You can still change it before sending." error={error?.fields.signature}>
-            {(p) => (
-              <textarea {...p} value={form.signature} maxLength={2000} rows={4} onChange={(e) => set({ signature: e.target.value })} className={cx(inputClass, "h-auto resize-y py-2 leading-relaxed")} />
-            )}
-          </Field>
+          <SignaturesCard onOpen={onOpenSignatures} />
           <Field
             label="Undo send"
             hint="How long a message waits before it goes, so you can still stop it and make changes. It is sent even if you close the page."

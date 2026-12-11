@@ -1,10 +1,13 @@
 "use client";
 
-import { BellRing, BookmarkPlus, Bold, ChevronDown, ChevronUp, ImagePlus, Italic, Link as LinkIcon, List, ListOrdered, Maximize2, MessageSquareText, Minimize2, Paperclip, RemoveFormatting, Send, Sparkles, TextQuote, Trash2, Type, Underline, X } from "lucide-react";
+import { BellRing, BookmarkPlus, Check, ChevronDown, ChevronUp, Maximize2, MessageSquareText, Minimize2, Paperclip, PenLine, Send, Signature as SignatureIcon, Sparkles, Trash2, Type, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { api, ApiError, fetcher, messageOf, uploadFile } from "@/lib/client/api";
-import { escapeHtml, fileSize, startDraft, textToHtml, type ComposeKind } from "@/lib/client/format";
+import { escapeHtml, fileSize, signatureHtml, startDraft, textToHtml, type ComposeKind, type DraftSignature } from "@/lib/client/format";
+import { composeSignature, signatureBook, useSignatureBook } from "@/lib/client/signatures";
+import { pickSignature, SIGNATURE_ATTR, type SignatureBook } from "@/lib/shared/signatures";
+import { FormatToolbar, useRichEditor, type RichEditorApi } from "./editor/rich-tools";
 import { deleteReply, saveReply, useSavedReplies } from "@/lib/client/mail-api";
 import { REMIND_DAYS, type RemindDays } from "@/lib/client/mail-types";
 import { setPrefs, usePrefs } from "@/lib/client/prefs";
@@ -77,10 +80,13 @@ export function ComposeWindow({
   session,
   account,
   onClose,
+  onEditSignatures,
 }: {
   request: ComposeRequest;
   session: SessionInfo;
   account?: ComposeAccount;
+  /** signatures: opens the signatures editor. */
+  onEditSignatures?: () => void;
   /** `scheduled` comes with the held message, for the undo-send countdown; `later` with the time it will go. */
   onClose: (result: ComposeResult, scheduled?: OutboxItem, sendAt?: Date) => void;
 }) {
@@ -104,9 +110,13 @@ export function ComposeWindow({
   const [attachError, setAttachError] = useState("");
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [discarding, setDiscarding] = useState(false);
-  const [linkOpen, setLinkOpen] = useState(false);
-  const [linkUrl, setLinkUrl] = useState("");
   const [version, setVersion] = useState(0);
+  // HTML view of the message: the text being edited, or null when the normal editor shows.
+  const [source, setSource] = useState<string | null>(null);
+  const [sourceBusy, setSourceBusy] = useState(false);
+  // signatures: the one in the message now, and whether it is still the automatic choice.
+  const [signatureId, setSignatureId] = useState<string | null>(null);
+  const signatureRef = useRef<{ id: string | null; text: string; auto: boolean; book: SignatureBook | null }>({ id: null, text: "", auto: false, book: null });
   const [editor0, setEditor0] = useState({ seed: 0, html: "" });
   const [hasDraft, setHasDraft] = useState(request.draft !== undefined);
   // Addresses this mailbox may send from. The server checks the choice again when sending.
@@ -135,17 +145,16 @@ export function ComposeWindow({
   });
   const savedVersion = useRef(0);
   const chain = useRef<Promise<unknown>>(Promise.resolve());
-  const editor = useRef<HTMLDivElement>(null);
   const toInput = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const imageInput = useRef<HTMLInputElement>(null);
-  const savedRange = useRef<Range | null>(null);
 
   const touch = useCallback(() => setVersion((v) => v + 1), []);
+  const editor = useRef<HTMLDivElement>(null);
   const syncHtml = useCallback(() => {
     html.current = editor.current?.innerHTML ?? "";
     touch();
   }, [touch]);
+  const ed: RichEditorApi = useRichEditor(editor, syncHtml);
   const images = useInlineImages({
     editor,
     onChange: syncHtml,
@@ -159,6 +168,29 @@ export function ComposeWindow({
   });
 
   const title = request.draft ? "Draft" : TITLES[request.kind];
+
+  /* ------------------------------ Signatures ----------------------------- */
+
+  /**
+   * The signature a new message or reply starts with, as chosen in the
+   * signatures settings for the address it is sent from. Never holds up the
+   * message: if signatures cannot be read, it starts without one.
+   */
+  const startingSignature = async (kind: "new" | "reply"): Promise<DraftSignature | null> => {
+    const book = await signatureBook();
+    signatureRef.current = { id: null, text: "", auto: true, book };
+    const chosen = pickSignature(book, kind, request.suggestedFrom ?? "", session.address);
+    if (!chosen) return null;
+    try {
+      const signature = await composeSignature(chosen.id);
+      images.register(signature.images);
+      signatureRef.current = { ...signatureRef.current, id: chosen.id, text: signature.text };
+      setSignatureId(chosen.id);
+      return signature;
+    } catch {
+      return null;
+    }
+  };
 
   /* ------------------------------- Loading ------------------------------- */
 
@@ -203,8 +235,11 @@ export function ComposeWindow({
         } else if (request.original && request.kind !== "new") {
           const { folder, uid } = request.original;
           // "compose" mode returns formatting-only HTML, safe to place in the editor as the quoted text.
-          const original = await api<MessageDetail>(`/mailapi/message?folder=${encodeURIComponent(folder)}&uid=${uid}&mode=compose`);
-          state = startDraft(request.kind, session.address, session.settings.signature, original);
+          const [original, signature] = await Promise.all([
+            api<MessageDetail>(`/mailapi/message?folder=${encodeURIComponent(folder)}&uid=${uid}&mode=compose`),
+            startingSignature("reply"),
+          ]);
+          state = startDraft(request.kind, session.address, signature, original);
           if (request.kind === "forward" && original.attachments.length > 0) {
             try {
               state.uploads = (await api<{ items: UploadInfo[] }>("/mailapi/uploads/from-message", { method: "POST", body: { folder, uid } })).items;
@@ -213,7 +248,7 @@ export function ComposeWindow({
             }
           }
         } else {
-          state = startDraft("new", session.address, session.settings.signature);
+          state = startDraft("new", session.address, await startingSignature("new"));
         }
         if (cancelled) return;
         // Words typed in the quick reply go first, above the signature and the quoted message.
@@ -403,39 +438,85 @@ export function ComposeWindow({
 
   /* ------------------------------- Rich text ------------------------------ */
 
-  const command = (name: string, value?: string) => {
-    editor.current?.focus();
-    // execCommand is old but is still the only built-in way to format a selection, and every browser has it.
-    document.execCommand(name, false, value);
-    html.current = editor.current?.innerHTML ?? "";
-    touch();
-  };
+  const command = ed.command;
 
-  const openLink = () => {
-    const selection = window.getSelection();
-    savedRange.current = selection && selection.rangeCount > 0 && editor.current?.contains(selection.anchorNode) ? selection.getRangeAt(0).cloneRange() : null;
-    setLinkUrl("");
-    setLinkOpen(true);
+  /** HTML view: shows the message's HTML; on return the server cleans it before the editor shows it. */
+  const openSource = () => {
+    ed.setSelectedImg(null);
+    ed.closeLink();
+    setSource(editor.current?.innerHTML ?? html.current);
   };
-
-  const applyLink = () => {
-    let url = linkUrl.trim();
-    if (!url) return setLinkOpen(false);
-    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(url)) url = `mailto:${url}`;
-    else if (!/^(https?:\/\/|mailto:)/i.test(url)) url = `https://${url}`;
-    setLinkOpen(false);
-    editor.current?.focus();
-    const selection = window.getSelection();
-    if (savedRange.current && selection) {
-      selection.removeAllRanges();
-      selection.addRange(savedRange.current);
+  const closeSource = async () => {
+    if (source === null) return;
+    setSourceBusy(true);
+    setAttachError("");
+    try {
+      const clean = (await api<{ html: string }>("/mailapi/compose-html/clean", { method: "POST", body: { html: source } })).html;
+      html.current = clean;
+      // A new seed remounts the editor so it starts from the cleaned HTML.
+      setEditor0((e) => ({ seed: e.seed + 1, html: clean }));
+      setSource(null);
+      touch();
+    } catch (err) {
+      setAttachError(messageOf(err));
+    } finally {
+      setSourceBusy(false);
     }
-    if (selection && !selection.isCollapsed) command("createLink", url);
-    else command("insertHTML", `<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>`);
+  };
+
+  /**
+   * Puts a different signature in the message, or takes it out (null). The
+   * signature sits in its own marked block, so only that block changes.
+   */
+  const applySignature = async (id: string | null, manual: boolean) => {
+    if (manual) signatureRef.current.auto = false;
+    let next: (DraftSignature & { images: UploadInfo[] }) | null = null;
+    if (id) {
+      try {
+        next = await composeSignature(id);
+      } catch (err) {
+        setNotice(`The signature could not be added. ${messageOf(err)}`);
+        return;
+      }
+      images.register(next.images);
+    }
+    const f = latest.current.fields;
+    if (!f) return;
+    if (f.format === "html") {
+      const root = editor.current;
+      if (!root) return;
+      const existing = root.querySelector(`[${SIGNATURE_ATTR}]`);
+      if (existing && next) existing.innerHTML = next.html;
+      else if (existing) {
+        // Take the blank line that came with it too.
+        const before = existing.previousElementSibling;
+        if (before && before.tagName === "DIV" && before.innerHTML === "<br>") before.remove();
+        existing.remove();
+      } else if (next) {
+        const box = document.createElement("template");
+        box.innerHTML = `<div><br></div>${signatureHtml(next)}`;
+        // Above the quoted message or forwarded text, below what the person wrote.
+        const quote = [...root.children].find((el) => el.tagName === "BLOCKQUOTE" || /^-{5,} ?Forwarded message/.test(el.textContent?.trim() ?? ""));
+        const anchor = quote?.tagName === "BLOCKQUOTE" && /wrote:\s*$/.test(quote.previousElementSibling?.textContent ?? "") ? quote.previousElementSibling : quote;
+        if (anchor) root.insertBefore(box.content, anchor);
+        else root.append(box.content);
+      }
+      html.current = root.innerHTML;
+      touch();
+    } else {
+      const old = signatureRef.current.text;
+      const block = next ? `-- \n${next.text}` : "";
+      let text = f.text;
+      if (old && text.includes(`-- \n${old}`)) text = text.replace(`-- \n${old}`, block).replace(/\n{3,}$/, "\n");
+      else if (next) text = `${text.replace(/\s+$/, "")}\n\n${block}`;
+      update({ text });
+    }
+    signatureRef.current = { ...signatureRef.current, id, text: next?.text ?? "" };
+    setSignatureId(id);
   };
 
   const switchFormat = () => {
-    if (!fields) return;
+    if (!fields || source !== null) return;
     if (fields.format === "html") {
       if (editor.current?.querySelector("img")) setNotice("Plain text cannot show pictures, so they were left out.");
       update({ format: "text", text: editor.current?.innerText ?? "" });
@@ -448,11 +529,30 @@ export function ComposeWindow({
     }
   };
 
+  // signatures: changing From brings in that address's signature, unless one was picked by hand.
+  const lastFrom = useRef<string | null>(null);
+  const from = fields?.from;
+  useEffect(() => {
+    if (from === undefined) return;
+    if (lastFrom.current === null || lastFrom.current === from) {
+      lastFrom.current = from;
+      return;
+    }
+    lastFrom.current = from;
+    const s = signatureRef.current;
+    if (!s.auto || !s.book) return;
+    const chosen = pickSignature(s.book, request.kind === "new" ? "new" : "reply", from, session.address);
+    if ((chosen?.id ?? null) !== s.id) void applySignature(chosen?.id ?? null, false);
+    // Runs when From changes; applySignature reads everything else from refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [from]);
+
   /* --------------------------- Send, close, discard ------------------------ */
 
   const send = async (sendAt?: Date) => {
     if (!fields || sending) return;
     setSendError("");
+    if (source !== null) return setSendError("Go back to the editor first, so the HTML can be checked, then send.");
     if (uploads.some((u) => u.status === "uploading")) return setSendError("Wait for the attachments to finish uploading, then send.");
     if (uploads.some((u) => u.status === "error")) return setSendError("One attachment did not upload. Remove it, or attach it again, then send.");
     if (fields.format === "html" && images.pending > 0) return setSendError("Wait for the pictures to finish uploading, then send.");
@@ -521,7 +621,7 @@ export function ComposeWindow({
     if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
       e.preventDefault();
       void send();
-    } else if (e.key === "Escape" && !e.defaultPrevented && !linkOpen) {
+    } else if (e.key === "Escape" && !e.defaultPrevented && !ed.link) {
       e.preventDefault();
       void close();
     }
@@ -655,84 +755,29 @@ export function ComposeWindow({
           </div>
 
           {fields.format === "html" && (
-            <div role="toolbar" aria-label="Formatting" className="relative flex shrink-0 flex-wrap items-center gap-0.5 border-b border-line px-2 py-1" onMouseDown={(e) => (e.target as HTMLElement).tagName !== "INPUT" && e.preventDefault()}>
-              <IconButton label="Bold" onClick={() => command("bold")} className="!size-8">
-                <Bold className="size-4" aria-hidden />
-              </IconButton>
-              <IconButton label="Italic" onClick={() => command("italic")} className="!size-8">
-                <Italic className="size-4" aria-hidden />
-              </IconButton>
-              <IconButton label="Underline" onClick={() => command("underline")} className="!size-8">
-                <Underline className="size-4" aria-hidden />
-              </IconButton>
-              <IconButton label="Bulleted list" onClick={() => command("insertUnorderedList")} className="!size-8">
-                <List className="size-4" aria-hidden />
-              </IconButton>
-              <IconButton label="Numbered list" onClick={() => command("insertOrderedList")} className="!size-8">
-                <ListOrdered className="size-4" aria-hidden />
-              </IconButton>
-              <IconButton label="Quote" onClick={() => command("formatBlock", "blockquote")} className="!size-8">
-                <TextQuote className="size-4" aria-hidden />
-              </IconButton>
-              <IconButton label="Add link" aria-expanded={linkOpen} active={linkOpen} onClick={() => (linkOpen ? setLinkOpen(false) : openLink())} className="!size-8">
-                <LinkIcon className="size-4" aria-hidden />
-              </IconButton>
-              <IconButton label="Remove formatting" onClick={() => command("removeFormat")} className="!size-8">
-                <RemoveFormatting className="size-4" aria-hidden />
-              </IconButton>
-              <IconButton
-                label="Insert picture"
-                onClick={() => {
-                  images.saveSelection();
-                  imageInput.current?.click();
-                }}
-                className="!size-8"
-              >
-                <ImagePlus className="size-4" aria-hidden />
-              </IconButton>
-              <input
-                ref={imageInput}
-                type="file"
-                multiple
-                accept="image/png,image/jpeg,image/gif,image/webp"
-                className="sr-only"
-                tabIndex={-1}
-                aria-hidden
-                onChange={(e) => {
-                  const files = [...(e.target.files ?? [])];
-                  e.target.value = "";
-                  setAttachError("");
-                  void images.insertFiles(files).then((others) => addFiles(others));
-                }}
-              />
-              {linkOpen && (
-                <form
-                  className="flex w-full items-center gap-2 px-1 pb-1 pt-1.5"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    applyLink();
+            <div className="relative shrink-0 border-b border-line">
+              {source === null ? (
+                <FormatToolbar
+                  ed={ed}
+                  editor={editor}
+                  label="Formatting"
+                  collapsible={mode !== "full"}
+                  onPickImages={(files) => {
+                    setAttachError("");
+                    ed.restore();
+                    images.saveSelection();
+                    void images.insertFiles(files).then((others) => addFiles(others));
                   }}
-                >
-                  <input
-                    autoFocus
-                    aria-label="Link address"
-                    placeholder="example.org/page"
-                    value={linkUrl}
-                    onChange={(e) => setLinkUrl(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") {
-                        e.stopPropagation();
-                        setLinkOpen(false);
-                        editor.current?.focus();
-                      }
-                    }}
-                    className="h-8 min-w-0 flex-1 rounded-lg border border-line-strong bg-surface px-2.5 text-sm outline-none focus:border-brand"
-                  />
-                  <Button type="submit" variant="primary" className="h-8 px-3 text-xs">
-                    Add link
+                  onSource={openSource}
+                />
+              ) : (
+                <div className="flex flex-wrap items-center gap-2 px-3 py-1.5">
+                  <span className="text-xs font-semibold">HTML</span>
+                  <span className="mr-auto text-xs text-muted">Edit or paste HTML. Scripts, forms and outside pictures are removed when you go back.</span>
+                  <Button variant="primary" className="h-8 px-3 text-xs" busy={sourceBusy} onClick={() => void closeSource()}>
+                    Back to editor
                   </Button>
-                </form>
+                </div>
               )}
             </div>
           )}
@@ -743,17 +788,36 @@ export function ComposeWindow({
                 {notice}
               </p>
             )}
-            {fields.format === "html" ? (
+            {fields.format === "html" && source !== null ? (
+              <textarea
+                aria-label="Message as HTML"
+                value={source}
+                onChange={(e) => setSource(e.target.value)}
+                spellCheck={false}
+                className="block min-h-full w-full resize-none bg-transparent font-mono text-xs leading-relaxed outline-none"
+                rows={16}
+              />
+            ) : fields.format === "html" ? (
               <RichEditor
                 key={editor0.seed}
                 editorRef={editor}
                 initialHtml={editor0.html}
+                editorProps={ed.editorProps}
                 onChange={(value) => {
                   html.current = value;
                   touch();
                 }}
                 onPaste={(e) => {
                   setAttachError("");
+                  // A web address pasted over selected words turns them into a link.
+                  const pasted = e.clipboardData.getData("text/plain").trim();
+                  const selection = window.getSelection();
+                  if (e.clipboardData.files.length === 0 && /^https?:\/\/\S+$/i.test(pasted) && selection && !selection.isCollapsed) {
+                    e.preventDefault();
+                    ed.keep();
+                    ed.command("createLink", pasted);
+                    return;
+                  }
                   images.onPaste(e);
                 }}
                 onDrop={(e) => {
@@ -872,6 +936,7 @@ export function ComposeWindow({
                 if (reply.subject && !fields.subject.trim()) update({ subject: reply.subject });
               }}
             />
+            <SignaturePicker current={signatureId} onPick={(id) => void applySignature(id, true)} onEdit={onEditSignatures} />
             <input
               ref={fileInput}
               type="file"
@@ -977,12 +1042,15 @@ function RichEditor({
   onPaste,
   onDrop,
   editorRef,
+  editorProps,
 }: {
   initialHtml: string;
   onChange: (html: string) => void;
   onPaste: (e: React.ClipboardEvent<HTMLDivElement>) => void;
   onDrop: (e: React.DragEvent<HTMLDivElement>) => void;
   editorRef: React.RefObject<HTMLDivElement | null>;
+  /** Shortcuts, quick formatting and picture selection from the shared editor tools. */
+  editorProps: RichEditorApi["editorProps"];
 }) {
   // The starting HTML is either built from escaped text or comes from the server's
   // compose sanitiser (formatting and the person's own uploaded pictures only: no
@@ -1002,11 +1070,75 @@ function RichEditor({
       data-placeholder="Write your message"
       contentEditable
       suppressContentEditableWarning
+      {...editorProps}
       onInput={(e) => onChange(e.currentTarget.innerHTML)}
       onPaste={onPaste}
       onDrop={onDrop}
       className="editor min-h-full text-[0.94rem]"
     />
+  );
+}
+
+/** signatures: switch the signature in this message, take it out, or go to the signatures editor. */
+function SignaturePicker({ current, onPick, onEdit }: { current: string | null; onPick: (id: string | null) => void; onEdit?: () => void }) {
+  const [enabled, setEnabled] = useState(false);
+  const { book, loading, error } = useSignatureBook(enabled);
+  const items = book?.items ?? [];
+  const row = (on: boolean) => cx("flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-sm hover:bg-blush", on && "font-semibold");
+  return (
+    <Popover label="Signature" icon={<SignatureIcon className="size-4" aria-hidden />} align="left" up width="w-72" onOpenChange={(open) => open && setEnabled(true)}>
+      {(close) => (
+        <div className="grid gap-0.5">
+          <p className="px-2.5 pb-1 pt-1 text-xs font-semibold text-muted">Signature in this message</p>
+          {loading && <p className="px-2.5 py-2 text-sm text-muted">Loading…</p>}
+          {error && <p className="px-2.5 py-2 text-sm text-muted">Signatures could not be loaded.</p>}
+          {!loading && !error && (
+            <ul className="pane-scroll grid max-h-60 gap-0.5">
+              {items.map((s) => (
+                <li key={s.id}>
+                  <button
+                    type="button"
+                    className={row(current === s.id)}
+                    onClick={() => {
+                      close();
+                      onPick(s.id);
+                    }}
+                  >
+                    <Check className={cx("size-4 shrink-0 text-brand-text", current !== s.id && "invisible")} aria-hidden />
+                    <span className="truncate">{s.name}</span>
+                  </button>
+                </li>
+              ))}
+              <li>
+                <button
+                  type="button"
+                  className={row(current === null)}
+                  onClick={() => {
+                    close();
+                    onPick(null);
+                  }}
+                >
+                  <Check className={cx("size-4 shrink-0 text-brand-text", current !== null && "invisible")} aria-hidden />
+                  No signature
+                </button>
+              </li>
+            </ul>
+          )}
+          {onEdit && (
+            <button
+              type="button"
+              onClick={() => {
+                close();
+                onEdit();
+              }}
+              className="mt-1 flex items-center gap-2.5 rounded-xl border-t border-line px-2.5 py-2 text-left text-sm hover:bg-blush"
+            >
+              <PenLine className="size-4 text-muted" aria-hidden /> {items.length === 0 ? "Create a signature" : "Edit signatures"}
+            </button>
+          )}
+        </div>
+      )}
+    </Popover>
   );
 }
 

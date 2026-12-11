@@ -1,4 +1,5 @@
 import { formatAddress } from "@/lib/shared/format";
+import { SIGNATURE_ATTR } from "@/lib/shared/signatures";
 import type { Address, DraftState, Folder, MessageDetail, MessageSummary } from "@/lib/shared/types";
 
 export function displayName(a: Address | undefined): string {
@@ -107,17 +108,29 @@ export type ComposeKind = "new" | "reply" | "replyAll" | "forward";
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-function signatureBlock(signature: string, format: "html" | "text"): string {
-  if (!signature.trim()) return "";
-  // "-- " on its own line is the conventional marker mail apps use to recognise a signature.
-  return format === "html" ? `<div><br></div><div>-- <br>${textToHtml(signature)}</div>` : `\n\n-- \n${signature}`;
+/** A signature as it goes into a message: cleaned HTML from the server, and its text form. */
+export interface DraftSignature {
+  html: string;
+  text: string;
+}
+
+/** The signature wrapped so it can be found and swapped later. */
+export function signatureHtml(signature: DraftSignature): string {
+  return `<div ${SIGNATURE_ATTR}="">${signature.html}</div>`;
+}
+
+function signatureBlock(signature: DraftSignature | null, format: "html" | "text"): string {
+  if (!signature || (!signature.html.trim() && !signature.text.trim())) return "";
+  // In plain text, "-- " on its own line is the conventional marker mail apps use to recognise a signature.
+  return format === "html" ? `<div><br></div>${signatureHtml(signature)}` : `\n\n-- \n${signature.text}`;
 }
 
 /** What the compose window starts with for a new message, reply or forward. */
-export function startDraft(kind: ComposeKind, me: string, signature: string, original?: MessageDetail): DraftState {
+export function startDraft(kind: ComposeKind, me: string, signature: DraftSignature | null, original?: MessageDetail): DraftState {
   const empty: DraftState = { to: "", cc: "", bcc: "", subject: "", format: "html", html: "", text: "", uploads: [], inReplyTo: "", references: [] };
   if (kind === "new" || !original) {
-    return { ...empty, html: signature.trim() ? `<div><br></div>${signatureBlock(signature, "html")}` : "", text: signatureBlock(signature, "text") };
+    const block = signatureBlock(signature, "html");
+    return { ...empty, html: block ? `<div><br></div>${block}` : "", text: signatureBlock(signature, "text") };
   }
 
   const sender = original.from[0];

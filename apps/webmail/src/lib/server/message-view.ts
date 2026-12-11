@@ -44,7 +44,7 @@ export function toDetail(address: string, raw: RawMessage, mode: ViewMode, extra
 
   if (raw.rawHtml !== null) {
     if (mode === "compose") {
-      html = sanitizeComposeHtml(raw.rawHtml);
+      html = sanitizeComposeHtml(raw.rawHtml, { signatureMarker: false });
     } else {
       const result = sanitizeEmailHtml(raw.rawHtml, {
         remoteImages: mode,

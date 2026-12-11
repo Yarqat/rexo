@@ -45,6 +45,7 @@ function blocksOf(el: HTMLElement): EditorBlock[] {
   return [...el.childNodes].map((node) => ({
     tag: node.nodeType === Node.ELEMENT_NODE ? (node as HTMLElement).tagName : "#text",
     text: node.textContent ?? "",
+    signature: node.nodeType === Node.ELEMENT_NODE && (node as HTMLElement).hasAttribute("data-rexo-signature"),
   }));
 }
 

@@ -152,6 +152,25 @@ export function uploadFile(file: File, onProgress: (fraction: number) => void): 
   return { promise, abort: () => xhr.abort() };
 }
 
+/** signatures: adds a picture for signatures, sent as the raw request body. */
+export async function uploadSignatureImage(file: File): Promise<{ id: string; url: string }> {
+  let response: Response;
+  try {
+    response = await fetch(`/mailapi/signatures/images?filename=${encodeURIComponent(file.name)}`, {
+      method: "PUT",
+      headers: { "x-rexo-csrf": csrfToken, "content-type": file.type || "application/octet-stream", accept: "application/json", ...accountHeaders() },
+      body: file,
+    });
+  } catch {
+    throw new ApiError(0, "offline", OFFLINE);
+  }
+  if (!response.ok) {
+    if (response.status === 401) toLogin();
+    throw await parseError(response);
+  }
+  return (await response.json()) as { id: string; url: string };
+}
+
 export function messageOf(err: unknown): string {
   return err instanceof ApiError ? err.message : "Something went wrong. Try again.";
 }

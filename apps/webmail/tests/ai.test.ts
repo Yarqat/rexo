@@ -26,7 +26,7 @@ describe("finding the person's own text in compose", () => {
       flags: { seen: true, flagged: false, answered: false, draft: false }, hasAttachments: false, inReplyTo: "", references: [], html: null,
       text: "Can we meet?", attachments: [], hasRemoteImages: false,
     } as unknown as Parameters<typeof startDraft>[3];
-    const state = startDraft("reply", "hana@example.org", "Hana Example", original);
+    const state = startDraft("reply", "hana@example.org", { html: "Hana Example", text: "Hana Example" }, original);
     const typed = `I would love to.${state.text}`;
     const parts = splitPlainText(typed);
     expect(parts.own).toBe("I would love to.");

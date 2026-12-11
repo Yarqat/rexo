@@ -69,6 +69,9 @@ import { PreviewGate } from "./preview-gate";
 import { Reader } from "./reader";
 import { SettingsDialog } from "./settings-dialog";
 import { ShortcutsDialog } from "./shortcuts-dialog";
+import { SignaturesDialog } from "./signatures/signatures-dialog";
+import { composeSignature, signatureBook } from "@/lib/client/signatures";
+import { pickSignature } from "@/lib/shared/signatures";
 import { ConfirmDialog, cx, ErrorState, Spinner, ToastProvider, useDismissToast, useToast } from "./ui";
 import { AttachmentsView, ScheduledView, StorageView, WaitingView } from "./views";
 
@@ -328,6 +331,7 @@ function Workspace({ session, onSettingsSaved, onSessionChanged }: { session: Se
   const [leaving, setLeaving] = useState<Set<string>>(NOTHING);
   const [railOpen, setRailOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [signaturesOpen, setSignaturesOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
@@ -657,13 +661,16 @@ function Workspace({ session, onSettingsSaved, onSessionChanged }: { session: Se
   const quickReply = useCallback(
     async (original: MessageSummary, text: string, all: boolean, sendAt?: Date): Promise<boolean> => {
       const detail = await api<MessageDetail>(`/mailapi/message?folder=${encodeURIComponent(original.folder)}&uid=${original.uid}&mode=compose`);
-      const draft = startDraft(all ? "replyAll" : "reply", session.address, session.settings.signature, detail);
+      const owner = folderList.find((f) => f.path === original.folder)?.owner;
+      // The same signature a full reply from this address would start with.
+      const chosen = pickSignature(await signatureBook(), "reply", owner ?? "", session.address);
+      const signature = chosen ? await composeSignature(chosen.id).catch(() => null) : null;
+      const draft = startDraft(all ? "replyAll" : "reply", session.address, signature, detail);
       const typed = text
         .trim()
         .split(/\n/)
         .map((line) => `<div>${line ? textToHtml(line) : "<br>"}</div>`)
         .join("");
-      const owner = folderList.find((f) => f.path === original.folder)?.owner;
       const payload: ComposePayload = {
         to: draft.to,
         cc: draft.cc,
@@ -696,7 +703,7 @@ function Workspace({ session, onSettingsSaved, onSessionChanged }: { session: Se
       refresh();
       return true;
     },
-    [folderList, mutate, outbox, refresh, session.address, session.settings.signature, session.settings.undoSendSeconds, toast],
+    [folderList, mutate, outbox, refresh, session.address, session.settings.undoSendSeconds, toast],
   );
 
   const saveSettings = useCallback(
@@ -1031,6 +1038,7 @@ function Workspace({ session, onSettingsSaved, onSessionChanged }: { session: Se
     });
     if (labels.length < MAX_LABELS) list.push({ id: "new-label", title: "Create a label", group: "Labels", icon: icon(Tag), run: () => setLabelEditing({ mode: "create" }) });
     list.push({ id: "settings", title: "Open settings", group: "Help", icon: icon(SettingsIcon), run: () => setSettingsOpen(true) });
+    list.push({ id: "signatures", title: "Edit signatures", group: "Help", icon: icon(SettingsIcon), run: () => setSignaturesOpen(true) });
     list.push({ id: "shortcuts", title: "Keyboard shortcuts", group: "Help", shortcut: "?", icon: icon(Keyboard), run: () => setHelpOpen(true) });
     list.push({ id: "sign-out", title: accounts.supported ? "Sign out of this mailbox" : "Sign out", group: "Mailboxes", icon: icon(LogOut), run: () => void signOut(accounts.supported ? session.address : undefined) });
     if (accounts.supported) list.push({ id: "sign-out-all", title: "Sign out of all mailboxes", group: "Mailboxes", icon: icon(UserRound), run: () => void signOut() });
@@ -1369,6 +1377,7 @@ function Workspace({ session, onSettingsSaved, onSessionChanged }: { session: Se
           request={compose}
           session={session}
           account={{ address: session.address, color: accent, many: accounts.items.length > 1 }}
+          onEditSignatures={() => setSignaturesOpen(true)}
           onClose={(result, scheduledItem, sendAt) => {
             setCompose(null);
             if (result === "scheduled" && scheduledItem) {
@@ -1414,7 +1423,12 @@ function Workspace({ session, onSettingsSaved, onSessionChanged }: { session: Se
           setSettingsOpen(false);
           setMailRules({ tab });
         }}
+        onOpenSignatures={() => {
+          setSettingsOpen(false);
+          setSignaturesOpen(true);
+        }}
       />
+      <SignaturesDialog open={signaturesOpen} session={session} onClose={() => setSignaturesOpen(false)} onSaved={() => toast("Signatures saved.")} />
       <LabelDialog
         key={labelEditing ? (labelEditing.mode === "edit" ? labelEditing.label.id : "create") : "none"}
         editing={labelEditing}

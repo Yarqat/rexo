@@ -13,6 +13,8 @@ import type { InvitationView } from "@/lib/shared/workspace";
 import type { DraftState, Folder, MessageDetail, MessageSummary, OutboxItem, Settings } from "@/lib/shared/types";
 import type { BlockEntry, MuteEntry } from "@/lib/client/mail-types";
 import { parseSearch } from "@/lib/client/search-syntax";
+import { buildLayout, EMPTY_FIELDS } from "@/lib/client/signature-layouts";
+import type { SignatureBook } from "@/lib/shared/signatures";
 import { buildMessages, CONTACTS, FOLDERS, IDENTITIES, LABELS, MAILBOXES, ME, picture, PREVIEW_MARK, type FxLabel, type FxMessage } from "./fixtures";
 
 /** Twelve signed-in mailboxes, so the long-list state of the switcher shows. */
@@ -106,6 +108,25 @@ interface Held {
 
 const initialAccounts = loadSignedIn();
 
+/** Two made-up signatures: a full one with a logo for new mail, a short one for replies. */
+function previewSignatures(): SignatureBook {
+  const logo =
+    "data:image/svg+xml;utf8," +
+    encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 160 160"><rect width="160" height="160" rx="36" fill="#1f5bff"/><path d="M48 112V48h34c16 0 26 9 26 23 0 10-6 18-15 21l17 20H92L77 94H66v18z" fill="#fff"/><path d="M66 63v17h15c6 0 9-3 9-8.5S87 63 81 63z" fill="#1f5bff"/></svg>',
+    );
+  const fields = { ...EMPTY_FIELDS, name: ME.name, title: "Principal architect", company: "Lindqvist Studio", phone: "+46 8 555 014 20", email: ME.address, website: "lindqvist.example.org", linkedin: "linkedin.com/in/example", image: logo };
+  const now = new Date().toISOString();
+  return {
+    items: [
+      { id: "sigStudio001", name: "Studio", html: buildLayout("logo", fields), updatedAt: now },
+      { id: "sigShort0002", name: "Short", html: buildLayout("compact", { ...fields, phone: "", website: "" }), updatedAt: now },
+    ],
+    defaults: { newMessages: "sigStudio001", replies: "sigShort0002" },
+    byAddress: {},
+  };
+}
+
 const state = {
   messages: buildMessages(),
   folders: FOLDERS.map((f) => ({ ...f })),
@@ -117,6 +138,7 @@ const state = {
   outbox: [] as Held[],
   undo: new Map<string, FxMessage[]>(),
   settings: { displayName: ME.name, signature: "Maya Lindqvist\nLindqvist Studio", theme: "system", density: "comfortable", undoSendSeconds: 10, trustedImageSenders: ["@fieldnotes.example.com"], trackingDefault: { opens: false, clicks: false } } as Settings,
+  signatures: previewSignatures(),
   nextUid: 900,
   accounts: initialAccounts,
   /** The mailbox this page works on; null when signed out of every mailbox. */
@@ -370,6 +392,27 @@ async function route(url: URL, method: string, init: RequestInit | undefined): P
   if (path === "/settings" && method === "PUT") {
     state.settings = { ...state.settings, ...(b as Partial<Settings>) };
     return json(state.settings);
+  }
+  /* ---- Signatures: kept as written (nothing to clean in the preview); pictures stay in this page ---- */
+  if (path === "/signatures") {
+    if (method === "PUT") state.signatures = b as unknown as SignatureBook;
+    return json(state.signatures);
+  }
+  if (path === "/signatures/images" && method === "PUT") {
+    const file = init?.body instanceof Blob ? init.body : null;
+    if (!file || !/^image\/(png|jpeg|gif|webp)$/.test(file.type)) return fail(415, "image_type", "Use a PNG, JPEG, GIF or WebP picture.");
+    return json({ id: id8(), url: URL.createObjectURL(file) }, 201);
+  }
+  if (path === "/signatures/compose") {
+    const s = state.signatures.items.find((x) => x.id === b.id);
+    if (!s) return fail(404, "signature_not_found", "That signature no longer exists.");
+    const text = s.html.replace(/<br\s*\/?>|<\/(div|p|tr)>/gi, "\n").replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/\n{2,}/g, "\n").trim();
+    return json({ id: s.id, html: s.html, text, images: [] });
+  }
+  if (path === "/signatures/clean" || path === "/compose-html/clean") {
+    // The real server cleans with its sanitiser; here scripts and handlers are simply stripped.
+    const html = String(b.html ?? "").replace(/<(script|style|iframe)[\s\S]*?<\/\1>/gi, "").replace(/\son\w+="[^"]*"/gi, "");
+    return json({ html });
   }
   if (path === "/folders") {
     if (method === "GET") return json({ items: state.folders });

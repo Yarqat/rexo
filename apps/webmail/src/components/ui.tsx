@@ -170,7 +170,8 @@ export function Modal({
   title: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
-  wide?: boolean;
+  /** `xl` is for editors that need room on both sides (signatures). */
+  wide?: boolean | "xl";
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -197,7 +198,7 @@ export function Modal({
       }}
       className={cx(
         "rise m-auto max-h-[92dvh] w-[calc(100vw-1.5rem)] overflow-hidden rounded-3xl border border-line bg-surface p-0 shadow-lift",
-        wide ? "max-w-2xl" : "max-w-md",
+        wide === "xl" ? "max-w-5xl" : wide ? "max-w-2xl" : "max-w-md",
       )}
     >
       <div className="flex max-h-[92dvh] flex-col">
