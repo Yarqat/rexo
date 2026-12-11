@@ -25,6 +25,8 @@ RUN set -eux; \
 COPY main.cf master.cf /etc/postfix/
 COPY entrypoint.sh /usr/local/bin/rexo-postfix-entrypoint
 COPY tls-sync.sh /usr/local/bin/rexo-tls-sync
+# Sender trust: header_checks table written at start from REXO_HOSTNAME.
+COPY auth-results-checks.sh /usr/local/bin/rexo-auth-results-checks
 COPY queue-agent.py /usr/local/bin/rexo-queue-agent
 # sharing: who may send to groups, and moderation
 COPY group-policy.py /usr/local/bin/rexo-group-policy
@@ -35,7 +37,7 @@ COPY campaign-inbound.py /usr/local/bin/rexo-campaign-inbound
 
 RUN set -eux; \
     chmod 644 /etc/postfix/main.cf /etc/postfix/master.cf; \
-    chmod 755 /usr/local/bin/rexo-postfix-entrypoint /usr/local/bin/rexo-tls-sync /usr/local/bin/rexo-queue-agent /usr/local/bin/rexo-group-policy /usr/local/bin/rexo-delivery-agent; \
+    chmod 755 /usr/local/bin/rexo-postfix-entrypoint /usr/local/bin/rexo-tls-sync /usr/local/bin/rexo-auth-results-checks /usr/local/bin/rexo-queue-agent /usr/local/bin/rexo-group-policy /usr/local/bin/rexo-delivery-agent; \
     mkdir -p /etc/rexo/tls /var/log/rexo-postfix; \
     chmod 644 /etc/postfix/campaign-recipients.regexp; \
     chmod 755 /usr/local/bin/rexo-campaign-inbound; \

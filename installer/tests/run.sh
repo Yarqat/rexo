@@ -1826,6 +1826,36 @@ test_postfix_config_sets_each_parameter_once() {
   assert_contains "$value" "pgsql:/etc/postfix/pgsql/srs-forward.cf, regexp:/var/lib/rexo/mail-ops/relay/transport.regexp"
 }
 
+# Sender trust: incoming Authentication-Results headers in this server's name
+# are removed by header_checks, from a table the entrypoint writes.
+test_postfix_auth_results_checks() {
+  local postfix_dir="$INSTALLER_DIR/../deployment/postfix" out="$WORK/own-auth-results.regexp" dups rule rc=0
+  bash "$postfix_dir/auth-results-checks.sh" mail.example.org "$out" || fail "the table was not written"
+  [[ -f "$out" ]] || fail "no table file"
+  rule="$(grep -v '^#' "$out")"
+  assert_eq "$(printf '%s\n' "$rule" | wc -l | tr -d ' ')" "1" "one rule"
+  assert_eq "$rule" '/^Authentication-Results:(.*[[:space:]()])?mail\.example\.org([[:space:];(].*)?$/ IGNORE'
+  # Anything but a plain host name is refused, and nothing is written.
+  bash "$postfix_dir/auth-results-checks.sh" 'mail.example.org/ OK' "$WORK/bad.regexp" 2>/dev/null || rc=$?
+  assert_eq "$rc" "78" "a host name with regexp characters is refused"
+  [[ ! -e "$WORK/bad.regexp" ]] || fail "a table was written for a bad host name"
+  # Where Postfix's postmap is installed, check what the table matches.
+  if command -v postmap >/dev/null 2>&1; then
+    assert_eq "$(postmap -q 'Authentication-Results: (spoof) MAIL.example.org 1; dmarc=pass' "regexp:$out")" "IGNORE"
+    assert_eq "$(postmap -q 'Authentication-Results: mail.example.org.evil.example; dmarc=pass' "regexp:$out" || true)" ""
+    assert_eq "$(postmap -q 'Authentication-Results: other.example; spf=pass' "regexp:$out" || true)" ""
+  fi
+  # The entrypoint writes it where main.cf reads it, after checking REXO_HOSTNAME.
+  assert_contains "$(cat "$postfix_dir/entrypoint.sh")" 'rexo-auth-results-checks "$REXO_HOSTNAME" /etc/postfix/own-auth-results.regexp'
+  assert_contains "$(cat "$postfix_dir/Dockerfile")" "COPY auth-results-checks.sh /usr/local/bin/rexo-auth-results-checks"
+  assert_contains "$(grep -E '^header_checks *=' "$postfix_dir/main.cf")" "regexp:/etc/postfix/own-auth-results.regexp"
+  assert_contains "$(grep -E '^milter_macro_daemon_name *=' "$postfix_dir/main.cf")" '$myhostname'
+  # Milter-added headers (Rspamd's own) must not be filtered by it.
+  assert_eq "$(grep -cE '^milter_header_checks *=' "$postfix_dir/main.cf")" "0" "milter_header_checks stays unset"
+  dups="$(grep -E '^[a-z_-]+ *=' "$postfix_dir/main.cf" | cut -d= -f1 | sed 's/ *$//' | sort | uniq -d)"
+  assert_eq "$dups" "" "main.cf sets no parameter twice"
+}
+
 # ---------------------------------------------------------------------------
 # Signed releases: choosing, checking and refusing
 # ---------------------------------------------------------------------------

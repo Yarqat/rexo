@@ -176,6 +176,30 @@ milter_mail_macros = i {mail_addr} {client_addr} {client_name} {auth_authen}
 # If Rspamd is unreachable, ask the sender to retry later. Accepting instead
 # would deliver unfiltered mail and send unsigned mail.
 milter_default_action = tempfail
+# Rspamd writes this as the authserv-id of its Authentication-Results header
+# (it reads the {daemon_name} macro). Set to the default, $myhostname
+# (REXO_HOSTNAME, from the entrypoint), on purpose: webmail trusts only that
+# name. The submission, Sieve and campaign services in master.cf pass their
+# own names, but Rspamd adds no such header for signed-in or local senders.
+milter_macro_daemon_name = $myhostname
+
+# --- Sender trust: no Authentication-Results in our name from outside -------
+
+# Removes every Authentication-Results header in this server's name from mail
+# as it arrives (IGNORE), so a sender cannot plant a verdict webmail would
+# trust; the entrypoint writes the table from REXO_HOSTNAME
+# (auth-results-checks.sh). This is needed even though Rspamd removes such
+# headers itself: it skips that for signed-in senders and local addresses.
+# Rspamd's own header survives: per header_checks(5), header_checks applies
+# to the "initial message headers" only, and headers added by a Milter are
+# inspected by milter_header_checks instead, which stays empty. A copy that
+# a Sieve filter forwards to another mailbox here loses the original header
+# and shows no verdict, which is the safe way round. The srscleanup service
+# (master.cf) has its own header_checks for mail leaving the server.
+header_checks = regexp:/etc/postfix/own-auth-results.regexp
+# Attached messages (message/rfc822) are passed on untouched; the default
+# ($header_checks) would edit headers inside them.
+nested_header_checks =
 
 # --- Rate limits (per client IP address, per minute) ------------------------
 

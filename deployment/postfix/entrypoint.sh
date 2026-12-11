@@ -140,6 +140,12 @@ chmod 640 /etc/postfix/rexo-campaign-inbound.token
 
 postconf -e "myhostname = ${REXO_HOSTNAME}"
 
+# --- Sender trust ---------------------------------------------------------------
+
+# Incoming Authentication-Results headers in this server's name are removed
+# (header_checks in main.cf); the only one left is the one Rspamd adds.
+/usr/local/bin/rexo-auth-results-checks "$REXO_HOSTNAME" /etc/postfix/own-auth-results.regexp
+
 # --- TLS ------------------------------------------------------------------------
 
 /usr/local/bin/rexo-tls-sync ensure
