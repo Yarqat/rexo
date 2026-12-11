@@ -9,6 +9,8 @@ export const docs: { group: string; pages: DocLink[] }[] = [
       { href: "/docs/installation", title: "Installation", blurb: "Server requirements, the install command and every option." },
       { href: "/docs/setup", title: "First-time setup", blurb: "Owner account, first domain, DNS records and first mailbox." },
       { href: "/docs/dns", title: "DNS records", blurb: "The records every sending domain needs, and why." },
+      // migration-backup-release
+      { href: "/docs/moving-to-rexo", title: "Moving to Rexo", blurb: "Copy mailboxes in from another provider and switch over without losing mail." },
     ],
   },
   {
@@ -17,7 +19,7 @@ export const docs: { group: string; pages: DocLink[] }[] = [
       { href: "/docs/admin-panel", title: "Managing your server", blurb: "Every screen of the admin panel and what it does." },
       { href: "/docs/webmail", title: "Webmail and mail apps", blurb: "Webmail, and settings for phone and desktop mail apps." },
       { href: "/docs/rexo-command", title: "The rexo command", blurb: "Status, logs, updates, backups and checks from the terminal." },
-      { href: "/docs/backups", title: "Backups and updates", blurb: "What a backup holds, moving to a new server, going back." },
+      { href: "/docs/backups", title: "Backups and updates", blurb: "Daily and remote backups, restoring, signed updates, going back." },
       { href: "/docs/troubleshooting", title: "Troubleshooting", blurb: "Concrete problems and how to fix them." },
       // sharing
       { href: "/docs/sharing", title: "Shared mailboxes and groups", blurb: "Team inboxes, delegation, and group addresses with moderation." },

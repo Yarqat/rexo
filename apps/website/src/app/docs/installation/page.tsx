@@ -121,13 +121,27 @@ export default function Installation() {
         the plan.
       </P>
 
+      <H3 id="signed">Signed releases</H3>
+      <P>
+        The installer installs the latest published release of Rexo. Each release comes with a list of SHA-256
+        checksums and an Ed25519 signature of that list. The installer checks the signature with the public key
+        written inside the installer, then checks the downloaded source against the signed checksum, and only then
+        unpacks it. If either check fails it stops and changes nothing. The check uses the <Mono>openssl</Mono>{" "}
+        command, which the installer adds when it is missing.
+      </P>
+      <P>
+        While no release has been published yet, the installer uses the development version (<Mono>main</Mono>) and
+        says plainly that it is not signed. It never falls back to <Mono>main</Mono> when a release exists but cannot
+        be checked.
+      </P>
+
       <H2 id="options">Installer options</H2>
       <Table
         head={["Option", "What it does"]}
         rows={[
           [<Mono key="h">--hostname &lt;name&gt;</Mono>, <>The server&apos;s full name, such as <Mono>mail.example.org</Mono>. Required for unattended installs. It must be a public name, not an IP address.</>],
           [<Mono key="e">--email &lt;address&gt;</Mono>, "Contact address for certificate notices from Let's Encrypt. Optional."],
-          [<Mono key="r">--ref &lt;ref&gt;</Mono>, <>Which version of Rexo to install: a tag, branch or commit. The default is <Mono>main</Mono>, the newest code.</>],
+          [<Mono key="r">--ref &lt;ref&gt;</Mono>, <>For advanced use: install this tag, branch or commit instead of the latest signed release. Only release tags such as <Mono>v1.2.0</Mono> are checked against a signature; anything else is installed unverified, with a warning.</>],
           [<Mono key="a">--antivirus</Mono>, "Turn on virus scanning with ClamAV. Needs 4 GB of memory."],
           [<Mono key="n">--no-antivirus</Mono>, "Turn virus scanning off. Off is the default for a new install."],
           [<Mono key="c">--config &lt;file&gt;</Mono>, "Read settings from a file, for unattended installs (see below)."],
@@ -156,7 +170,6 @@ export default function Installation() {
       </P>
       <Code label="/root/rexo.conf">{`hostname = mail.example.org
 email = admin@example.org
-ref = main
 antivirus = no
 yes = true`}</Code>
       <Code label="Use the file" copy="sudo bash install.sh --config /root/rexo.conf">

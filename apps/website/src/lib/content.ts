@@ -73,7 +73,7 @@ export const az: { letter: string; items: Feature[] }[] = [
   {
     letter: "I",
     items: [
-      { name: "IMAP migration", body: "Pull mail from Gmail, Microsoft 365, cPanel or another server with folder mapping, incremental sync and a cutover checklist.", phase: "v2" },
+      { name: "IMAP migration", body: "Pull mail from Gmail, Microsoft 365, cPanel or another server with folder mapping, incremental sync and a cutover checklist.", phase: "v1" },
       { name: "Installer", body: "One command checks the server, shows the plan, installs everything and hands you a setup link.", phase: "v1" },
     ],
   },
@@ -161,7 +161,7 @@ export const az: { letter: string; items: Feature[] }[] = [
   {
     letter: "U",
     items: [
-      { name: "Updates you approve", body: "Releases are signed and announced in the panel. A backup and compatibility check run before anything is replaced.", phase: "v1" },
+      { name: "Updates you approve", body: "Releases are signed, and the signature and checksum are checked before anything is unpacked. A database backup runs first, and nothing changes until you run the update.", phase: "v1" },
       { name: "Uninstall, cleanly", body: "Removes only what Rexo installed, keeps your mail by default and recommends an export first.", phase: "v1" },
     ],
   },

@@ -455,9 +455,9 @@ export default function AdminPanel() {
 
       <H2 id="not-yet">Not in this release</H2>
       <P>
-        Scheduled and remote backups are planned for a later release. Campaigns have their own section in the menu;
-        see <A href="/docs/campaigns">Campaigns</A>. Backups are made from the terminal today: see{" "}
-        <A href="/docs/backups">Backups and updates</A>.
+        Campaigns have their own section in the menu; see <A href="/docs/campaigns">Campaigns</A>. Moving mail in from
+        another provider has its own guide, <A href="/docs/moving-to-rexo">Moving to Rexo</A>, and remote backups are
+        explained in <A href="/docs/backups#remote">Backups and updates</A>.
       </P>
     </DocPage>
   );

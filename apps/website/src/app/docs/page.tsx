@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
-import { A, Callout, Code, DocPage, H2, H3, Later, List, P } from "@/components/docs";
+import { A, Callout, Code, DocPage, H2, H3, List, P } from "@/components/docs";
 import { docs } from "@/lib/docs";
 import { pageMeta } from "@/lib/seo";
 import { site } from "@/lib/site";
@@ -52,12 +52,9 @@ export default function DocsHome() {
           "Campaigns for opted-in lists, with sending subdomains, a warm-up schedule and address checking",
           "A rexo command on the server for status, logs, updates, backups and restores",
           <>AI drafting in webmail, off until you switch it on for a domain, with the AI provider of your choice or a model you run yourself (<A key="ai" href="/docs/ai-drafting">AI drafting</A>)</>,
-        ]}
-      />
-      <H3 id="later">Planned for later releases</H3>
-      <List
-        items={[
-          <>Scheduled backups and backups to remote storage<Later /></>,
+          "Daily backups on the server, and encrypted backups to S3-compatible storage or your own server over SFTP",
+          "Moving mail in from Gmail, Microsoft 365, Yahoo, iCloud, Zoho or any other IMAP server",
+          "Signed releases: the installer and updates check the signature before installing anything",
         ]}
       />
 

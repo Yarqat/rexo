@@ -1,4 +1,4 @@
-import { A, Callout, Code, DocPage, H2, H3, List, Mono, P } from "@/components/docs";
+import { A, Callout, Code, DocPage, H2, H3, List, Mono, P, Table } from "@/components/docs";
 import { pageMeta } from "@/lib/seo";
 import { site } from "@/lib/site";
 
@@ -396,6 +396,42 @@ sudo docker system df            # images, build cache and volumes`}</Code>
         ]}
       />
       <P>Container logs are capped in size, so logs alone do not fill the disk.</P>
+
+      <H2 id="update-refused">An update or install refuses the release</H2>
+      <P>
+        <strong>The release signature does not match</strong> or <strong>does not match its signed checksum</strong>{" "}
+        means the download was not the file Rexo published: a broken mirror, a proxy that changes files, or
+        tampering. Nothing was installed or changed. Try again later; if it keeps happening, report it on GitHub.
+      </P>
+      <P>
+        <strong>The latest release is older than the version installed here</strong>: you installed a newer tag or a
+        development version on purpose. To go back to the release anyway, use the command the message prints.
+      </P>
+      <P>
+        <strong>Could not ask GitHub for the release</strong>: the server cannot reach github.com. Fix the network
+        and run the command again; Rexo does not fall back to an unsigned version when it cannot check.
+      </P>
+
+      <H2 id="remote-backup">Remote backups fail</H2>
+      <P>The history under Remote backups says what went wrong. The usual causes:</P>
+      <Table
+        head={["Message", "What to do"]}
+        rows={[
+          ["The storage refused the access keys", "Check the key ID and secret, and that the key may read, write, list and delete in that bucket. Save the settings again with the right secret."],
+          ["The bucket does not exist", "Create it at the storage provider, then press Try again."],
+          ["The backup server refused the SSH key", "Add the public key shown in the panel to authorized_keys for that user on the backup server."],
+          ["The backup server's fingerprint has changed", "If you replaced the server on purpose, save the settings again with the option to trust the new one. Otherwise find out why before going on."],
+          ["The repository password does not open this repository", "The folder already holds backups made with another password. Use a new folder, or set up again with the right password."],
+          ["The backup service is not answering", <>Run <Mono key="b">sudo rexo status</Mono> and look for the backup service; <Mono key="c">sudo rexo logs backup</Mono> shows its log.</>],
+        ]}
+      />
+
+      <H2 id="migration">Moving mail in does not work</H2>
+      <P>
+        Most problems are the sign-in at the old provider: use the connection test in the form, and an app password
+        where the provider needs one. Microsoft 365 and Outlook.com accounts often allow only Microsoft&apos;s own
+        sign-in screen, which Rexo cannot use. More in <A href="/docs/moving-to-rexo#problems">Moving to Rexo</A>.
+      </P>
 
       <H2 id="help">Getting help</H2>
       <P>

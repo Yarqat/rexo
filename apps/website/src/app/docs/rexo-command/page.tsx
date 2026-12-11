@@ -43,6 +43,7 @@ export default function RexoCommand() {
           [<Mono key="8">webmail</Mono>, "Webmail"],
           [<Mono key="9">postgres</Mono>, "The database: accounts, domains, mailboxes, settings"],
           [<Mono key="10">redis</Mono>, "Short-term memory: sessions, limits, spam filter data"],
+          [<Mono key="11">backup</Mono>, "Sends encrypted backups to remote storage, when set up in the admin panel"],
         ]}
       />
 
@@ -91,18 +92,21 @@ sudo rexo logs caddy --tail 500`}</Code>
 
       <H2 id="update">update</H2>
       <P>
-        Backs up the database, downloads the newer version, rebuilds the containers, restarts and checks that
+        Finds the latest signed release, checks its signature, backs up the database, downloads the release and
+        checks it against the signed checksum before unpacking it, rebuilds the containers, restarts and checks that
         everything is healthy. Mail services restart, which takes a minute or two. At the end it prints how to go back.
+        If a check fails, nothing changes and Rexo keeps running the version it has.
       </P>
       <Table
         head={["Option", "Meaning"]}
         rows={[
-          [<Mono key="1">--ref &lt;ref&gt;</Mono>, <>Update to this tag, branch or commit. Without it, Rexo updates to the newest code of the version you installed from (<Mono>main</Mono> unless you chose otherwise).</>],
+          [<Mono key="1">--ref &lt;ref&gt;</Mono>, <>For advanced use: update to this tag, branch or commit instead of the latest release. Only release tags are checked against a signature; anything else is installed unverified, with a warning.</>],
           [<Mono key="2">--yes</Mono>, <>Do not ask for confirmation. Also <Mono>-y</Mono></>],
         ]}
       />
       <Code label="Examples">{`sudo rexo update
-sudo rexo update --ref main --yes`}</Code>
+sudo rexo update --yes
+sudo rexo update --ref v1.2.0`}</Code>
       <P>
         Details, and how to go back to the version you had: <A href="/docs/backups#updates">Backups and updates</A>.
       </P>
@@ -117,6 +121,8 @@ sudo rexo update --ref main --yes`}</Code>
         rows={[
           [<Mono key="1">--db-only</Mono>, "Save the database only: no mail, no DKIM keys"],
           [<Mono key="2">--offline</Mono>, "Pause the mail services while mail is copied, so the copy is exact. Mail is not accepted for those minutes; other servers retry"],
+          [<Mono key="3">--keep N</Mono>, "Afterwards, delete all but the newest N backups of the same kind"],
+          [<Mono key="4">--schedule on|off</Mono>, "Turn the daily backup on or off (with --keep N: how many it keeps)"],
         ]}
       />
       <Code label="Examples">{`sudo rexo backup
@@ -137,6 +143,9 @@ sudo rexo backup --db-only`}</Code>
         rows={[
           [<Mono key="1">&lt;file&gt;</Mono>, "The backup archive (.tar). Its .sha256 file must be next to it"],
           [<Mono key="2">--skip-checksum</Mono>, "Restore even though the checksum file is missing. Not recommended"],
+          [<Mono key="3">--from-remote</Mono>, "Restore the newest remote backup instead of a file. Asks for the repository address, storage keys and repository password"],
+          [<Mono key="4">--remote-config &lt;file&gt;</Mono>, "With --from-remote: read those details from a file (repository, access_key_id, secret_access_key, region, password, ssh_key, ssh_port)"],
+          [<Mono key="5">--snapshot &lt;id&gt;</Mono>, "With --from-remote: restore this backup instead of the newest"],
         ]}
       />
       <Code label="Example" copy="sudo rexo restore /opt/rexo/backups/rexo-backup-20261211-020000.tar">
