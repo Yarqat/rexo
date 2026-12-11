@@ -4,6 +4,7 @@ import type { CalendarInfo } from "@/lib/shared/workspace";
 import { DEFAULT_CALENDAR_COLORS } from "@/lib/shared/workspace";
 import { davUrl } from "../env";
 import { HttpError } from "../errors";
+import { uidOf } from "./ical";
 
 /*
  * Talks CalDAV and CardDAV to the calendar server (Radicale) as the signed-in
@@ -268,6 +269,8 @@ export async function findEventByUid(dav: Dav, uid: string, calendars?: Calendar
     for (const r of responses) {
       const data = textOf(r.props?.calendarData);
       if (!r.href || r.href.endsWith("/") || !data) continue;
+      // CalDAV's text-match is a substring match: "-" would find every event.
+      if (uidOf(data) !== uid) continue;
       return { collection: cal.id, name: lastSegment(r.href), etag: textOf(r.props?.getetag), data };
     }
   }

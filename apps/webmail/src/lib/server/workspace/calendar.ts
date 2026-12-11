@@ -254,6 +254,24 @@ export async function respondToInvitation(ctx: WorkspaceContext, ics: string, re
     if (err instanceof IcalError) throw unreadable();
     throw err;
   }
+  const calendars = await listCalendars(ctx.dav);
+  const stored = await findEventByUid(ctx.dav, parsed.uid, calendars);
+  if (stored) {
+    // Only an invitation from the same organiser may change or remove an
+    // event already in the calendar: a stranger who learns an event's UID
+    // must not be able to overwrite or delete it.
+    const storedOrganizer = (() => {
+      try {
+        const m = masterEvent(parseCalendar(stored.data));
+        return m ? personOf(m.getFirstProperty("organizer")) : null;
+      } catch {
+        return null;
+      }
+    })();
+    if (!storedOrganizer || storedOrganizer.email !== parsed.organizer?.email) {
+      throw new HttpError(409, "not_the_organiser", "An event with the same identity is already in your calendar and was organised by someone else, so this invitation cannot change it.");
+    }
+  }
   const cal = parseCalendar(ics);
   const event = masterEvent(cal)!;
   const times = eventTimes(cal, event, "UTC");
@@ -265,8 +283,6 @@ export async function respondToInvitation(ctx: WorkspaceContext, ics: string, re
     method: "REPLY",
   });
 
-  const calendars = await listCalendars(ctx.dav);
-  const stored = await findEventByUid(ctx.dav, parsed.uid, calendars);
   if (response === "DECLINED") {
     if (stored) await deleteObject(ctx.dav, stored.collection, stored.name).catch(() => {});
   } else {

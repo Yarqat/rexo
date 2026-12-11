@@ -102,19 +102,24 @@ describe("reading collections", () => {
     ]);
   });
 
+  const eventResponse = (name: string, uid: string) =>
+    `<response><href>/hana%40example.org/calendar/${name}</href><propstat><prop><getetag>"7"</getetag><C:calendar-data>BEGIN:VCALENDAR&#13;\nVERSION:2.0&#13;\nPRODID:-//Example//EN&#13;\nBEGIN:VEVENT&#13;\nUID:${uid}&#13;\nDTSTAMP:20261201T090000Z&#13;\nDTSTART:20261210T090000Z&#13;\nEND:VEVENT&#13;\nEND:VCALENDAR</C:calendar-data></prop><status>HTTP/1.1 200 OK</status></propstat></response>`;
+
   it("finds an event by its UID", async () => {
-    answer = (req) =>
-      req.method === "REPORT"
-        ? multistatus(
-            `<response><href>/hana%40example.org/calendar/abc.ics</href><propstat><prop><getetag>"7"</getetag><C:calendar-data>BEGIN:VCALENDAR&#13;\nEND:VCALENDAR</C:calendar-data></prop><status>HTTP/1.1 200 OK</status></propstat></response>`,
-          )
-        : multistatus();
+    answer = (req) => (req.method === "REPORT" ? multistatus(eventResponse("abc.ics", "meet-1@example.com")) : multistatus());
     const found = await findEventByUid(davFor(SESSION, undefined, fakeFetch), "meet-1@example.com", [{ id: "calendar", name: "Calendar", color: "#000000" }]);
     expect(found).toMatchObject({ collection: "calendar", name: "abc.ics", etag: '"7"' });
     expect(found!.data).toContain("BEGIN:VCALENDAR");
     const report = seen.find((s) => s.method === "REPORT")!;
     expect(report.body).toContain("meet-1@example.com");
     expect(report.body).toContain('name="UID"');
+  });
+
+  it("ignores events whose UID only contains the one asked for", async () => {
+    // CalDAV's text-match finds substrings, so a UID of "-" matches nearly everything.
+    answer = (req) => (req.method === "REPORT" ? multistatus(eventResponse("other.ics", "1b2c-3d4e@example.org")) : multistatus());
+    const found = await findEventByUid(davFor(SESSION, undefined, fakeFetch), "-", [{ id: "calendar", name: "Calendar", color: "#000000" }]);
+    expect(found).toBeNull();
   });
 
   it("creates the address book when the server has none", async () => {
