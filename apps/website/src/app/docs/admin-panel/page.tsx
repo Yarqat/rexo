@@ -21,7 +21,7 @@ export default function AdminPanel() {
         head={["Group", "Screens"]}
         rows={[
           ["Home", "Overview"],
-          ["Mail", "Domains, Mailboxes, Aliases, Shared mailboxes, Groups"],
+          ["Mail", "Domains, Mailboxes, Aliases, Shared mailboxes, Groups, Message trace"],
           ["Server", "Organisations, Mail queue, Services (server owners only)"],
           ["Access", "Administrators, API tokens, Audit log"],
           ["You", "Account security"],
@@ -165,6 +165,26 @@ export default function AdminPanel() {
         waiting for a moderator are listed there too, with Release and Decline. See{" "}
         <A href="/docs/sharing#groups">Groups</A>.
       </P>
+      <H2 id="message-trace">Message trace</H2>
+      <P>
+        Follow a message after it left a mailbox, or check whether mail from outside arrived. Search by sender,
+        recipient, Message-ID or queue id (the id the mail server gives each message, also shown in the Mail queue),
+        and narrow by date. Each row shows the worst result among the recipients first: bounced, then delayed, then
+        delivered.
+      </P>
+      <P>
+        Open a message for its full timeline: for every recipient, each delivery attempt with its time, what the
+        receiving server said word for word, its delivery code (such as 5.1.1) and a sentence explaining what that
+        means. Results appear a few seconds after the mail server acts, for mail sent from webmail and from mail apps
+        alike. See <A href="/docs/troubleshooting#delivery-reasons">Reading delivery reasons</A> for the common ones.
+      </P>
+      <List
+        items={[
+          "Server owners see every message. Organisation administrators see messages sent from their organisation's domains, and mail from outside to them. Domain administrators see the same for their domains.",
+          "Read receipts and the opened signal are not shown here: only the person who sent the message sees those, in webmail.",
+          "Server owners set how long results are kept (30 days to start with) and whether webmail offers \u201cTell me when it is opened\u201d, at the bottom of the page.",
+        ]}
+      />
 
       <H2 id="administrators">Administrators</H2>
       <P>

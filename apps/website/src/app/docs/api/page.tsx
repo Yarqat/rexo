@@ -4,7 +4,7 @@ import { pageMeta } from "@/lib/seo";
 export const metadata = pageMeta({
   title: "API reference",
   description:
-    "The Rexo.email REST API: base URL, API tokens and browser sessions, errors, pagination, rate limits, and every endpoint for organisations, domains, mailboxes, aliases, shared mailboxes, delegates, groups, administrators, tokens, the queue and the audit log.",
+    "The Rexo.email REST API: base URL, API tokens and browser sessions, errors, pagination, rate limits, and every endpoint for organisations, domains, mailboxes, aliases, shared mailboxes, the message trace, delegates, groups, administrators, tokens, the queue and the audit log.",
   path: "/docs/api",
 });
 
@@ -292,6 +292,47 @@ curl -X POST https://mail.example.org/api/v1/shared-mailboxes/<id>/members \\
       { method: "DELETE", path: "/queue/{id}", who: OWNER, does: "Remove a message. It will not be delivered and the sender is not told.", returns: "{ ok: true }" },
     ],
     example: { label: "See what is waiting", code: `curl https://mail.example.org/api/v1/queue \\
+  -H "Authorization: Bearer $REXO_TOKEN"` },
+  },
+  {
+    id: "delivery",
+    title: "Message trace",
+    intro: "What the mail server did with each message, per recipient: delivered, delayed or bounced, with every attempt. Results arrive a few seconds after the mail server acts and are kept for the number of days in the delivery settings (30 to start with). Server owners see every message; organisation and domain administrators see messages sent from their domains and mail from outside to them. Read receipts are not included: only the sender sees those, in webmail.",
+    object: {
+      name: "Message",
+      fields: [
+        ["id", "uuid", ""],
+        ["queueId", "string", "The mail server's queue id, as in the Mail queue"],
+        ["messageId", "string | null", "The Message-ID header without angle brackets"],
+        ["sender", "string", "Envelope sender; empty for bounce notices"],
+        ["login", "string | null", "The mailbox that signed in to send it; null for mail from other servers"],
+        ["organizationId", "uuid | null", ""],
+        ["domainId", "uuid | null", ""],
+        ["firstAt", "date-time", ""],
+        ["lastAt", "date-time", "Time of the latest result"],
+        ["recipients", "array", "[{ address, origAddress, state, at, reason, local }]. state is delivered, deferred or bounced (the latest result); reason is one plain sentence; origAddress is the address used when an alias led here; local is true for a mailbox on this server. The single-message endpoint adds events: [{ id, status, at, dsn, detail, relay, reason }] per recipient, oldest first, where status is the mail server's own word (sent, deferred, bounced or expired) and detail what the receiving server said"],
+      ],
+    },
+    endpoints: [
+      {
+        method: "GET", path: "/delivery/messages", who: ANY, does: "Search messages, newest first.",
+        query: [
+          ...PAGING,
+          ["sender", "string", "Part of the sender address"],
+          ["recipient", "string", "Part of a recipient address (or of the alias it was sent to)"],
+          ["messageId", "string", "The exact Message-ID, with or without angle brackets"],
+          ["queueId", "string", "The exact queue id"],
+          ["from", "date-time", "Messages with a result at or after"],
+          ["to", "date-time", "Messages first seen at or before"],
+          ["organizationId", "uuid", "Only this organisation"],
+        ],
+        returns: "A page of messages.",
+      },
+      { method: "GET", path: "/delivery/messages/{id}", who: ANY, does: "One message with every result for every recipient.", returns: "The message, with events. 404 for a message outside the caller's organisations." },
+      { method: "GET", path: "/delivery/settings", who: ANY, does: "How long results are kept, and whether webmail offers the opt-in “opened” signal.", returns: "{ retentionDays, readSignalAllowed }" },
+      { method: "PATCH", path: "/delivery/settings", who: OWNER, does: "Change them.", body: [["retentionDays", "integer", "1 to 365"], ["readSignalAllowed", "boolean", ""]], returns: "{ retentionDays, readSignalAllowed }" },
+    ],
+    example: { label: "What happened to one message", code: `curl "https://mail.example.org/api/v1/delivery/messages?messageId=%3Cabc123%40example.org%3E" \\
   -H "Authorization: Bearer $REXO_TOKEN"` },
   },
   {

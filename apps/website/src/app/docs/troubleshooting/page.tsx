@@ -130,6 +130,34 @@ sudo rexo doctor              # check the whole server`}</Code>
         ]}
       />
 
+      <H2 id="delivery-reasons">Reading delivery reasons</H2>
+      <P>
+        When a sent message shows Delayed or Bounced, in webmail&apos;s Sent folder or in the admin panel&apos;s Message
+        trace, Rexo gives a plain reason and, under Details, the receiving server&apos;s own words. The words usually
+        include a three-part code: a first digit of 4 means &quot;try again later&quot; (Rexo keeps trying for up to
+        five days), 5 means &quot;refused for good&quot;. The common ones:
+      </P>
+      <List
+        items={[
+          <><strong>5.1.1, &quot;User unknown&quot;, &quot;Recipient address rejected&quot;</strong>: the address does not exist. Check it for a typo and send again.</>,
+          <><strong>&quot;Host or domain name not found&quot;</strong>: the part after the @ has no mail server. Usually a typo in the domain.</>,
+          <><strong>4.4.1, &quot;Connection timed out&quot;</strong>: their server did not answer. If it happens for every outside address, your provider may block port 25 (see <A href="#port-25">above</A>); otherwise it is their side and Rexo keeps trying.</>,
+          <><strong>4.7.1 with &quot;try again later&quot; or &quot;greylisted&quot;</strong>: their server holds back mail from senders it has not seen before. It clears by itself within minutes to an hour.</>,
+          <><strong>5.2.2, &quot;Mailbox full&quot;, &quot;over quota&quot;</strong>: the recipient has to make room. Nothing to fix on your side.</>,
+          <><strong>5.7.1 with &quot;blocked&quot;, &quot;listed&quot; or a blocklist name such as Spamhaus</strong>: your server&apos;s address is on a blocklist. Check it on the blocklist&apos;s website, follow its removal steps, and see <A href="#spam">Mail goes to spam</A>.</>,
+          <><strong>5.7.x mentioning SPF, DKIM or DMARC</strong>: their server could not confirm the message came from your domain. Open the domain&apos;s DNS records tab in the admin panel; every record should say Correct.</>,
+          <><strong>5.3.4 or 5.2.3, &quot;message too large&quot;</strong>: their server takes smaller messages. Send fewer or smaller attachments, or a link.</>,
+          <><strong>&quot;Gave up&quot; (expired)</strong>: Rexo tried for five days without success. The sender also gets a notice by email with the last reason.</>,
+        ]}
+      />
+      <P>
+        &quot;Delivered to their server&quot; means the recipient&apos;s server accepted the message. If the person
+        still cannot find it, it is usually in their spam folder. If no result shows at all after a minute, check that
+        the Postfix service is healthy (<Mono>sudo rexo status</Mono>) and look for lines starting{" "}
+        <Mono>delivery-agent:</Mono> in <Mono>sudo rexo logs postfix</Mono>; the mail itself still goes out while results
+        cannot be recorded, and they are filled in once the problem is fixed.
+      </P>
+
       <H2 id="mailbox-full">A mailbox is full</H2>
       <P>
         When a mailbox reaches its space limit, new mail for it is refused with &quot;Mailbox is full&quot;, and the

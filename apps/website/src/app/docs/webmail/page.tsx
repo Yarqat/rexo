@@ -50,6 +50,46 @@ export default function Webmail() {
       />
       <P>New mail is checked every minute, and the browser tab shows the unread count. There are no push notifications.</P>
 
+      <H2 id="delivery-status">Delivery and read status</H2>
+      <P>
+        In <strong>Sent</strong>, each message shows a small mark: delivered, delayed, not delivered to someone, or a
+        read receipt received. Open the message to see every recipient on its own line:
+      </P>
+      <Table
+        head={["Status", "What it means"]}
+        rows={[
+          ["Sent", "The server has the message and has not tried to deliver it yet, or the result is not in yet. This normally changes within seconds."],
+          ["Delivered to their server", "The recipient's mail server accepted the message, at the time shown. What it does next (inbox or spam folder) is up to that server."],
+          ["Delivered", "The recipient has a mailbox on this server and the message is in it."],
+          ["Delayed", "Their server could not take it yet. The reason is given in plain words, and Rexo keeps trying by itself for up to five days. Details shows the server's own words."],
+          ["Bounced", "Their server refused the message, or Rexo gave up after five days. The reason says what to fix, such as a mistyped address. You also get a notice by email."],
+          ["Read", "The recipient sent a read receipt, at the time shown."],
+        ]}
+      />
+      <P>
+        Delivery results come from the mail server itself, so they cover mail sent from phone and desktop apps too, and
+        each mailbox only ever sees its own messages. They are kept for 30 days unless the server owner changes that.
+      </P>
+      <H3 id="read-receipts">Read receipts</H3>
+      <List
+        items={[
+          <>When writing, press the envelope with a tick at the bottom of the window and choose <strong>Ask for a read receipt</strong>. The recipient&apos;s mail app may ask them first, and many never send one, so no receipt does not mean unread.</>,
+          <>When a message you received asks for a receipt, a note above it offers <strong>Send receipt</strong> or <strong>Don&apos;t send</strong>. Nothing is ever sent unless you press Send receipt, and you are not asked again for that message.</>,
+          "Receipts that arrive are matched to the message you sent and shown as Read. They are looked for in your Inbox; a receipt a filter moved elsewhere is not found.",
+        ]}
+      />
+      <H3 id="opened-signal">Tell me when it is opened (approximate)</H3>
+      <P>
+        Also in that menu, for formatted (rich text) messages, unless the server owner has switched it off. It adds a tiny
+        invisible image to the message, and the first time the recipient&apos;s mail app loads it, the message shows
+        &quot;Opened&quot; with the time. It is off unless you tick it, for each message.
+      </P>
+      <Callout title="Treat it as a rough guide">
+        Many mail apps block images until the reader allows them, so a message can be read without ever showing as
+        opened. Others load every image on their own as soon as the message arrives, so it can show as opened when
+        nobody has looked. Webmail itself blocks such images in mail you receive, until you choose Load images.
+      </Callout>
+
       <H3 id="not-yet">Not in webmail yet</H3>
       <P>
         Changing your own password, contact suggestions, storage usage, filters and

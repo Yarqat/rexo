@@ -138,7 +138,7 @@ export const az: { letter: string; items: Feature[] }[] = [
     letter: "R",
     items: [
       { name: "Roles", body: "Server owner, organisation admin, domain admin, help desk and auditor. Admin rights do not include reading mail.", phase: "v1" },
-      { name: "Read and delivery status", body: "Each sent message shows sent, delivered and read. Delivered is exact; read is a best guess, since many mail apps block the signal.", phase: "v2" },
+      { name: "Read and delivery status", body: "Each sent message shows delivered, delayed or bounced for every recipient, with the reason in plain words. Read receipts when the recipient sends one, and an opt-in opened signal that is clearly marked as a best guess.", phase: "v1" },
       { name: "Restore", body: "Rebuild a whole server on a clean VPS, or bring back one mailbox, with a preview of conflicts first.", phase: "v1" },
     ],
   },
@@ -239,7 +239,7 @@ export const faqs: { q: string; a: string }[] = [
   },
   {
     q: "What does the read status actually tell me?",
-    a: "Sent means your server accepted the message. Delivered means the recipient's server accepted it, which is exact. Read depends on the recipient's mail app loading a small image or returning a receipt, and many apps block that, so treat it as a hint and not proof.",
+    a: "Sent means your server accepted the message. Delivered means the recipient's server accepted it, which is exact; delayed and bounced messages say why in plain words. Read appears when the recipient chooses to return a read receipt or, only if you switched it on for that message, when their mail app loads a small image. Many apps block both, so treat read as a hint and not proof.",
   },
   {
     q: "Can administrators read users' mail?",
