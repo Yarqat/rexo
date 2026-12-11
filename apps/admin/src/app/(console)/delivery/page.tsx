@@ -4,6 +4,7 @@ import Link from "next/link";
 import { MailSearch, X } from "lucide-react";
 import { useId, useState } from "react";
 import { DeliverySettingsCard, RecipientStateBadge } from "@/components/delivery/trace-parts";
+import { trackingLine } from "@/lib/tracking";
 import { useMe } from "@/components/auth";
 import { useScope } from "@/components/shell";
 import { DeniedState, EmptyState } from "@/components/states";
@@ -98,6 +99,7 @@ export default function DeliveryTracePage() {
               {message.sender || "Bounce notice (no sender)"}
             </Link>
             <p className="max-w-[70vw] truncate text-[0.8125rem] text-muted sm:max-w-xs">to {recipientsLine(message)}</p>
+            {message.tracking ? <p className="max-w-[70vw] truncate text-xs text-muted sm:max-w-xs">{trackingLine(message.tracking)}</p> : null}
             <div className="mt-1.5 flex flex-wrap items-center gap-2 md:hidden">
               {top ? <RecipientStateBadge recipient={top} /> : null}
               <span className="nums text-xs text-muted">{formatDateTime(message.lastAt)}</span>

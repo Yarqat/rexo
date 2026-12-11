@@ -262,8 +262,10 @@ export default function AdminPanel() {
       <List
         items={[
           "Server owners see every message. Organisation administrators see messages sent from their organisation's domains, and mail from outside to them. Domain administrators see the same for their domains.",
-          "Read receipts and the opened signal are not shown here: only the person who sent the message sees those, in webmail.",
-          "Server owners set how long results are kept (30 days to start with) and whether webmail offers \u201cTell me when it is opened\u201d, at the bottom of the page.",
+          "Read receipts are not shown here: only the person who sent the message sees those, in webmail.",
+          "When the sender chose to track a message, its row and its page show the totals: how often it was opened, from how many different places, and how many link clicks. The timeline of opens and clicks is only shown to the sender, in webmail.",
+          "Server owners set how long results are kept (30 days to start with), at the bottom of the page. Tracking is deleted at the same time.",
+          "Server owners also choose whether webmail offers tracking, with two switches: one for opens and one for link clicks. With a switch off, new messages are sent without it, and opens or clicks of earlier messages are no longer counted; links in earlier messages keep working.",
         ]}
       />
 

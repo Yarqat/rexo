@@ -674,6 +674,16 @@ export interface TraceMessageSummary {
   firstAt: string;
   lastAt: string;
   recipients: TraceRecipientSummary[];
+  /** tracking: counts when the sender tracked opens or clicks; null otherwise. */
+  tracking: TraceTracking | null;
+}
+
+/** tracking: opens and link clicks of a message whose sender chose to track it. */
+export interface TraceTracking {
+  opens: number;
+  /** Opens from different networks. */
+  uniqueOpens: number;
+  clicks: number;
 }
 
 export interface TraceMessage extends Omit<TraceMessageSummary, "recipients"> {
@@ -697,8 +707,10 @@ export interface TraceParams extends ListParams {
 export interface DeliverySettings {
   /** Days delivery results are kept (1 to 365). */
   retentionDays: number;
-  /** Whether webmail offers "Tell me when it is opened". */
+  /** Whether webmail offers open tracking ("Tell me when it is opened"). */
   readSignalAllowed: boolean;
+  /** tracking: whether webmail offers link-click tracking. */
+  clickTrackingAllowed: boolean;
 }
 
 export type DeliverySettingsInput = Partial<DeliverySettings>;

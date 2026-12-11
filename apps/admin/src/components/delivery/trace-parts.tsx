@@ -55,7 +55,7 @@ export function Timeline({ events }: { events: DeliveryEvent[] }) {
   );
 }
 
-/** Owner only: how long results are kept and whether webmail offers the "opened" signal. */
+/** Owner only: how long results are kept and which kinds of tracking webmail offers. */
 export function DeliverySettingsCard() {
   const me = useMe();
   const owner = isOwner(me.roles);
@@ -68,10 +68,11 @@ function SettingsForm({ initial, onSaved }: { initial: DeliverySettings; onSaved
   const toast = useToast();
   const [days, setDays] = useState(String(initial.retentionDays));
   const [signal, setSignal] = useState(initial.readSignalAllowed);
-  const save = useAction((input: { retentionDays: number; readSignalAllowed: boolean }) => api.delivery.updateSettings(input));
+  const [clicks, setClicks] = useState(initial.clickTrackingAllowed);
+  const save = useAction((input: { retentionDays: number; readSignalAllowed: boolean; clickTrackingAllowed: boolean }) => api.delivery.updateSettings(input));
   const parsed = Number(days);
   const daysError = Number.isInteger(parsed) && parsed >= 1 && parsed <= 365 ? undefined : "Enter a number of days from 1 to 365.";
-  const changed = parsed !== initial.retentionDays || signal !== initial.readSignalAllowed;
+  const changed = parsed !== initial.retentionDays || signal !== initial.readSignalAllowed || clicks !== initial.clickTrackingAllowed;
 
   return (
     <Card className="mt-6">
@@ -81,14 +82,14 @@ function SettingsForm({ initial, onSaved }: { initial: DeliverySettings; onSaved
         onSubmit={async (event) => {
           event.preventDefault();
           if (daysError) return;
-          const result = await save.run({ retentionDays: parsed, readSignalAllowed: signal });
+          const result = await save.run({ retentionDays: parsed, readSignalAllowed: signal, clickTrackingAllowed: clicks });
           if (result.ok) {
             toast("Delivery status settings saved.");
             onSaved();
           }
         }}
       >
-        <FormError error={save.error} known={["retentionDays", "readSignalAllowed"]} />
+        <FormError error={save.error} known={["retentionDays", "readSignalAllowed", "clickTrackingAllowed"]} />
         <TextField
           label="Keep delivery results for"
           suffix="days"
@@ -96,14 +97,20 @@ function SettingsForm({ initial, onSaved }: { initial: DeliverySettings; onSaved
           value={days}
           onChange={setDays}
           error={daysError ?? save.error?.fields.retentionDays}
-          hint="Older results, read receipts and opened signals are deleted automatically."
+          hint="Older results, read receipts and tracking of opens and clicks are deleted automatically."
           className="max-w-xs"
         />
         <Switch
-          label="Offer “Tell me when it is opened” in webmail"
-          description="An opt-in choice when writing a message. It adds a tiny image to the message; many mail apps block it, so it is only a rough guide. Read receipts are not affected."
+          label="Let people track when their messages are opened"
+          description="An opt-in choice for each message in webmail, off unless ticked. It adds a tiny image to the message; many mail apps block it or fetch it on their own, so it is only a rough guide. Read receipts are not affected."
           checked={signal}
           onChange={setSignal}
+        />
+        <Switch
+          label="Let people track clicks on links in their messages"
+          description="An opt-in choice for each message in webmail, off unless ticked. Links in the copy that is sent go through this server first, which counts the click and then opens the page. Switched off, new messages are sent unchanged and clicks on earlier ones are no longer counted; the links keep working."
+          checked={clicks}
+          onChange={setClicks}
         />
         <div>
           <Button type="submit" icon={Settings2} busy={save.busy} disabled={!changed || Boolean(daysError)}>

@@ -3,6 +3,7 @@
 import { useParams } from "next/navigation";
 import { MailSearch } from "lucide-react";
 import { RecipientStateBadge, Timeline } from "@/components/delivery/trace-parts";
+import { trackingLine } from "@/lib/tracking";
 import { useScope } from "@/components/shell";
 import { DetailView } from "@/components/states";
 import { Card, CardHeader, CopyButton, DefinitionList, PageHeader } from "@/components/ui";
@@ -41,6 +42,8 @@ export default function TraceMessagePage() {
                 { term: "First seen", value: formatDateTime(message.firstAt) },
                 { term: "Last update", value: formatDateTime(message.lastAt) },
                 ...(message.organizationId ? [{ term: "Organisation", value: orgName(message.organizationId) ?? "Another organisation" }] : []),
+                // tracking: only for messages whose sender chose to track them.
+                ...(message.tracking ? [{ term: "Tracking", value: trackingLine(message.tracking) }] : []),
               ]}
             />
           </Card>

@@ -18,8 +18,8 @@ import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApi, type Api } from "../../src/lib/api";
 import { ApiError, createHttp } from "../../src/lib/api/client";
-import type { Admin, Alias, Domain, GroupDetail, Mailbox, Organization, SharedMailboxDetail } from "../../src/lib/api/types";
-import { QUEUE_AGENT_TOKEN, startStack } from "./stack.mjs";
+import type { Admin, Alias, Domain, GroupDetail, Mailbox, Organization, SharedMailboxDetail, TraceMessageSummary } from "../../src/lib/api/types";
+import { INTERNAL_TOKEN, QUEUE_AGENT_TOKEN, startStack } from "./stack.mjs";
 
 type Stack = Awaited<ReturnType<typeof startStack>>;
 
@@ -1400,7 +1400,7 @@ describe("admin panel client against the real API", () => {
 
   // --- delivery ---
   describe("message trace", () => {
-    const TRACE_MESSAGE = ["id", "queueId", "messageId", "sender", "login", "organizationId", "domainId", "firstAt", "lastAt", "recipients"];
+    const TRACE_MESSAGE = ["id", "queueId", "messageId", "sender", "login", "organizationId", "domainId", "firstAt", "lastAt", "recipients", "tracking"];
     const TRACE_RECIPIENT = ["address", "origAddress", "state", "at", "reason", "local"];
     const DELIVERY_EVENT = ["id", "status", "at", "dsn", "detail", "relay", "reason"];
 
@@ -1431,6 +1431,7 @@ describe("admin panel client against the real API", () => {
       for (const recipient of summary.recipients) expectShape(recipient, TRACE_RECIPIENT);
       expect(summary).toMatchObject({ messageId: "contract-1@example.org", sender: mailbox.address, organizationId: firstOrg.id, domainId: domain.id });
       expect(summary.firstAt).toMatch(ISO);
+      expect(summary.tracking).toBeNull();
       expect(summary.recipients.map((r) => [r.address, r.state])).toEqual([
         ["buyer@example.net", "delivered"],
         ["nobody@example.net", "bounced"],
@@ -1459,12 +1460,48 @@ describe("admin panel client against the real API", () => {
 
     it("reads and changes the server-wide delivery settings", async () => {
       const settings = await owner.api.delivery.settings();
-      expectShape(settings, ["retentionDays", "readSignalAllowed"]);
-      expect(settings).toEqual({ retentionDays: 30, readSignalAllowed: true });
-      expect(await owner.api.delivery.updateSettings({ retentionDays: 14, readSignalAllowed: false })).toEqual({ retentionDays: 14, readSignalAllowed: false });
+      expectShape(settings, ["retentionDays", "readSignalAllowed", "clickTrackingAllowed"]);
+      expect(settings).toEqual({ retentionDays: 30, readSignalAllowed: true, clickTrackingAllowed: true });
+      expect(await owner.api.delivery.updateSettings({ retentionDays: 14, readSignalAllowed: false, clickTrackingAllowed: false })).toEqual({
+        retentionDays: 14,
+        readSignalAllowed: false,
+        clickTrackingAllowed: false,
+      });
       const bad = await failure(owner.api.delivery.updateSettings({ retentionDays: 0 }));
       expect(bad.fields.retentionDays).toMatch(/\S/);
-      expect(await owner.api.delivery.updateSettings({ retentionDays: 30, readSignalAllowed: true })).toEqual(settings);
+      expect(await owner.api.delivery.updateSettings({ retentionDays: 30, readSignalAllowed: true, clickTrackingAllowed: true })).toEqual(settings);
+    });
+
+    // tracking
+    it("shows open and click counts on the trace of a message its sender tracked", async () => {
+      const asMailbox = { "Content-Type": "application/json", "X-Rexo-Internal-Token": INTERNAL_TOKEN, "X-Rexo-Mailbox": mailbox.address };
+      const registered = await fetch(`${stack.apiUrl}/internal/tracking/messages`, {
+        method: "POST",
+        headers: asMailbox,
+        body: JSON.stringify({ messageId: "<contract-tracked@example.org>", opens: true, clicks: true, links: ["https://example.net/offer"] }),
+      });
+      expect(registered.status).toBe(201);
+      const { openUrl, links } = (await registered.json()) as { openUrl: string; links: string[] };
+      // Caddy passes /t/... on to the API as /api/v1/t/...
+      const pixel = await fetch(`${stack.apiUrl}${new URL(openUrl).pathname}`);
+      expect(pixel.headers.get("content-type")).toBe("image/gif");
+      const click = await fetch(`${stack.apiUrl}${new URL(links[0]).pathname}`, { redirect: "manual" });
+      expect(click.status).toBe(302);
+      expect(click.headers.get("location")).toBe("https://example.net/offer");
+      const res = await ingest([
+        { key: "f".repeat(64), queueId: "7C0FFEE456", messageId: "contract-tracked@example.org", sender: mailbox.address, login: mailbox.address, recipient: "buyer@example.net", status: "sent", dsn: "2.0.0", detail: "250 2.0.0 OK", relay: "mx.example.net[203.0.113.25]:25" },
+      ]);
+      expect(res.status).toBe(200);
+      // Opens and clicks are recorded in the background.
+      let tracking: TraceMessageSummary["tracking"] = null;
+      for (let i = 0; i < 50 && !(tracking?.opens === 1 && tracking.clicks === 1); i++) {
+        if (i > 0) await new Promise((resolve) => setTimeout(resolve, 100));
+        tracking = (await owner.api.delivery.messages({ queueId: "7C0FFEE456" })).items[0]?.tracking ?? null;
+      }
+      expectShape(tracking, ["opens", "uniqueOpens", "clicks"]);
+      expect(tracking).toEqual({ opens: 1, uniqueOpens: 1, clicks: 1 });
+      const list = await owner.api.delivery.messages({ queueId: "7C0FFEE456" });
+      expect((await owner.api.delivery.message(list.items[0].id)).tracking).toEqual({ opens: 1, uniqueOpens: 1, clicks: 1 });
     });
   });
 

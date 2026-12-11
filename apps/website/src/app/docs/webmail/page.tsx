@@ -90,16 +90,30 @@ export default function Webmail() {
           "Receipts that arrive are matched to the message you sent and shown as Read. They are looked for in your Inbox; a receipt a filter moved elsewhere is not found.",
         ]}
       />
-      <H3 id="opened-signal">Tell me when it is opened (approximate)</H3>
+      <H3 id="opened-signal">Tracking opens and link clicks (approximate)</H3>
       <P>
-        Also in that menu, for formatted (rich text) messages, unless the server owner has switched it off. It adds a tiny
-        invisible image to the message, and the first time the recipient&apos;s mail app loads it, the message shows
-        &quot;Opened&quot; with the time. It is off unless you tick it, for each message.
+        Also in that menu, for formatted (rich text) messages: <strong>Track</strong> lets you see when a message you
+        send is opened, when its links are clicked, or both. It is off unless you tick it, for each message. You can
+        make it start ticked in <strong>Settings</strong>. If the server owner has switched either kind off, it is not
+        offered.
       </P>
+      <List
+        items={[
+          "Opens: a tiny invisible image is added to the message. Each time the recipient's mail app loads it counts as an open.",
+          "Link clicks: each web link in the message goes through this server first, which counts the click and then opens the page straight away. Email, phone and unsubscribe links are never changed, and at most 200 links per message are tracked.",
+          "Only the copy that is sent is changed. The copy in your Sent folder keeps the original links and has no image.",
+          "Your Sent list shows how often each tracked message was opened and its links clicked. Open the message for its Tracking panel: a timeline, each link with its clicks, and the kind of app used (computer, phone, web mail).",
+          "Only you see the tracking of messages you sent. Other people in your organisation, including administrators, see at most the totals in the message trace.",
+          "No one's address or device details are kept: only the time, a rough kind of app, and a scrambled code for their network, used to count how many different places opened it. Tracking is deleted with the delivery results, after 30 days unless the server owner changes that.",
+        ]}
+      />
       <Callout title="Treat it as a rough guide">
         Many mail apps block images until the reader allows them, so a message can be read without ever showing as
-        opened. Others load every image on their own as soon as the message arrives, so it can show as opened when
-        nobody has looked. Webmail itself blocks such images in mail you receive, until you choose Load images.
+        opened. Others load every image on their own as soon as the message arrives, and some mail services check
+        links before the reader sees them, so a message can show as opened or clicked when nobody has looked. Opens and
+        clicks that look like this (within 30 seconds of delivery, or from a known image service) are marked
+        &quot;may be automatic&quot;. Webmail itself blocks such images in mail you receive, until you choose Load
+        images.
       </Callout>
 
       <H3 id="not-yet">Not in webmail yet</H3>

@@ -34,6 +34,8 @@ export const BOOTSTRAP_TOKEN = "contract-bootstrap-token-0123456789";
 export const HOSTNAME = "mail.example.org";
 export const PUBLIC_IP = "203.0.113.25";
 export const QUEUE_AGENT_TOKEN = "contract-queue-agent-token";
+/** tracking: lets the contract tests act as webmail to register a tracked message. */
+export const INTERNAL_TOKEN = "contract-internal-token-0123456789abcdef";
 
 /** Where the API's source lives. Override with REXO_API_DIR to test another checkout. */
 export function apiDir() {
@@ -444,6 +446,8 @@ export async function startStack(options = {}) {
         // the held-mail domain list goes to the temp directory.
         REXO_MAILOPS_AGENT_URL: "http://127.0.0.1:1",
         REXO_MAILOPS_DIR: path.join(root, "mail-ops"),
+        // tracking: webmail's internal token, so a test can register a tracked message.
+        REXO_INTERNAL_TOKEN: INTERNAL_TOKEN,
         ...(options.env ?? {}),
       },
     });
