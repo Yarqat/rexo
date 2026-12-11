@@ -1,5 +1,6 @@
 import type { ComposePayload, OutboxItem, OutboxState } from "@/lib/shared/types";
 import { deriveKey, open, randomToken, seal } from "../crypto";
+import { HttpError } from "../errors";
 import { KEY_PREFIX, redis } from "../redis";
 
 /**
@@ -81,6 +82,14 @@ function parseStatus(raw: string | null): Status | null {
   }
 }
 
+// KEYS: key.  ARGV: seconds.  Sets an expiry, but never shortens a longer one (a message sent later shares the list with undo send).
+const EXPIRE_AT_LEAST = `
+local ttl = redis.call('TTL', KEYS[1])
+if ttl == -2 then return 0 end
+if ttl == -1 or ttl < tonumber(ARGV[1]) then return redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+return 0
+`;
+
 export async function scheduleSend(session: { address: string; password: string }, payload: ComposePayload, delaySeconds: number, now = Date.now()): Promise<OutboxItem> {
   const id = randomToken(16);
   const sendAt = now + delaySeconds * 1000;
@@ -94,9 +103,60 @@ export async function scheduleSend(session: { address: string; password: string 
     .set(jobKey(id), sealed, "EX", ttl)
     .set(statusKey(id), JSON.stringify(status), "EX", ttl)
     .sadd(mineKey(session.address), id)
-    .expire(mineKey(session.address), ttl)
+    .eval(EXPIRE_AT_LEAST, 1, mineKey(session.address), String(ttl))
     .zadd(DUE, sendAt, id)
     .exec();
+  return toItem(id, status);
+}
+
+/* ------------------------------ Send later ------------------------------- */
+
+/** How many messages one mailbox may have waiting to be sent later. */
+export const MAX_SCHEDULED = 100;
+export const SEND_LATER_MIN_MS = 60 * 1000;
+export const SEND_LATER_MAX_MS = 365 * 24 * 60 * 60 * 1000;
+
+const laterKey = (address: string) => `${KEY_PREFIX}outbox:later:${address.toLowerCase()}`;
+
+// KEYS: later, due.  ARGV: id, sendAt, max, ttl.
+// Forgets entries that are no longer waiting (sent, sending or cancelled), checks the limit,
+// and makes the message due, all in one step so parallel requests cannot pass the limit.
+const SCHEDULE_LATER = `
+for _, m in ipairs(redis.call('ZRANGE', KEYS[1], 0, -1)) do
+  if not redis.call('ZSCORE', KEYS[2], m) then redis.call('ZREM', KEYS[1], m) end
+end
+if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[3]) then return 0 end
+redis.call('ZADD', KEYS[1], ARGV[2], ARGV[1])
+redis.call('ZADD', KEYS[2], ARGV[2], ARGV[1])
+local ttl = redis.call('TTL', KEYS[1])
+if ttl < tonumber(ARGV[4]) then redis.call('EXPIRE', KEYS[1], ARGV[4]) end
+return 1
+`;
+
+/**
+ * Sends a message at a chosen time, through the same machinery as undo send:
+ * held sealed in Redis, listed in the outbox, cancelled the same way, and
+ * sent by whichever worker claims it when it is due.
+ */
+export async function scheduleAt(session: { address: string; password: string }, payload: ComposePayload, sendAt: number, now = Date.now()): Promise<OutboxItem> {
+  const id = randomToken(16);
+  const job: OutboxJob = { id, address: session.address, password: session.password, payload, createdAt: now, sendAt };
+  const status: Status = { owner: session.address.toLowerCase(), state: "scheduled", sendAt, at: now, ...summaryOf(payload) };
+  const ttl = KEEP_SECONDS + Math.ceil((sendAt - now) / 1000);
+  const sealed = seal(jobSealKey(id), Buffer.from(JSON.stringify(job), "utf8"), jobKey(id));
+  // As for undo send, everything is written before the message becomes due.
+  await redis()
+    .multi()
+    .set(jobKey(id), sealed, "EX", ttl)
+    .set(statusKey(id), JSON.stringify(status), "EX", ttl)
+    .sadd(mineKey(session.address), id)
+    .eval(EXPIRE_AT_LEAST, 1, mineKey(session.address), String(ttl))
+    .exec();
+  const added = Number(await redis().eval(SCHEDULE_LATER, 2, laterKey(session.address), DUE, id, String(sendAt), String(MAX_SCHEDULED), String(ttl)));
+  if (added !== 1) {
+    await redis().multi().del(jobKey(id), statusKey(id)).srem(mineKey(session.address), id).exec();
+    throw new HttpError(409, "too_many_scheduled", `You can have at most ${MAX_SCHEDULED} messages waiting to be sent later. Cancel one first.`);
+  }
   return toItem(id, status);
 }
 

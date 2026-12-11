@@ -1,9 +1,9 @@
-import { DEFAULT_UNDO_SEND_DELAY, type ComposePayload, type OutboxItem, type RestoredCompose } from "@/lib/shared/types";
+import { DEFAULT_UNDO_SEND_DELAY, type ComposePayload, type OutboxItem } from "@/lib/shared/types";
 import { HttpError } from "@/lib/server/errors";
 import { authed, json, readJson } from "@/lib/server/http";
 import { buildOutgoing } from "@/lib/server/outgoing";
-import { restoredCompose, saveHeldAsDraft } from "@/lib/server/outbox/restore";
-import { cancelSend, dismiss, forgetJob, isOutboxId, keepAsFailed, listOutbox, reopenFailed, scheduleSend, sendNow } from "@/lib/server/outbox/store";
+import { cancelHeld } from "@/lib/server/outbox/restore";
+import { dismiss, isOutboxId, listOutbox, scheduleSend, sendNow } from "@/lib/server/outbox/store";
 import { loadSettings } from "@/lib/server/settings";
 
 /** Held, sending, failed and just-sent messages, so a reloaded page can show them again. */
@@ -36,30 +36,7 @@ function readId(value: unknown): string {
 export const DELETE = authed(async ({ request, session, imap }) => {
   const body = await readJson<{ id?: unknown; keep?: unknown }>(request);
   const id = readId(body.id);
-  const cancelled = await cancelSend(session.address, id);
-  let job = cancelled.cancelled ? cancelled.job : null;
-  if (!cancelled.cancelled) {
-    if (cancelled.state === "failed") job = await reopenFailed(session.address, id);
-    else if (cancelled.state === "sending" || cancelled.state === "sent") {
-      throw new HttpError(409, "already_sent", "Too late: the message has already been sent.");
-    }
-  }
-  if (!job) throw new HttpError(404, "not_found", "That message is no longer waiting to be sent.");
-
-  if (body.keep === "draft") {
-    try {
-      await saveHeldAsDraft(imap, job);
-    } catch {
-      // It will not be sent, and must not be lost either: keep it in the list so it can be opened later.
-      await keepAsFailed(session.address, id, "Sending was cancelled, but the message could not be saved to Drafts. Open it from here.");
-      throw new HttpError(503, "draft_not_saved", "Sending was cancelled, but the message could not be saved to Drafts. It is kept in the list at the bottom of the screen; open it from there.");
-    }
-    await forgetJob(session.address, id);
-    return json({ ok: true, savedToDrafts: true });
-  }
-  const restored: RestoredCompose = await restoredCompose(job);
-  await forgetJob(session.address, id);
-  return json({ ok: true, restored });
+  return json(await cancelHeld(imap, session.address, id, body.keep === "draft" ? "draft" : null));
 });
 
 /** `send-now` skips the rest of the wait; `dismiss` forgets a finished message once its result was seen. */

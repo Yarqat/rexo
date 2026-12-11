@@ -1,6 +1,7 @@
 import type { ImapFlow } from "imapflow";
 import type { ComposePayload } from "@/lib/shared/types";
 import { sendMessage, type BuiltMessage } from "../compose";
+import { loadCredential } from "../background-credential";
 import { refreshContactIndex } from "../contacts/index";
 import { HttpError } from "../errors";
 import { addFlags, appendMessage, deleteMessages, folderForRole, withImap } from "../imap";
@@ -62,9 +63,19 @@ export interface Delivery {
   finish(job: OutboxJob, built: BuiltMessage): Promise<boolean>;
 }
 
+/**
+ * The password to send a held message with: the one it was held with, or a
+ * newer one webmail has seen since (a message sent later may wait for months,
+ * and the password may change or the session's app credential be withdrawn).
+ */
+export async function passwordFor(job: Pick<OutboxJob, "address" | "password" | "createdAt">): Promise<string> {
+  const newer = await loadCredential(job.address).catch(() => null);
+  return newer && newer.updatedAt > job.createdAt ? newer.password : job.password;
+}
+
 /** IMAP for a held message uses its own pool slot, since the browser session may have ended. */
-function jobImap(job: OutboxJob): ImapRunner {
-  return (fn) => withImap({ id: `outbox:${job.address.toLowerCase()}`, address: job.address, password: job.password }, fn);
+function jobImap(job: OutboxJob, password: string): ImapRunner {
+  return (fn) => withImap({ id: `outbox:${job.address.toLowerCase()}`, address: job.address, password }, fn);
 }
 
 export const mailDelivery: Delivery = {
@@ -72,11 +83,11 @@ export const mailDelivery: Delivery = {
     const settings = await loadSettings(job.address);
     // The From address is checked again now: access may have been taken away during the wait.
     const built = await buildOutgoing(job.address, settings, job.payload);
-    await sendMessage({ address: job.address, password: job.password }, built);
+    await sendMessage({ address: job.address, password: await passwordFor(job) }, built);
     return built;
   },
   async finish(job, built) {
-    return finishSent(jobImap(job), job.address, job.payload, built).catch(() => false);
+    return finishSent(jobImap(job, await passwordFor(job)), job.address, job.payload, built).catch(() => false);
   },
 };
 

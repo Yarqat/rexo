@@ -9,7 +9,8 @@ import { HttpError } from "./errors";
 /**
  * Attachments wait here between being picked in the compose window and the
  * message being sent or saved. Files are private to the server process, tied
- * to one mailbox, and removed after a day.
+ * to one mailbox, and removed after a day, unless a message to be sent
+ * later needs them until then (pinUpload).
  */
 
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -19,6 +20,12 @@ let lastSweep = 0;
 interface Meta extends UploadInfo {
   owner: string;
   createdAt: number;
+  /** Kept until then for a message that is sent later (ms since 1970). */
+  keepUntil?: number;
+}
+
+function isFresh(meta: Pick<Meta, "createdAt" | "keepUntil">, now: number): boolean {
+  return now - meta.createdAt < MAX_AGE_MS || (typeof meta.keepUntil === "number" && now < meta.keepUntil);
 }
 
 async function dir(): Promise<string> {
@@ -50,7 +57,12 @@ async function sweep(d: string): Promise<void> {
   for (const name of await fs.readdir(d).catch(() => [] as string[])) {
     const file = path.join(d, name);
     const stat = await fs.stat(file).catch(() => null);
-    if (stat && now - stat.mtimeMs > MAX_AGE_MS) await fs.rm(file, { force: true });
+    if (!stat || now - stat.mtimeMs <= MAX_AGE_MS) continue;
+    // A pinned upload stays as long as its metadata says.
+    const id = name.replace(/\.(bin|json)$/, "");
+    const meta = ID_PATTERN.test(id) ? await fs.readFile(path.join(d, `${id}.json`), "utf8").then((t) => JSON.parse(t) as Meta).catch(() => null) : null;
+    if (meta && isFresh(meta, now)) continue;
+    await fs.rm(file, { force: true });
   }
 }
 
@@ -111,7 +123,7 @@ async function readMeta(owner: string, id: string): Promise<Meta | null> {
   try {
     const meta = JSON.parse(await fs.readFile(path.join(uploadDir(), `${id}.json`), "utf8")) as Meta;
     // Another mailbox's upload is treated exactly like one that does not exist.
-    return meta.owner === owner && Date.now() - meta.createdAt < MAX_AGE_MS ? meta : null;
+    return meta.owner === owner && isFresh(meta, Date.now()) ? meta : null;
   } catch {
     return null;
   }
@@ -136,4 +148,13 @@ export async function deleteUpload(owner: string, id: string): Promise<void> {
   if (!(await readMeta(owner, id))) return;
   const d = uploadDir();
   await Promise.all([fs.rm(path.join(d, `${id}.bin`), { force: true }), fs.rm(path.join(d, `${id}.json`), { force: true })]);
+}
+
+/** Keeps an upload until `until` (a message sent later needs it then). Never shortens an earlier pin. */
+export async function pinUpload(owner: string, id: string, until: number): Promise<boolean> {
+  const meta = await readMeta(owner, id);
+  if (!meta) return false;
+  if ((meta.keepUntil ?? 0) >= until) return true;
+  await writeMeta(uploadDir(), { ...meta, keepUntil: until });
+  return true;
 }
