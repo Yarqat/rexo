@@ -264,6 +264,8 @@ services:
       milter: {}
       # mail-ops: MX and sender-domain lookups through the local resolver.
       dns: {}
+      # mail-rules: private link to PostSRSd (sender rewriting for forwarded mail).
+      srs: {}
     # mail-ops: see the unbound service.
     dns:
       - ${REXO_RESOLVER_NET:-10.201.53}.53
@@ -277,6 +279,9 @@ services:
       dovecot:
         condition: service_started
       rspamd:
+        condition: service_started
+      # mail-rules: only forwarded mail and returned forwards need it.
+      postsrsd:
         condition: service_started
     mem_limit: 256m
     healthcheck:
@@ -517,6 +522,36 @@ services:
       start_period: 10s
     logging: *logging
 
+  # --- mail-rules ---
+  # Sender rewriting (SRS) for mail forwarded to other servers. Postfix asks
+  # it over a socketmap on 10003; it is on rexo_srs only, which nothing else
+  # shares, and needs no internet access.
+  postsrsd:
+    build:
+      context: ./postsrsd
+    restart: unless-stopped
+    cap_drop: [NET_RAW]
+    init: true
+    environment:
+      REXO_HOSTNAME: ${REXO_HOSTNAME:?Set REXO_HOSTNAME in /opt/rexo/.env}
+      REXO_SRS_SECRET: ${REXO_SRS_SECRET:?Set REXO_SRS_SECRET in /opt/rexo/.env}
+    networks: [srs]
+    mem_limit: 64m
+    healthcheck:
+      # A real lookup that PostSRSd answers without writing a log line: an
+      # ordinary address is "NOTFOUND" as an SRS address. The query is a
+      # netstring: length, colon, text, comma.
+      test:
+        - CMD
+        - bash
+        - -c
+        - "exec 3<>/dev/tcp/127.0.0.1/10003; q='reverse check@rexo-health.invalid'; printf '%s:%s,' \"$${#q}\" \"$$q\" >&3; IFS= read -r -t 3 -d , reply <&3; [[ $$reply == *:NOTFOUND* ]]"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *logging
+
 networks:
   rexo:
     name: rexo_internal
@@ -567,6 +602,11 @@ networks:
         - subnet: ${REXO_RESOLVER_NET:-10.201.53}.0/24
           ip_range: ${REXO_RESOLVER_NET:-10.201.53}.128/25
           gateway: ${REXO_RESOLVER_NET:-10.201.53}.1
+  # mail-rules: Postfix and PostSRSd only.
+  srs:
+    name: rexo_srs
+    driver: bridge
+    internal: true
 
 volumes:
   pgdata:

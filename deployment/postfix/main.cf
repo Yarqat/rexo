@@ -239,10 +239,52 @@ transport_maps = regexp:/etc/postfix/rexo-mailops/transport.regexp
 # names exactly the address the report was sent to.
 rexo-reports_destination_recipient_limit = 1
 
-# Outbound relay (smarthost), server-wide or per sending domain. The map is
-# written by the mail-ops agent from what the administrator set in the admin
-# panel; it picks the rexo-relay or rexo-relay-tls transport (master.cf),
-# which carry the TLS and sign-in settings, and the relay host. Only mail
-# leaving the server is affected; mail for hosted domains is still
-# delivered to Dovecot directly. An empty map means no relay.
-sender_dependent_default_transport_maps = regexp:/var/lib/rexo/mail-ops/relay/transport.regexp
+# Outbound relay (smarthost), server-wide or per sending domain. The map
+# (/var/lib/rexo/mail-ops/relay/transport.regexp) is written by the mail-ops
+# agent from what the administrator set in the admin panel; it picks the
+# rexo-relay or rexo-relay-tls transport (master.cf), which carry the TLS and
+# sign-in settings, and the relay host. Only mail leaving the server is
+# affected; mail for hosted domains is still delivered to Dovecot directly.
+# An empty map means no relay. It is the second table of
+# sender_dependent_default_transport_maps, set once in the mail-rules block
+# below together with sender rewriting for forwarded mail.
+
+# --- mail-rules -------------------------------------------------------------
+#
+# Forwarding to other servers with sender rewriting (SRS, the postsrsd
+# service), plus the path Dovecot uses for automatic replies (master.cf).
+#
+# 1. Mail whose sender is NOT on a hosted domain can only be leaving this
+#    server because an alias or a filter forwards it. Such mail goes to the
+#    srsfwd transport instead of straight out. It comes back in through the
+#    127.0.0.1:10027 listener, whose cleanup asks PostSRSd for a sender on
+#    this server's own name (SRS0=...@$myhostname), so the receiving server's
+#    SPF check passes. Copies for mailboxes on this server never take that
+#    path and keep the real sender. Mail from hosted domains is untouched.
+#    The entrypoint writes srs-forward.cf; it never sends this server's own
+#    name there again, so rewritten mail cannot loop.
+#
+#    This parameter takes one value, shared with mail-ops' outbound relay.
+#    Postfix asks the tables in order and uses the first answer:
+#      a. srs-forward.cf: a sender outside the hosted domains (a forward) goes
+#         to srsfwd first, so it gets its SRS sender before anything else;
+#      b. the relay map: everything else, including that same forward when it
+#         comes back from srsfwd with SRS0=...@$myhostname (which (a) never
+#         answers for), goes through the configured relay, or straight out
+#         when no relay is set.
+#    So a forwarded message is rewritten first and then leaves through the
+#    relay, and the relay never sees an unrewritten outside sender.
+sender_dependent_default_transport_maps =
+    pgsql:/etc/postfix/pgsql/srs-forward.cf,
+    regexp:/var/lib/rexo/mail-ops/relay/transport.regexp
+#
+# 2. A forward that bounces comes back to SRS0=...@$myhostname. That name is
+#    accepted as an alias domain (srs-domain.cf, unless it is also a hosted
+#    mail domain), and the address is turned back into the original sender.
+#    Only addresses that look like SRS addresses on this server's name are
+#    sent to PostSRSd (srs-reverse.regexp), so ordinary incoming mail does
+#    not depend on it. PostSRSd checks the signature, so made-up SRS
+#    addresses are refused as unknown users and cannot be used to relay.
+virtual_alias_domains = pgsql:/etc/postfix/pgsql/srs-domain.cf
+recipient_canonical_maps = pipemap:{regexp:/etc/postfix/srs-reverse.regexp, socketmap:inet:postsrsd:10003:reverse}
+recipient_canonical_classes = envelope_recipient, header_recipient

@@ -77,7 +77,7 @@ Usage: rexo <command> [options]
   uninstall              Remove Rexo; mail and data are kept unless --purge-data is given
   help                   Show this help
 
-Services: postgres redis api admin webmail postfix dovecot rspamd clamav caddy radicale
+Services: postgres redis api admin webmail postfix dovecot rspamd clamav caddy radicale unbound postsrsd
 
 Documentation: https://docs.rexo.email
 USAGE

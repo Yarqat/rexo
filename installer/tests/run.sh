@@ -514,7 +514,7 @@ test_env_generation() {
     [[ "$value" =~ ^[0-9a-f]+$ ]] || fail "$key is not hex"
   done
   # Every secret is different from every other one.
-  assert_eq "$(for key in $ENV_SECRET_KEYS; do env_get "$WORK/env1" "$key"; echo; done | sort -u | wc -l | tr -d ' ')" 11 "secrets are unique"
+  assert_eq "$(for key in $ENV_SECRET_KEYS; do env_get "$WORK/env1" "$key"; echo; done | sort -u | wc -l | tr -d ' ')" 12 "secrets are unique"
 }
 
 test_env_idempotent() {
@@ -1709,6 +1709,23 @@ test_env_keeps_optional_resolver_setting() {
   assert_contains "$out" "REXO_RESOLVER_NET=10.123.45"
   out="$(render_env "$WORK/none" mail.example.org v2 "" 0)"
   assert_not_contains "$out" "REXO_RESOLVER_NET" "never generated"
+}
+
+# Several features add to Postfix's configuration. Postfix keeps only the
+# last line for a parameter set twice, which would silently switch one
+# feature off, and the order of a list decides which table answers first.
+test_postfix_config_sets_each_parameter_once() {
+  local postfix_dir="$INSTALLER_DIR/../deployment/postfix" dups services
+  dups="$(grep -E '^[a-z_-]+ *=' "$postfix_dir/main.cf" | cut -d= -f1 | sed 's/ *$//' | sort | uniq -d)"
+  assert_eq "$dups" "" "main.cf sets no parameter twice"
+  services="$(grep -E '^[^#[:space:]]' "$postfix_dir/master.cf" | awk '{print $1 "/" $2}' | sort | uniq -d)"
+  assert_eq "$services" "" "master.cf defines no service twice"
+  # Forwarded mail gets its SRS sender (mail-rules) before the outbound relay
+  # map (mail-ops) is asked, so the relay never sends an unrewritten sender.
+  local value
+  # The parameter's line and its indented continuation lines, joined.
+  value="$(awk '/^[a-z]/{p=($1=="sender_dependent_default_transport_maps")} /^#/{next} p' "$postfix_dir/main.cf" | tr '\n' ' ' | tr -s ' ')"
+  assert_contains "$value" "pgsql:/etc/postfix/pgsql/srs-forward.cf, regexp:/var/lib/rexo/mail-ops/relay/transport.regexp"
 }
 
 # ---------------------------------------------------------------------------

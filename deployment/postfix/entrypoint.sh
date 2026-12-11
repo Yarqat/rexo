@@ -84,6 +84,36 @@ chown root:root "$mailops"/relay/*
 chmod 600 "$mailops"/relay/*
 install -d -o rexo-reports -g rexo-reports -m 700 "$mailops/reports" "$mailops/reports/new" "$mailops/reports/tmp"
 
+# --- mail-rules: forwarding with sender rewriting (see main.cf) ----------------
+
+srs_host="${REXO_HOSTNAME,,}"
+(
+  umask 027
+  # A row means "send through srsfwd": the sender is not on a hosted domain,
+  # so the mail is being forwarded. Looked up with the full sender and with
+  # "@domain"; %d is empty for the null sender, which gets no row. This
+  # server's own name is excluded: mail that already has an SRS sender goes
+  # straight out, so it cannot loop.
+  write_map srs-forward "SELECT 'srsfwd:[127.0.0.1]:10027' WHERE '%d' <> '${srs_host}' AND NOT EXISTS (SELECT 1 FROM mail_domains WHERE domain = '%d')"
+  # The server's own name receives returned forwards, unless it is also a
+  # hosted mail domain (Postfix refuses a name that is both).
+  write_map srs-domain "SELECT '%s' WHERE '%s' = '${srs_host}' AND NOT EXISTS (SELECT 1 FROM mail_domains WHERE domain = '%s')"
+)
+chown root:postfix "$pgsql_dir"/srs-*.cf
+
+# Only SRS addresses on this server's name are looked up in PostSRSd. The
+# host name has passed the check above, so escaping the dots is enough.
+printf '%s\n' \
+  "# Written by the container entrypoint at start. Do not edit." \
+  "/^(SRS[01][-+=].+@${srs_host//./\\.})\$/ \${1}" \
+  > /etc/postfix/srs-reverse.regexp
+# Forwarded mail that Rspamd marked as spam is not passed on to other servers.
+printf '%s\n' \
+  "# Written by the container entrypoint at start. Do not edit." \
+  "/^X-Spam:[[:space:]]*Yes/ DISCARD marked as spam, not forwarded" \
+  > /etc/postfix/srs-header-checks
+chmod 644 /etc/postfix/srs-reverse.regexp /etc/postfix/srs-header-checks
+
 # --- Host name ----------------------------------------------------------------
 
 postconf -e "myhostname = ${REXO_HOSTNAME}"

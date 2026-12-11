@@ -122,3 +122,56 @@ rspamd_config:register_symbol({
     return true
   end,
 })
+
+-- --- mail-rules ---------------------------------------------------------------
+--
+-- Automatic replies (Sieve vacation) from Dovecot arrive on Postfix's private
+-- listener, which only Dovecot can reach and which tells Rspamd its daemon
+-- name is "rexo-sieve" (master.cf, milter_macro_daemon_name). Dovecot sends
+-- them from the person's own address (sieve_vacation_send_from_recipient),
+-- taken from the delivery and not from the script. A reply whose From is that
+-- same address is treated as sent by that person, so dkim_signing signs it
+-- with their domain's key and the per-mailbox sending limit counts it.
+-- Anything else from Dovecot (a filter forwarding a message, a notification)
+-- is not signed, so forwarded mail keeps its original signature. It is also
+-- not scored again: it was checked when it arrived, and checking it a second
+-- time from Dovecot's private address would fail SPF for every sender and
+-- could refuse or delay the forward.
+
+local lua_util = require "lua_util"
+
+rspamd_config:register_symbol({
+  name = 'REXO_SIEVE_REPLY',
+  type = 'prefilter',
+  group = 'rexo',
+  score = 0.0,
+  -- Before the sending limit and the From check, which look at the user.
+  priority = lua_util.symbols_priorities.top,
+  description = 'Automatic reply from Dovecot, signed as its owner',
+  callback = function(task)
+    local daemon = task:get_request_header('MTA-Name')
+    if not daemon or tostring(daemon) ~= 'rexo-sieve' then
+      return false
+    end
+    if task:get_user() then
+      return false
+    end
+
+    local auto = task:get_header('Auto-Submitted')
+    local smtp_from = task:get_from('smtp')
+    local mime_from = task:get_from('mime')
+    local envelope_addr = smtp_from and smtp_from[1] and lower(smtp_from[1].addr) or nil
+
+    local is_reply = auto and lower(auto):match('^%s*auto%-replied')
+      and envelope_addr and envelope_addr ~= ''
+      and mime_from and #mime_from == 1 and lower(mime_from[1].addr) == envelope_addr
+
+    if not is_reply then
+      task:set_pre_result('no action', 'Sent on by a filter; checked when it arrived', 'rexo')
+      return true
+    end
+
+    task:set_user(envelope_addr)
+    return true
+  end,
+})
