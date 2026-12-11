@@ -43,24 +43,41 @@ export type PasskeyOptions = Record<string, unknown>;
  * Finds out whether `password` lets `address` into webmail, and how.
  * Returns null for a wrong password (and for anything the API cannot vouch
  * for). Throws only when the mail server itself cannot check sign-ins.
+ *
+ * Dovecot also accepts app passwords, which are meant for mail apps only.
+ * Webmail can add app passwords and passkeys, so a leaked app password must
+ * not open it: when the API is there, it has to confirm that the password
+ * Dovecot accepted is the mailbox's own.
  */
 export async function checkPassword(address: string, password: string): Promise<SignInMode | null> {
-  if (await verifyCredentials(address, password)) return "imap";
-  // Without the internal API there is no other way in, and no way to tell a
-  // wrong password from one that only works in webmail.
-  if (!internalApiToken()) return null;
+  const imapAccepted = await verifyCredentials(address, password);
+  // Without the internal API there are no app passwords, so Dovecot's answer
+  // is the whole answer.
+  if (!internalApiToken()) return imapAccepted ? "imap" : null;
+  let result: { valid?: unknown; requireAppPasswords?: unknown };
   try {
-    const result = await internalApi<{ valid?: unknown; requireAppPasswords?: unknown }>(address, "/identity/password-check", {
+    result = await internalApi<{ valid?: unknown; requireAppPasswords?: unknown }>(address, "/identity/password-check", {
       body: { password },
     });
-    return result?.valid === true && result.requireAppPasswords === true ? "minted" : null;
   } catch (err) {
     // A throttled check must not turn into "wrong password" silently: say so.
     if (err instanceof InternalApiError && err.status === 429) throw err;
+    // Dovecot took the password but the API cannot say whether it is the
+    // mailbox's own or an app password: stop rather than guess.
+    if (imapAccepted && !(err instanceof InternalApiError && err.upstreamCode === "mailbox_unavailable")) {
+      throw new HttpError(
+        503,
+        "sign_in_unavailable",
+        "Your password could not be checked right now. Try again in a moment; if it continues, tell your administrator.",
+      );
+    }
     // Unknown mailbox (403 mailbox_unavailable), API away, anything else:
     // the same answer as a wrong password, so nothing about the mailbox leaks.
     return null;
   }
+  if (result?.valid !== true) return null;
+  if (imapAccepted) return "imap";
+  return result.requireAppPasswords === true ? "minted" : null;
 }
 
 /* --------------------------------- Passkeys -------------------------------- */

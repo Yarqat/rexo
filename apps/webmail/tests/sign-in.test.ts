@@ -192,8 +192,25 @@ describe("signing in", () => {
     const session = await loadSession(sessionId());
     expect(session).toMatchObject({ address: ADDRESS, password: PASSWORD });
     expect(session?.credentialId).toBeUndefined();
-    // The password was right, so the API was never asked to check it.
-    expect(apiState.calls.map((c) => c.path)).toEqual(["/identity/passkeys/authentication-options"]);
+    // The API confirms it is the mailbox's own password, not an app password.
+    expect(apiState.calls.map((c) => c.path)).toEqual(["/identity/password-check", "/identity/passkeys/authentication-options"]);
+  });
+
+  it("refuses an app password, which Dovecot accepts for mail apps only", async () => {
+    imap.accepted.set(ADDRESS, "abcd-efgh-ijkl-mnop");
+    fakeApi();
+    const res = await login("abcd-efgh-ijkl-mnop");
+    expect(res.status).toBe(401);
+    expect(sessionId()).toBeUndefined();
+    expect(pendingId()).toBeUndefined();
+  });
+
+  it("stops when Dovecot takes a password the API cannot check", async () => {
+    imap.accepted.set(ADDRESS, PASSWORD);
+    fakeApi({ down: ["/identity/password-check"] });
+    const res = await login();
+    expect(res.status).toBe(503);
+    expect(sessionId()).toBeUndefined();
   });
 
   it("works without the internal API at all, as before", async () => {
