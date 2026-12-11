@@ -1,8 +1,8 @@
-/** Opens and link clicks of sent messages (opt-in per message), as the tracking routes return them. */
+/** Email tracking shapes shared by the /mailapi/tracking routes and the interface. */
 
 export type TrackingClient = "desktop" | "mobile" | "webmail" | "proxy" | "unknown";
 
-/** One message's counts, for the Sent list: `GET /mailapi/tracking?messageIds=`. */
+/** `GET /mailapi/tracking?messageIds=` items: one per tracked message, for the Sent list. */
 export interface TrackingSummary {
   messageId: string;
   opens: number;
@@ -11,23 +11,25 @@ export interface TrackingSummary {
   lastEventAt?: string;
 }
 
-export interface TrackingLink {
-  index: number;
-  url: string;
-  clicks: number;
-}
-
 export interface TrackingEvent {
   at: string;
   kind: "open" | "click";
+  /** The link's index, for clicks. */
   link?: number;
   client: TrackingClient;
+  /** Probably a machine: an image proxy, or right after delivery. */
   likelyAutomatic: boolean;
 }
 
-/** `GET /mailapi/tracking/:messageId`; events oldest first, at most the last 200. */
-export interface TrackingDetail extends TrackingSummary {
+/** `GET /mailapi/tracking/:messageId`. */
+export interface TrackingDetail {
+  messageId: string;
+  opens: number;
+  uniqueOpens: number;
+  clicks: number;
   firstOpenAt?: string;
-  links: TrackingLink[];
+  lastEventAt?: string;
+  links: Array<{ index: number; url: string; clicks: number }>;
+  /** At most the latest 200, oldest first. */
   events: TrackingEvent[];
 }

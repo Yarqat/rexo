@@ -54,10 +54,28 @@ export function validateSettings(input: unknown): Settings {
     }
   }
 
-  if (Object.keys(fields).length > 0 || !theme || !density || undoSendSeconds === undefined) {
+  // --- tracking: whether "Track" starts ticked; absent means both off.
+  const td = v.trackingDefault as Record<string, unknown> | null | undefined;
+  const trackingDefault =
+    td === undefined || td === null
+      ? undefined
+      : typeof td === "object" && typeof td.opens === "boolean" && typeof td.clicks === "boolean" && Object.keys(td).length === 2
+        ? { opens: td.opens, clicks: td.clicks }
+        : null;
+  if (trackingDefault === null) fields.trackingDefault = "Choose whether opens and clicks are tracked by default.";
+
+  if (Object.keys(fields).length > 0 || !theme || !density || undoSendSeconds === undefined || trackingDefault === null) {
     throw new HttpError(400, "invalid_settings", "Some settings could not be saved. Check the marked fields.", fields);
   }
-  return { displayName, signature, theme, density, undoSendSeconds, ...(trustedImageSenders ? { trustedImageSenders } : {}) };
+  return {
+    displayName,
+    signature,
+    theme,
+    density,
+    undoSendSeconds,
+    ...(trustedImageSenders ? { trustedImageSenders } : {}),
+    ...(trackingDefault ? { trackingDefault } : {}),
+  };
 }
 
 export async function loadSettings(address: string): Promise<Settings> {

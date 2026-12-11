@@ -233,6 +233,12 @@ export interface ComposeSanitizeOptions {
   imageSrc?: (uploadId: string) => string | null;
   /** For a saved draft: turns a `cid:` reference into the upload id its part was copied to. */
   resolveCid?: (contentId: string) => string | null;
+  /**
+   * tracking: a new address for the link at `position` (counting links with
+   * an allowed address, in document order, as `collectComposeLinks` does),
+   * or null to keep it. Used only for the copy that is sent.
+   */
+  linkHref?: (href: string, position: number) => string | null;
 }
 
 /**
@@ -241,6 +247,7 @@ export interface ComposeSanitizeOptions {
  * no style sheets, no ids or classes.
  */
 export function sanitizeComposeHtml(input: string, options: ComposeSanitizeOptions = {}): string {
+  let linkPosition = 0;
   return sanitizeHtml(input, {
     allowedTags: [...TEXT_TAGS, "img"],
     nonTextTags: DROP_WITH_CONTENT,
@@ -271,7 +278,10 @@ export function sanitizeComposeHtml(input: string, options: ComposeSanitizeOptio
         if (tagName === "a") {
           const href = safeLink(attribs.href);
           if (href) {
-            attribs.href = href;
+            const replaced = options.linkHref?.(href, linkPosition) ?? null;
+            linkPosition += 1;
+            // Only an absolute https address may replace a link.
+            attribs.href = replaced && /^https:\/\/[^\s"'<>]+$/.test(replaced) ? replaced : href;
             attribs.target = "_blank";
             attribs.rel = "noopener noreferrer";
           } else {
@@ -283,6 +293,43 @@ export function sanitizeComposeHtml(input: string, options: ComposeSanitizeOptio
       },
     },
   });
+}
+
+/** One link in compose HTML: its address as the sanitiser keeps it, and its text. */
+export interface ComposeLink {
+  href: string;
+  text: string;
+}
+
+/**
+ * tracking: the links of HTML that has already been through
+ * `sanitizeComposeHtml`, in the order (and with the positions) that its
+ * `linkHref` option sees them.
+ */
+export function collectComposeLinks(html: string): ComposeLink[] {
+  const links: ComposeLink[] = [];
+  const open: Array<ComposeLink | null> = [];
+  const parser = new Parser(
+    {
+      onopentag(name, attribs) {
+        if (name !== "a") return;
+        const href = safeLink(attribs.href);
+        const link = href ? { href, text: "" } : null;
+        if (link) links.push(link);
+        open.push(link);
+      },
+      ontext(text) {
+        for (const link of open) if (link && link.text.length < 1000) link.text += text;
+      },
+      onclosetag(name) {
+        if (name === "a") open.pop();
+      },
+    },
+    { decodeEntities: true },
+  );
+  parser.write(html);
+  parser.end();
+  return links;
 }
 
 /* --------------------------------- Text --------------------------------- */

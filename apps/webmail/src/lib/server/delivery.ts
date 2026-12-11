@@ -4,7 +4,6 @@ import type { ReadReceipt, ReceiptRequest } from "@/lib/shared/delivery";
 import { parseRecipients } from "./addresses";
 import { randomToken } from "./crypto";
 import { HttpError } from "./errors";
-import { internalApi, InternalApiError } from "./internal-api";
 import { readHeader } from "./mime";
 import { KEY_PREFIX, redis } from "./redis";
 
@@ -243,25 +242,6 @@ export async function prepareReceipt(client: ImapFlow, folder: string, uid: numb
   if (!to) throw new HttpError(400, "invalid_receipt_address", "The address the sender gave for the receipt is not valid, so none can be sent.");
   const mdn = buildMdn({ from: me, to, originalMessageId: cleanId(h.messageId), originalSubject: libmimeDecode(h.subject), originalDate: h.date, hostname });
   return { to, ...mdn };
-}
-
-/* ---------------------------- "Opened" signal ---------------------------- */
-
-/**
- * Registers the opt-in "opened" signal for a message about to be sent and
- * returns its image address. The person asked for it, so if it cannot be set
- * up the message is not sent without telling them.
- */
-export async function createReadSignal(address: string, messageId: string): Promise<string> {
-  try {
-    const result = await internalApi<{ url: string }>(address, "/delivery/read-signals", { body: { messageId } });
-    return result.url;
-  } catch (err) {
-    if (err instanceof InternalApiError && err.code === "read_signal_disabled") {
-      throw new HttpError(403, "read_signal_disabled", "Your administrator has switched off “Tell me when it is opened”. Untick it and send again.");
-    }
-    throw new HttpError(503, "read_signal_unavailable", "“Tell me when it is opened” cannot be set up right now. Untick it to send without it, or try again shortly.");
-  }
 }
 
 function libmimeDecode(value: string): string {

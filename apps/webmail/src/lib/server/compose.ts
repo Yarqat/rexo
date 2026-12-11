@@ -8,6 +8,7 @@ import { HttpError } from "./errors";
 import { htmlWithContentIds, loadInlineImages } from "./inline-images";
 import { htmlToText, sanitizeComposeHtml } from "./sanitize";
 import type { SendIdentity } from "./sharing";
+import type { Tracker } from "./tracking";
 import { readUpload } from "./uploads";
 
 export const DRAFT_HEADER = "X-Rexo-Draft";
@@ -49,6 +50,9 @@ export interface BuildOptions {
   readReceipt?: boolean;
   /** The "opened" signal's image address. Added to the copy that is sent only, never to the copy in Sent. */
   readSignalUrl?: string;
+  // --- tracking ---
+  /** Registers tracking and rewrites the links of the copy that is sent; the copy in Sent keeps the originals. */
+  tracker?: Tracker;
 }
 
 /** A new Message-ID on the sender's domain. */
@@ -119,6 +123,9 @@ export async function buildMessage(
   }
 
   const html = inline.length > 0 ? htmlWithContentIds(editorHtml, inline) : editorHtml;
+  // --- tracking: the copy that is sent gets its own HTML; pictures are pointed at their parts the same way.
+  const tracked = isHtml && !options.draft && options.tracker ? await options.tracker(editorHtml) : null;
+  const wireHtml = tracked ? (inline.length > 0 ? htmlWithContentIds(tracked.html, inline) : tracked.html) : html;
   const text = isHtml ? htmlToText(html) : String(payload.text ?? "").slice(0, 2_000_000);
 
   const identity = options.identity;
@@ -152,9 +159,10 @@ export async function buildMessage(
   if (draftHeader) headers[DRAFT_HEADER] = draftHeader;
   // The receipt goes to the signed-in mailbox itself, never to an address from the browser.
   if (options.readReceipt && !options.draft) headers["Disposition-Notification-To"] = `<${session.address}>`;
-  const signal = isHtml && !options.draft && options.readSignalUrl ? readSignalImage(options.readSignalUrl) : "";
+  const signalUrl = tracked?.pixelUrl ?? options.readSignalUrl;
+  const signal = isHtml && !options.draft && signalUrl ? readSignalImage(signalUrl) : "";
 
-  const compile = (keepBcc: boolean, withSignal = false) => {
+  const compile = (keepBcc: boolean, sentCopy = false) => {
     const composer = new MailComposer({
       from,
       sender,
@@ -167,7 +175,7 @@ export async function buildMessage(
       inReplyTo: inReplyTo ?? undefined,
       references: references.length > 0 ? references : undefined,
       text,
-      html: isHtml ? (withSignal ? `${html}${signal}` : html) : undefined,
+      html: isHtml ? (sentCopy ? `${wireHtml}${signal}` : html) : undefined,
       attachments: [
         ...attachments.map((a) => ({
           filename: a.info.filename,
@@ -196,7 +204,7 @@ export async function buildMessage(
     node.keepBcc = keepBcc;
     return node.build();
   };
-  const [stored, wire] = await Promise.all([compile(true), compile(false, signal !== "")]);
+  const [stored, wire] = await Promise.all([compile(true), compile(false, true)]);
 
   return {
     stored,

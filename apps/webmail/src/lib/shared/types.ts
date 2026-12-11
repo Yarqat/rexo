@@ -120,6 +120,8 @@ export interface Settings {
   /** Absent in settings saved before undo send existed; read as the default. */
   undoSendSeconds?: UndoSendDelay;
   trustedImageSenders?: string[];
+  // --- tracking ---
+  /** Whether "Track" starts ticked in compose. Absent means both off. */
   trackingDefault?: { opens: boolean; clicks: boolean };
 }
 
@@ -136,7 +138,9 @@ export interface SessionInfo {
   settings: Settings;
   mailApp: ServerInfo;
   maxAttachmentBytes: number;
-  trackingAllowed?: { opens: boolean; clicks: boolean };
+  // --- tracking ---
+  /** What the server owner allows; compose hides what is false. */
+  trackingAllowed: { opens: boolean; clicks: boolean };
 }
 
 /** The signed-in mailbox's storage use, from IMAP QUOTA. Absent when the server sets no limit. */
@@ -173,11 +177,17 @@ export interface ComposePayload {
   // --- delivery ---
   /** Ask for a read receipt. */
   readReceipt?: boolean;
-  /** Add the opt-in "opened" signal (formatted messages only). */
+  /** Add the opt-in "opened" signal (formatted messages only). Same as `trackOpens`. */
   readSignal?: boolean;
+  // --- send later and follow-ups (read by `POST /mailapi/send`, not stored in drafts) ---
+  /** ISO time, 1 minute to 1 year ahead: hold the message in the outbox until then. */
   sendAt?: string;
+  /** Remind the sender when nobody replies within this many days. */
   remindIfNoReplyDays?: 1 | 2 | 3 | 5 | 7 | 14;
+  // --- tracking ---
+  /** Track opens with the invisible image (formatted messages only). */
   trackOpens?: boolean;
+  /** Track link clicks by rewriting the links of the copy that is sent (formatted messages only). */
   trackClicks?: boolean;
 }
 
