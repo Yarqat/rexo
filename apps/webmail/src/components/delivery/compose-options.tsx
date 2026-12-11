@@ -9,9 +9,15 @@ import type { DeliveryOptions } from "@/lib/shared/delivery";
 export interface TrackingChoice {
   readReceipt: boolean;
   readSignal: boolean;
+  trackOpens: boolean;
+  trackClicks: boolean;
 }
 
-export const NO_TRACKING: TrackingChoice = { readReceipt: false, readSignal: false };
+export const NO_TRACKING: TrackingChoice = { readReceipt: false, readSignal: false, trackOpens: false, trackClicks: false };
+
+export function anyTracking(t: TrackingChoice): boolean {
+  return t.readReceipt || t.readSignal || t.trackOpens || t.trackClicks;
+}
 
 export function useDeliveryOptions(): DeliveryOptions | undefined {
   return useSWR<DeliveryOptions, ApiError>("/mailapi/delivery/options", fetcher, { revalidateOnFocus: false }).data;
@@ -27,14 +33,19 @@ export function ComposeTrackingOptions({
   onChange,
   format,
   options,
+  allowed,
 }: {
   value: TrackingChoice;
   onChange: (value: TrackingChoice) => void;
   format: "html" | "text";
   options: DeliveryOptions | undefined;
+  /** What the server allows; when present, opens and clicks replace the older "opened" signal. */
+  allowed?: { opens: boolean; clicks: boolean };
 }) {
   const receiptId = useId();
   const signalId = useId();
+  const opensId = useId();
+  const clicksId = useId();
   return (
     <fieldset className="grid gap-2 border-t border-line px-4 py-2.5 text-sm">
       <legend className="sr-only">Hear back about this message</legend>
@@ -45,7 +56,29 @@ export function ComposeTrackingOptions({
           <span className="block text-xs text-muted">Their mail app may ask them first, and many never send one.</span>
         </label>
       </div>
-      {options?.readSignalAllowed && (
+      {allowed && (allowed.opens || allowed.clicks) && (
+        <div className="grid gap-2">
+          {allowed.opens && (
+            <div className="flex items-start gap-2">
+              <input id={opensId} type="checkbox" className="mt-1 size-4 accent-[var(--brand)]" checked={value.trackOpens && format === "html"} disabled={format !== "html"} onChange={(e) => onChange({ ...value, trackOpens: e.target.checked })} />
+              <label htmlFor={opensId} className="min-w-0">
+                <span className="font-medium">Track opens</span>
+                {format !== "html" && <span className="block text-xs text-muted">Only for formatted messages. Switch to rich text to use it.</span>}
+              </label>
+            </div>
+          )}
+          {allowed.clicks && (
+            <div className="flex items-start gap-2">
+              <input id={clicksId} type="checkbox" className="mt-1 size-4 accent-[var(--brand)]" checked={value.trackClicks && format === "html"} disabled={format !== "html"} onChange={(e) => onChange({ ...value, trackClicks: e.target.checked })} />
+              <label htmlFor={clicksId} className="min-w-0">
+                <span className="font-medium">Track link clicks</span>
+              </label>
+            </div>
+          )}
+          <p className="text-xs text-muted">Recipients are not told. Only you see the results, and many mail apps block or fake opens, so treat them as a rough guide.</p>
+        </div>
+      )}
+      {!allowed && options?.readSignalAllowed && (
         <div className="flex items-start gap-2">
           <input
             id={signalId}

@@ -233,12 +233,64 @@ body {
 /* Everything above is the shared Rexo token block, copied unchanged from the
    website. What follows is specific to the mail app. */
 
-/* Destructive actions and error text. The shared tokens have no red of their own. */
+/* Destructive actions and error text. The owner's palette has no red:
+   problems are shown in the warm warning tone, and destructive buttons are dark. */
 :root {
-  --danger: #c62828;
+  --danger: #9a5600;
+  /* The mail area's own colour, used for stars, snooze and scheduled mail. */
+  --mail-accent: var(--sun);
+  /* The canvas the mail panels float on: the brand colour, barely there. */
+  --canvas: color-mix(in srgb, var(--brand) 5%, #f6f8fc);
+  --panel-radius: 20px;
+  --slate: #64748b;
+  /* Text tones for coloured pills, dark enough to read on their own tint. */
+  --brand-ink: #1546d0;
+  --violet-ink: #7a24c4;
+  --mint-ink: #00704f;
+  --sun-ink: #8a5a00;
+  --sky-ink: #0b62ab;
+  --pink-ink: #b8186a;
+  --orange-ink: #b8401a;
+  --slate-ink: #3f4a5c;
+  /* The highlighter behind search matches. */
+  --hl-mark: color-mix(in srgb, var(--hl) 80%, transparent);
+  --hl-ink: #0f1626;
 }
 [data-theme="dark"] {
-  --danger: #ff8a80;
+  --danger: #f0a93a;
+  --canvas: #070b14;
+  --slate: #94a3b8;
+  --brand-ink: #a9c1ff;
+  --violet-ink: #d6aaff;
+  --mint-ink: #6ee7c4;
+  --sun-ink: #ffd27a;
+  --sky-ink: #8fd0ff;
+  --pink-ink: #ff9bcb;
+  --orange-ink: #ffb08a;
+  --slate-ink: #cbd5e1;
+  /* The shared tokens make the highlighter cobalt in the dark; search matches keep the pen's yellow. */
+  --hl-mark: rgba(255, 216, 77, 0.88);
+  --hl-ink: #0f1626;
+}
+:root,
+[data-theme] {
+  --orange-tint: color-mix(in srgb, var(--orange) var(--tint), var(--bg));
+  --slate-tint: color-mix(in srgb, var(--slate) var(--tint), var(--bg));
+}
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-slate: var(--slate);
+  --color-orange-tint: var(--orange-tint);
+  --color-slate-tint: var(--slate-tint);
+  --color-brand-ink: var(--brand-ink);
+  --color-violet-ink: var(--violet-ink);
+  --color-mint-ink: var(--mint-ink);
+  --color-sun-ink: var(--sun-ink);
+  --color-sky-ink: var(--sky-ink);
+  --color-pink-ink: var(--pink-ink);
+  --color-orange-ink: var(--orange-ink);
+  --color-slate-ink: var(--slate-ink);
+  --color-danger: var(--danger);
 }
 
 /* The app fills the window and scrolls inside its panes, not as a page. */
@@ -320,9 +372,106 @@ dialog::backdrop {
   animation: rexo-pulse 1.4s ease-in-out infinite;
 }
 
+/* Search matches: a stroke of the brand highlighter. */
+mark.hl-match {
+  background: linear-gradient(transparent 12%, var(--hl-mark) 12% 92%, transparent 92%);
+  color: var(--hl-ink);
+  border-radius: 3px;
+  padding-inline: 1px;
+  margin-inline: -1px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+/* Floating mail panels. */
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--panel-radius);
+}
+
+/* Day headings stay at the top of the list while their mail scrolls past. */
+.day-heading {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+  backdrop-filter: saturate(1.4) blur(6px);
+}
+
+/* A row leaving the list after archive, delete, move or snooze. */
+@keyframes rexo-leave {
+  to {
+    opacity: 0;
+    transform: translateX(24px);
+  }
+}
+.row-leave {
+  animation: rexo-leave 0.18s ease-in forwards;
+  pointer-events: none;
+}
+
+/* Panels sliding in: compose, sheets, the palette. */
+@keyframes rexo-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+.slide-up {
+  animation: rexo-slide-up 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes rexo-fade {
+  from {
+    opacity: 0;
+  }
+}
+.fade-in {
+  animation: rexo-fade 0.16s ease-out;
+}
+
+/* The handle between the list and the reading pane. */
+.splitter {
+  position: relative;
+  touch-action: none;
+}
+.splitter::after {
+  content: "";
+  position: absolute;
+  border-radius: 999px;
+  background: var(--line-strong);
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.splitter[aria-orientation="vertical"]::after {
+  inset: 30% 2px;
+}
+.splitter[aria-orientation="horizontal"]::after {
+  inset: 2px 30%;
+}
+.splitter:hover::after,
+.splitter:focus-visible::after,
+.splitter[data-dragging]::after {
+  opacity: 1;
+  background: var(--brand);
+}
+
+/* A message row being dragged onto a folder or label. */
+.drop-target {
+  outline: 2px dashed var(--brand);
+  outline-offset: -2px;
+  background: var(--brand-tint) !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .rise,
-  .skeleton {
+  .skeleton,
+  .row-leave,
+  .slide-up,
+  .fade-in {
     animation: none;
+  }
+  .row-leave {
+    opacity: 0;
   }
 }

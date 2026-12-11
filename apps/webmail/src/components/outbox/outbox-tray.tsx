@@ -4,7 +4,13 @@ import { AlertTriangle, Loader2, Send, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import useSWR, { useSWRConfig } from "swr";
 import { api, fetcher, messageOf } from "@/lib/client/api";
+import { SCHEDULED_AFTER_MS } from "@/lib/client/mail-types";
 import type { OutboxItem, RestoredCompose } from "@/lib/shared/types";
+
+/** A message held for Send later, not for the few seconds of undo send. */
+export function isScheduledLater(item: OutboxItem, now = Date.now()): boolean {
+  return item.state === "scheduled" && item.sendAt - now > SCHEDULED_AFTER_MS;
+}
 import { cx, useToast } from "../ui";
 
 interface OutboxList {
@@ -21,7 +27,9 @@ export function useOutbox() {
   const { mutate: globalMutate } = useSWRConfig();
   const { data, mutate } = useSWR<OutboxList>("/mailapi/outbox", fetcher, {
     revalidateOnFocus: true,
-    refreshInterval: (latest) => (latest?.items.some((i) => i.state === "scheduled" || i.state === "sending") ? 1000 : 0),
+    // Every second while something is about to go; now and then while something waits for later.
+    refreshInterval: (latest) =>
+      latest?.items.some((i) => i.state === "sending" || (i.state === "scheduled" && !isScheduledLater(i))) ? 1000 : latest?.items.some((i) => i.state === "scheduled") ? 30_000 : 0,
   });
   const items = data?.items ?? [];
   const reported = useRef(new Set<string>());
@@ -97,8 +105,9 @@ export function OutboxTray({
   onOpenFailed: (item: OutboxItem) => void;
   onDismiss: (item: OutboxItem) => void;
 }) {
-  const shown = items.filter((i) => i.state === "scheduled" || i.state === "sending" || i.state === "failed");
   const [now, setNow] = useState(() => Date.now());
+  // Messages scheduled for later live in the Scheduled view, not in this countdown.
+  const shown = items.filter((i) => (i.state === "scheduled" && !isScheduledLater(i, now)) || i.state === "sending" || i.state === "failed");
   const counting = shown.some((i) => i.state === "scheduled");
 
   useEffect(() => {
@@ -109,7 +118,7 @@ export function OutboxTray({
 
   if (shown.length === 0) return null;
   return (
-    <section aria-label="Messages being sent" className="pointer-events-none fixed bottom-20 left-3 right-3 z-[55] grid justify-items-start gap-2 md:left-4 md:right-auto">
+    <section aria-label="Messages being sent" className="pointer-events-none fixed bottom-24 left-3 right-3 z-[55] grid justify-items-start gap-2 md:bottom-6 md:left-6 md:right-auto">
       {shown.map((item) => {
         const left = secondsLeft(item.sendAt, now);
         const what = item.subject ? `"${item.subject}"` : "Your message";

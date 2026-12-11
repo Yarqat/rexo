@@ -37,7 +37,7 @@ export function AreaSwitcher({ current, className }: { current: string; classNam
                 href={area.href}
                 aria-current={active ? "page" : undefined}
                 className={cx(
-                  "flex h-8 items-center justify-center gap-1 rounded-full px-2 text-[0.8rem] transition-colors",
+                  "flex h-8 items-center justify-center gap-1 rounded-full px-1.5 text-[0.78rem] transition-colors",
                   active ? "bg-surface font-semibold text-ink shadow-sm ring-1 ring-line" : "text-muted hover:bg-surface/70 hover:text-ink",
                 )}
               >

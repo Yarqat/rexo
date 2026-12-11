@@ -1,17 +1,22 @@
 "use client";
 
-import { Bold, ChevronDown, ChevronUp, ImagePlus, Italic, Link as LinkIcon, List, ListOrdered, Paperclip, RemoveFormatting, Send, TextQuote, Trash2, Type, Underline, X } from "lucide-react";
+import { BellRing, BookmarkPlus, Bold, ChevronDown, ChevronUp, ImagePlus, Italic, Link as LinkIcon, List, ListOrdered, Maximize2, MessageSquareText, Minimize2, Paperclip, RemoveFormatting, Send, Sparkles, TextQuote, Trash2, Type, Underline, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import useSWR from "swr";
 import { api, ApiError, fetcher, messageOf, uploadFile } from "@/lib/client/api";
 import { escapeHtml, fileSize, startDraft, textToHtml, type ComposeKind } from "@/lib/client/format";
+import { deleteReply, saveReply, useSavedReplies } from "@/lib/client/mail-api";
+import { REMIND_DAYS, type RemindDays } from "@/lib/client/mail-types";
+import { setPrefs, usePrefs } from "@/lib/client/prefs";
+import { whenLabel } from "@/lib/client/schedule";
 import { warmSuggestions } from "@/lib/client/suggest-sources";
 import { identityLabel, type Identity } from "@/lib/shared/sharing";
 import { DEFAULT_UNDO_SEND_DELAY, type ComposePayload, type DraftState, type MessageDetail, type OutboxItem, type RestoredCompose, type SessionInfo, type UploadInfo } from "@/lib/shared/types";
 import { useInlineImages } from "./compose-images/use-inline-images";
-import { ComposeTrackingOptions, NO_TRACKING, TrackingIcon, type TrackingChoice, useDeliveryOptions } from "./delivery/compose-options";
+import { anyTracking, ComposeTrackingOptions, NO_TRACKING, TrackingIcon, type TrackingChoice, useDeliveryOptions } from "./delivery/compose-options";
+import { SendLaterMenu } from "./reader-parts";
 import { RecipientInput } from "./recipients/recipient-input";
-import { Button, ConfirmDialog, cx, ErrorState, IconButton, InlineError, Spinner } from "./ui";
+import { Button, ConfirmDialog, cx, ErrorState, IconButton, InlineError, inputClass, Popover, Spinner } from "./ui";
 // --- AI drafting ---
 import { AiAssist, useAiStatus, useComposeAi } from "./ai/ai-assist";
 
@@ -26,9 +31,19 @@ export interface ComposeRequest {
   suggestedFrom?: string;
   /** A message whose sending was undone, reopened exactly as it was. */
   restore?: RestoredCompose;
+  /** Words typed in the quick reply, carried over into the full editor. */
+  text?: string;
 }
 
-export type ComposeResult = "sent" | "sent-not-saved" | "scheduled" | "saved" | "discarded" | "closed";
+/** `later` is a message scheduled with Send later; `scheduled` is the undo-send countdown. */
+export type ComposeResult = "sent" | "sent-not-saved" | "scheduled" | "later" | "saved" | "discarded" | "closed";
+
+/** Shown in compose when several mailboxes are signed in, so the right one is used. */
+export interface ComposeAccount {
+  address: string;
+  color: string;
+  many: boolean;
+}
 
 interface Fields {
   to: string;
@@ -60,19 +75,28 @@ const AUTOSAVE_MS = 2500;
 export function ComposeWindow({
   request,
   session,
+  account,
   onClose,
 }: {
   request: ComposeRequest;
   session: SessionInfo;
-  /** `scheduled` comes with the held message, for the undo-send countdown. */
-  onClose: (result: ComposeResult, scheduled?: OutboxItem) => void;
+  account?: ComposeAccount;
+  /** `scheduled` comes with the held message, for the undo-send countdown; `later` with the time it will go. */
+  onClose: (result: ComposeResult, scheduled?: OutboxItem, sendAt?: Date) => void;
 }) {
   const [fields, setFields] = useState<Fields | null>(null);
   const [loadError, setLoadError] = useState("");
   const [notice, setNotice] = useState("");
   const [uploads, setUploads] = useState<UploadItem[]>([]);
   const [showCopies, setShowCopies] = useState(false);
-  const [minimised, setMinimised] = useState(false);
+  const [mode, setMode] = useState<"docked" | "minimised" | "full">("docked");
+  const minimised = mode === "minimised";
+  const [remindDays, setRemindDays] = useState<RemindDays | 0>(0);
+  const remindRef = useRef<RemindDays | 0>(0);
+  useEffect(() => {
+    remindRef.current = remindDays;
+  });
+  const prefs = usePrefs();
   const [saveState, setSaveState] = useState<SaveState>({ status: "idle" });
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
@@ -89,9 +113,11 @@ export function ComposeWindow({
   const identities = useSWR<{ items: Identity[] }, ApiError>("/mailapi/sharing/identities", fetcher, { revalidateOnFocus: false, shouldRetryOnError: false });
   // delivery: read receipt and "opened" signal, both off until ticked.
   const deliveryOptions = useDeliveryOptions();
-  const [tracking, setTracking] = useState<TrackingChoice>(NO_TRACKING);
+  // Opens and clicks start from the mailbox's own default, which is off unless changed in settings.
+  const trackingStart: TrackingChoice = { ...NO_TRACKING, trackOpens: !!session.settings.trackingDefault?.opens && !!session.trackingAllowed?.opens, trackClicks: !!session.settings.trackingDefault?.clicks && !!session.trackingAllowed?.clicks };
+  const [tracking, setTracking] = useState<TrackingChoice>(trackingStart);
   const [trackingOpen, setTrackingOpen] = useState(false);
-  const trackingRef = useRef<TrackingChoice>(NO_TRACKING);
+  const trackingRef = useRef<TrackingChoice>(trackingStart);
   useEffect(() => {
     trackingRef.current = tracking;
   });
@@ -161,7 +187,13 @@ export function ComposeWindow({
             from: typeof payload.from === "string" ? payload.from : "",
           };
           // The read receipt choices go with the message, so undoing a send does not drop them.
-          const reopened = { readReceipt: payload.readReceipt === true, readSignal: payload.readSignal === true };
+          // The server does not keep the tracking ticks of a held message: they start again from the mailbox's default.
+          const reopened = {
+            readReceipt: payload.readReceipt === true,
+            readSignal: !session.trackingAllowed && payload.readSignal === true,
+            trackOpens: payload.trackOpens === true || trackingStart.trackOpens,
+            trackClicks: payload.trackClicks === true || trackingStart.trackClicks,
+          };
           trackingRef.current = reopened;
           setTracking(reopened);
           draft.current = payload.draft ?? null;
@@ -184,6 +216,15 @@ export function ComposeWindow({
           state = startDraft("new", session.address, session.settings.signature);
         }
         if (cancelled) return;
+        // Words typed in the quick reply go first, above the signature and the quoted message.
+        if (request.text?.trim() && !request.restore && !request.draft) {
+          state.html = `${request.text
+            .trim()
+            .split(/\n/)
+            .map((line) => `<div>${line ? escapeHtml(line) : "<br>"}</div>`)
+            .join("")}${state.html}`;
+          state.text = `${request.text.trim()}\n${state.text}`;
+        }
         html.current = state.html;
         images.register(state.inlineImages);
         setEditor0({ seed: 0, html: state.html });
@@ -193,7 +234,7 @@ export function ComposeWindow({
         setNotice(warning);
         setFields({ to: state.to, cc: state.cc, bcc: state.bcc, subject: state.subject, format: state.format, text: state.text, from: state.from ?? "" });
         // A reopened message exists nowhere else yet: treat it as unsaved so closing keeps it in Drafts.
-        if (request.restore) touch();
+        if (request.restore || request.text?.trim()) touch();
       } catch (err) {
         if (!cancelled) setLoadError(messageOf(err));
       }
@@ -240,6 +281,9 @@ export function ComposeWindow({
           : null,
       readReceipt: trackingRef.current.readReceipt,
       readSignal: trackingRef.current.readSignal && f.format === "html",
+      ...(trackingRef.current.trackOpens && f.format === "html" ? { trackOpens: true } : {}),
+      ...(trackingRef.current.trackClicks && f.format === "html" ? { trackClicks: true } : {}),
+      ...(remindRef.current ? { remindIfNoReplyDays: remindRef.current } : {}),
     };
   }, [request]);
 
@@ -405,7 +449,7 @@ export function ComposeWindow({
 
   /* --------------------------- Send, close, discard ------------------------ */
 
-  const send = async () => {
+  const send = async (sendAt?: Date) => {
     if (!fields || sending) return;
     setSendError("");
     if (uploads.some((u) => u.status === "uploading")) return setSendError("Wait for the attachments to finish uploading, then send.");
@@ -421,6 +465,13 @@ export function ComposeWindow({
     // Let a save that is already under way finish, so the draft it wrote is the one removed after sending.
     await chain.current;
     try {
+      // Send later: the server holds the message until then, like undo send but for longer.
+      if (sendAt) {
+        const result = await api<{ ok: boolean; scheduled?: OutboxItem }>("/mailapi/send", { method: "POST", body: { ...payload(), sendAt: sendAt.toISOString() } });
+        savedVersion.current = latest.current.version;
+        onClose("later", result.scheduled, sendAt);
+        return;
+      }
       // With undo send on, the server holds the message for a few seconds; otherwise it goes at once.
       if ((session.settings.undoSendSeconds ?? DEFAULT_UNDO_SEND_DELAY) > 0) {
         const item = await api<OutboxItem>("/mailapi/outbox", { method: "POST", body: payload() });
@@ -503,20 +554,28 @@ export function ComposeWindow({
         addFiles([...e.dataTransfer.files]);
       }}
       className={cx(
-        "rise fixed z-30 flex flex-col border-line bg-surface shadow-lift",
-        minimised
+        "slide-up fixed z-[45] flex flex-col border-line bg-surface shadow-lift",
+        mode === "minimised"
           ? "bottom-0 right-3 w-72 rounded-t-2xl border md:right-6"
-          : "inset-0 md:inset-auto md:bottom-0 md:right-6 md:h-[min(680px,calc(100dvh-4.5rem))] md:w-[600px] md:rounded-t-3xl md:border",
+          : mode === "full"
+            ? "inset-0 md:inset-x-[max(1.5rem,calc(50vw-32rem))] md:bottom-6 md:top-6 md:rounded-3xl md:border"
+            : "inset-0 md:inset-auto md:bottom-0 md:right-6 md:h-[min(700px,calc(100dvh-4rem))] md:w-[620px] md:rounded-t-3xl md:border",
       )}
     >
-      <header className="flex h-12 shrink-0 items-center gap-1 rounded-t-[inherit] bg-blush pl-4 pr-1.5">
+      <header className="flex h-12 shrink-0 items-center gap-1 rounded-t-[inherit] border-b border-line pl-4 pr-1.5">
+        {account?.many && <span aria-hidden className="size-2.5 shrink-0 rounded-full" style={{ background: account.color }} />}
         <h2 className="heading truncate text-sm">{fields?.subject.trim() || title}</h2>
-        <p className={cx("ml-2 mr-auto truncate text-xs", saveState.status === "error" ? "text-[var(--danger)]" : "text-muted")} aria-live="polite">
+        <p className={cx("ml-2 mr-auto truncate text-xs", saveState.status === "error" ? "text-danger" : "text-muted")} aria-live="polite">
           {saveLabel}
         </p>
-        <IconButton label={minimised ? "Expand" : "Minimise"} onClick={() => setMinimised((v) => !v)} className="max-md:hidden">
+        <IconButton label={minimised ? "Show the message" : "Minimise"} onClick={() => setMode((m) => (m === "minimised" ? "docked" : "minimised"))} className="max-md:hidden">
           {minimised ? <ChevronUp className="size-4" aria-hidden /> : <ChevronDown className="size-4" aria-hidden />}
         </IconButton>
+        {!minimised && (
+          <IconButton label={mode === "full" ? "Dock to the corner" : "Full screen"} onClick={() => setMode((m) => (m === "full" ? "docked" : "full"))} className="max-md:hidden">
+            {mode === "full" ? <Minimize2 className="size-4" aria-hidden /> : <Maximize2 className="size-4" aria-hidden />}
+          </IconButton>
+        )}
         <IconButton label="Save and close" shortcut="Esc" onClick={() => void close()}>
           <X className="size-4" aria-hidden />
         </IconButton>
@@ -537,6 +596,7 @@ export function ComposeWindow({
             error={fieldErrors.from}
             onChange={(from) => update({ from })}
             lineClass={lineClass}
+            account={account}
           />
           <div className={lineClass}>
             <label htmlFor="compose-to" className="w-12 shrink-0 text-sm text-muted">
@@ -714,7 +774,7 @@ export function ComposeWindow({
           </div>
 
           {/* --- AI drafting --- */}
-          {aiStatus && (
+          {aiStatus && prefs.aiOn && (
             <AiAssist
               status={aiStatus}
               bridge={aiBridge}
@@ -722,6 +782,17 @@ export function ComposeWindow({
               subject={fields.subject}
               original={request.original && request.kind !== "new" ? request.original : undefined}
             />
+          )}
+          {aiStatus && !prefs.aiOn && (
+            <p className="flex shrink-0 items-center gap-2 border-t border-line px-4 py-2 text-xs text-muted">
+              <Sparkles className="size-3.5" aria-hidden />
+              <span>
+                Writing assistant is off.{aiStatus.provider ? ` It runs on ${aiStatus.provider.label}${aiStatus.provider.selfHosted ? ", your organisation’s own server" : ""}.` : ""}
+              </span>
+              <button type="button" className="ml-auto shrink-0 whitespace-nowrap font-semibold text-ink hover:underline" onClick={() => setPrefs({ aiOn: true })}>
+                Turn on
+              </button>
+            </p>
           )}
 
           {(uploads.length > 0 || attachError) && (
@@ -741,7 +812,7 @@ export function ComposeWindow({
                           <span className="w-9 shrink-0 text-right text-xs tabular-nums text-muted">{Math.round(u.progress * 100)}%</span>
                         </span>
                       )}
-                      {u.status === "error" && <span className="block text-xs text-[var(--danger)]">{u.error}</span>}
+                      {u.status === "error" && <span className="block text-xs text-danger">{u.error}</span>}
                     </span>
                     <IconButton label={u.status === "uploading" ? `Cancel upload of ${u.name}` : `Remove ${u.name}`} onClick={() => removeUpload(u)} className="!size-7">
                       <X className="size-3.5" aria-hidden />
@@ -757,7 +828,25 @@ export function ComposeWindow({
             </div>
           )}
 
-          {trackingOpen && <ComposeTrackingOptions value={tracking} onChange={setTracking} format={fields.format} options={deliveryOptions} />}
+          {trackingOpen && (
+            <div className="shrink-0">
+              <ComposeTrackingOptions value={tracking} onChange={setTracking} format={fields.format} options={deliveryOptions} allowed={session.trackingAllowed} />
+              <div className="flex items-center gap-2 border-t border-line px-4 py-2.5 text-sm">
+                <BellRing className="size-4 shrink-0 text-muted" aria-hidden />
+                <label htmlFor="compose-remind" className="font-medium">
+                  Remind me if no reply
+                </label>
+                <select id="compose-remind" value={remindDays} onChange={(e) => setRemindDays(Number(e.target.value) as RemindDays | 0)} className="ml-auto h-8 rounded-lg border border-line-strong bg-surface px-2 text-sm">
+                  <option value={0}>Off</option>
+                  {REMIND_DAYS.map((d) => (
+                    <option key={d} value={d}>
+                      {d === 1 ? "After 1 day" : `After ${d} days`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+          )}
 
           {sendError && (
             <div className="shrink-0 border-t border-line px-4 py-2">
@@ -766,10 +855,22 @@ export function ComposeWindow({
           )}
 
           <footer className="flex shrink-0 items-center gap-1 border-t border-line px-3 py-2.5">
-            <Button variant="brand" busy={sending} onClick={() => void send()} title="Send (Ctrl+Enter)">
-              {!sending && <Send className="size-4" aria-hidden />}
-              {sending ? "Sending" : "Send"}
-            </Button>
+            <div className="flex">
+              <Button variant="primary" busy={sending} onClick={() => void send()} title="Send (Ctrl+Enter)" className="rounded-r-none pl-4 pr-3.5">
+                {!sending && <Send className="size-4" aria-hidden />}
+                {sending ? "Sending" : "Send"}
+              </Button>
+              <SendLaterMenu disabled={sending} attached onPick={(at) => void send(at)} />
+            </div>
+            <SavedReplies
+              currentHtml={() => (fields.format === "html" ? html.current : textToHtml(fields.text))}
+              subject={fields.subject}
+              onInsert={(reply) => {
+                if (fields.format === "html") command("insertHTML", reply.html);
+                else update({ text: `${(reply.html.replace(/<br\s*\/?>/gi, "\n").replace(/<\/div>\s*<div>/gi, "\n").replace(/<[^>]+>/g, ""))}\n${fields.text}` });
+                if (reply.subject && !fields.subject.trim()) update({ subject: reply.subject });
+              }}
+            />
             <input
               ref={fileInput}
               type="file"
@@ -789,12 +890,12 @@ export function ComposeWindow({
               <Type className="size-4" aria-hidden />
             </IconButton>
             <IconButton
-              label={tracking.readReceipt || tracking.readSignal ? "Read receipt options (on)" : "Read receipt options"}
+              label={anyTracking(tracking) || remindDays ? "Receipts, tracking and reminders (some on)" : "Receipts, tracking and reminders"}
               aria-expanded={trackingOpen}
-              active={trackingOpen || tracking.readReceipt || tracking.readSignal}
+              active={trackingOpen || anyTracking(tracking) || !!remindDays}
               onClick={() => setTrackingOpen((v) => !v)}
             >
-              <TrackingIcon active={tracking.readReceipt || tracking.readSignal} />
+              <TrackingIcon active={anyTracking(tracking) || !!remindDays} />
             </IconButton>
             <IconButton label="Discard" onClick={() => (hasContent ? setConfirmDiscard(true) : onClose("closed"))} className="ml-auto">
               <Trash2 className="size-4" aria-hidden />
@@ -814,17 +915,35 @@ export function ComposeWindow({
  * The From choice. Shown only when there is a choice: the mailbox's own
  * address plus aliases and the mailboxes it may send as or on behalf of.
  */
-function FromLine({ identities, own, value, error, onChange, lineClass }: { identities: Identity[] | undefined; own: string; value: string; error?: string; onChange: (from: string) => void; lineClass: string }) {
+function FromLine({
+  identities,
+  own,
+  value,
+  error,
+  onChange,
+  lineClass,
+  account,
+}: {
+  identities: Identity[] | undefined;
+  own: string;
+  value: string;
+  error?: string;
+  onChange: (from: string) => void;
+  lineClass: string;
+  account?: ComposeAccount;
+}) {
   const options = identities ?? [];
   const chosen = value.toLowerCase();
   const known = !chosen || chosen === own || options.some((i) => i.address === chosen);
-  if (options.length <= 1 && !chosen) return null;
+  // With several mailboxes signed in, From is always shown, in that mailbox's colour.
+  if (options.length <= 1 && !chosen && !account?.many) return null;
   return (
     <>
       <div className={lineClass}>
         <label htmlFor="compose-from" className="w-12 shrink-0 text-sm text-muted">
           From
         </label>
+        {account?.many && <span aria-hidden className="size-2.5 shrink-0 rounded-full" style={{ background: account.color }} />}
         <select
           id="compose-from"
           value={chosen && chosen !== own ? chosen : ""}
@@ -889,3 +1008,114 @@ function RichEditor({
     />
   );
 }
+
+/** Saved replies: put one into the message, or keep this message as a new one. */
+function SavedReplies({ currentHtml, subject, onInsert }: { currentHtml: () => string; subject: string; onInsert: (reply: { html: string; subject?: string }) => void }) {
+  const [enabled, setEnabled] = useState(false);
+  const { replies, mutate, loading, error } = useSavedReplies(enabled);
+  const [naming, setNaming] = useState(false);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+
+  return (
+    <Popover
+      label="Saved replies"
+      icon={<MessageSquareText className="size-4" aria-hidden />}
+      align="left"
+      up
+      width="w-80"
+      onOpenChange={(open) => {
+        if (open) {
+          setEnabled(true);
+        } else {
+          setNaming(false);
+          setProblem("");
+        }
+      }}
+    >
+      {(close) =>
+        naming ? (
+          <form
+            className="grid gap-2 p-1.5"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!name.trim()) return setProblem("Give it a name you will recognise.");
+              setBusy(true);
+              setProblem("");
+              try {
+                await saveReply({ name: name.trim().slice(0, 60), subject: subject.trim() || undefined, html: currentHtml() });
+                await mutate();
+                setNaming(false);
+                setName("");
+              } catch (err) {
+                setProblem(messageOf(err));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <label className="grid gap-1.5 text-sm font-semibold">
+              Name this reply
+              <input data-autofocus value={name} maxLength={60} onChange={(e) => setName(e.target.value)} className={cx(inputClass, "font-normal")} placeholder="For example: Thanks, back on Friday" />
+            </label>
+            <p className="text-xs text-muted">Saves the text written so far. Attachments and pictures aren&apos;t kept in saved replies.</p>
+            <InlineError>{problem}</InlineError>
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" className="h-9" onClick={() => setNaming(false)}>
+                Back
+              </Button>
+              <Button type="submit" variant="primary" className="h-9" busy={busy}>
+                Save reply
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <div className="grid gap-0.5">
+            <p className="px-2.5 pb-1 pt-1 text-xs font-semibold text-muted">Saved replies</p>
+            {loading && <p className="px-2.5 py-2 text-sm text-muted">Loading…</p>}
+            {error && <p className="px-2.5 py-2 text-sm text-muted">Saved replies are not available on this server yet.</p>}
+            {!loading && !error && replies.length === 0 && <p className="px-2.5 py-2 text-sm text-muted">None yet. Save answers you send often, then add them in one click.</p>}
+            <ul className="pane-scroll grid max-h-60 gap-0.5">
+              {replies.map((r) => (
+                <li key={r.id} className="group/reply flex items-center gap-1 rounded-xl hover:bg-blush">
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 px-2.5 py-2 text-left"
+                    onClick={() => {
+                      close();
+                      onInsert(r);
+                    }}
+                  >
+                    <span className="block truncate text-sm font-medium">{r.name}</span>
+                    <span className="block truncate text-xs text-muted">{r.html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()}</span>
+                  </button>
+                  <IconButton
+                    label={`Delete ${r.name}`}
+                    className="!size-8 opacity-0 group-hover/reply:opacity-100 focus-visible:opacity-100"
+                    onClick={async () => {
+                      try {
+                        await deleteReply(r.id);
+                        await mutate();
+                      } catch (err) {
+                        setProblem(messageOf(err));
+                      }
+                    }}
+                  >
+                    <Trash2 className="size-3.5" aria-hidden />
+                  </IconButton>
+                </li>
+              ))}
+            </ul>
+            <InlineError>{problem}</InlineError>
+            <button type="button" onClick={() => setNaming(true)} className="mt-1 flex items-center gap-2.5 rounded-xl border-t border-line px-2.5 py-2 text-left text-sm hover:bg-blush">
+              <BookmarkPlus className="size-4 text-muted" aria-hidden /> Save this message as a reply
+            </button>
+          </div>
+        )
+      }
+    </Popover>
+  );
+}
+
+export { whenLabel };

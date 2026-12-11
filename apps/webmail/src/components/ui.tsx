@@ -16,7 +16,8 @@ const VARIANTS: Record<Variant, string> = {
   brand: "bg-brand text-white hover:bg-brand-deep",
   outline: "border border-line-strong bg-surface hover:bg-blush",
   ghost: "hover:bg-blush",
-  danger: "bg-[#c62828] text-white hover:opacity-90",
+  // No red in this palette: destructive buttons are dark, and their words say what happens.
+  danger: "bg-ink text-bg hover:opacity-90",
 };
 
 export function Button({
@@ -121,7 +122,22 @@ export function InlineError({ id, children }: { id?: string; children: React.Rea
 
 /* --------------------------------- Avatar -------------------------------- */
 
-const TONES = ["bg-brand", "bg-violet", "bg-mint", "bg-sun", "bg-sky", "bg-pink", "bg-orange"];
+/** Soft tint and a readable ink of the same colour; one pair per sender, always the same. */
+const TONES = [
+  "bg-brand-tint text-brand-ink",
+  "bg-violet-tint text-violet-ink",
+  "bg-mint-tint text-mint-ink",
+  "bg-sun-tint text-sun-ink",
+  "bg-sky-tint text-sky-ink",
+  "bg-pink-tint text-pink-ink",
+  "bg-orange-tint text-orange-ink",
+];
+
+export function avatarTone(seed: string): string {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) hash = (hash * 31 + seed.toLowerCase().charCodeAt(i)) >>> 0;
+  return TONES[hash % TONES.length]!;
+}
 
 export function Avatar({ name, seed, className = "size-8 text-[0.65rem]" }: { name: string; seed: string; className?: string }) {
   const initials =
@@ -132,10 +148,8 @@ export function Avatar({ name, seed, className = "size-8 text-[0.65rem]" }: { na
       .slice(0, 2)
       .map((w) => w[0]!.toUpperCase())
       .join("") || "?";
-  let hash = 0;
-  for (let i = 0; i < seed.length; i += 1) hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
   return (
-    <span aria-hidden className={cx("grid shrink-0 place-items-center rounded-full font-bold text-white", TONES[hash % TONES.length], className)}>
+    <span aria-hidden className={cx("grid shrink-0 place-items-center rounded-full font-semibold tracking-tight", avatarTone(seed), className)}>
       {initials}
     </span>
   );
@@ -250,6 +264,8 @@ export interface MenuItem {
   onSelect: () => void;
   danger?: boolean;
   disabled?: boolean;
+  /** A short detail on the right, such as a time or a shortcut. */
+  hint?: string;
 }
 
 /** A button that opens a short list of actions. Arrow keys move, Escape closes. */
@@ -339,6 +355,7 @@ export function Menu({
             >
               {item.icon}
               <span className="truncate">{item.label}</span>
+              {item.hint && <span className="ml-auto shrink-0 pl-2 text-xs tabular-nums text-muted">{item.hint}</span>}
             </button>
           ))}
         </div>
@@ -394,12 +411,12 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   return (
     <ToastContext.Provider value={value}>
       <DismissContext.Provider value={dismiss}>{children}</DismissContext.Provider>
-      <div aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-4 z-[60] grid justify-items-center gap-2 px-4">
+      <div aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-20 z-[60] grid justify-items-center gap-2 px-4 md:bottom-4">
         {toasts.map((toast) => (
           <div
             key={toast.id}
             role={toast.tone === "error" ? "alert" : "status"}
-            className="rise pointer-events-auto flex max-w-md items-start gap-2.5 rounded-2xl bg-ink px-4 py-3 text-sm text-bg shadow-lift"
+            className="slide-up pointer-events-auto flex max-w-md items-start gap-2.5 rounded-2xl bg-ink px-4 py-3 text-sm text-bg shadow-lift"
           >
             {toast.tone === "error" ? <AlertTriangle className="mt-0.5 size-4 shrink-0 text-sun" aria-hidden /> : <Check className="mt-0.5 size-4 shrink-0 text-mint" aria-hidden />}
             <span>{toast.message}</span>
@@ -452,4 +469,137 @@ export function Field({ label, error, hint, children }: { label: string; error?:
       <InlineError id={`${id}-error`}>{error}</InlineError>
     </div>
   );
+}
+
+/* --------------------------------- Popover -------------------------------- */
+
+/**
+ * A button that opens a small panel beside it (or a sheet at the bottom of
+ * a phone screen). Closes on Escape, on a click outside, and when the panel
+ * calls `close`. Focus moves into the panel and back to the button.
+ */
+export function Popover({
+  label,
+  icon,
+  children,
+  align = "right",
+  up = false,
+  width = "w-72",
+  buttonClassName,
+  trigger,
+  open: controlledOpen,
+  onOpenChange,
+}: {
+  label: string;
+  icon?: React.ReactNode;
+  children: (close: () => void) => React.ReactNode;
+  align?: "left" | "right";
+  up?: boolean;
+  width?: string;
+  buttonClassName?: string;
+  /** A custom button; receives the props it must spread. */
+  trigger?: (props: { "aria-expanded": boolean; "aria-haspopup": "dialog"; onClick: () => void }) => React.ReactNode;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const [ownOpen, setOwnOpen] = useState(false);
+  const open = controlledOpen ?? ownOpen;
+  const setOpen = useCallback(
+    (value: boolean) => {
+      setOwnOpen(value);
+      onOpenChange?.(value);
+    },
+    [onOpenChange],
+  );
+  const root = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  // Focus goes back to the button when the panel closes, unless a click elsewhere closed it.
+  const wasOpen = useRef(false);
+  const clickedAway = useRef(false);
+  useEffect(() => {
+    if (wasOpen.current && !open && !clickedAway.current) root.current?.querySelector<HTMLButtonElement>("button")?.focus();
+    wasOpen.current = open;
+    clickedAway.current = false;
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const outside = (e: MouseEvent | TouchEvent) => {
+      if (!root.current?.contains(e.target as Node)) {
+        clickedAway.current = true;
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", outside);
+    document.addEventListener("touchstart", outside);
+    panel.current?.querySelector<HTMLElement>("[data-autofocus], button:not(:disabled), input")?.focus();
+    return () => {
+      document.removeEventListener("mousedown", outside);
+      document.removeEventListener("touchstart", outside);
+    };
+  }, [open, setOpen]);
+
+  const close = useCallback(() => setOpen(false), [setOpen]);
+
+  return (
+    <div
+      ref={root}
+      className="relative"
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && open) {
+          e.stopPropagation();
+          e.preventDefault();
+          close();
+        }
+      }}
+    >
+      {trigger ? (
+        trigger({ "aria-expanded": open, "aria-haspopup": "dialog", onClick: () => setOpen(!open) })
+      ) : (
+        <IconButton label={label} aria-haspopup="dialog" aria-expanded={open} active={open} onClick={() => setOpen(!open)} className={buttonClassName}>
+          {icon}
+        </IconButton>
+      )}
+      {open && (
+        <>
+          <div className="fade-in fixed inset-0 z-40 bg-[#0a0f1a]/30 md:hidden" aria-hidden onClick={() => setOpen(false)} />
+          <div
+            ref={panel}
+            role="dialog"
+            aria-labelledby={titleId}
+            className={cx(
+              "z-50 border border-line bg-surface p-2 shadow-lift",
+              // A sheet on a phone, a floating panel elsewhere.
+              "slide-up max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:max-h-[80dvh] max-md:overflow-y-auto max-md:rounded-t-3xl max-md:pb-[max(0.75rem,env(safe-area-inset-bottom))]",
+              "md:rise md:absolute md:rounded-2xl",
+              width,
+              "max-md:w-auto",
+              up ? "md:bottom-full md:mb-1.5" : "md:top-full md:mt-1.5",
+              align === "right" ? "md:right-0" : "md:left-0",
+            )}
+          >
+            <span id={titleId} className="sr-only">
+              {label}
+            </span>
+            {children(close)}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** A keyboard key, as shown in hints. */
+export function Kbd({ children, className }: { children: React.ReactNode; className?: string }) {
+  return <kbd className={cx("inline-grid min-w-5 place-items-center rounded-md border border-line-strong bg-surface px-1 font-mono text-[0.68rem] leading-[1.15rem] text-muted", className)}>{children}</kbd>;
+}
+
+/** The modifier key for shortcuts on this computer: ⌘ on a Mac, Ctrl elsewhere. */
+export function isMac(): boolean {
+  return typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+}
+
+export function ModKey({ className }: { className?: string }) {
+  return <Kbd className={className}>{isMac() ? "⌘" : "Ctrl"}</Kbd>;
 }

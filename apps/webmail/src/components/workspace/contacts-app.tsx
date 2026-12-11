@@ -3,7 +3,7 @@
 import { ArrowLeft, Building2, Cake, Download, Mail, Menu as MenuIcon, NotebookText, Pencil, Phone, Plus, Search, Smartphone, Tag, Trash2, Upload, UserRound, Users } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import useSWR from "swr";
-import { api, ApiError, fetcher, messageOf } from "@/lib/client/api";
+import { api, ApiError, fetcher, messageOf, accountHeaders } from "@/lib/client/api";
 import { formatDay } from "@/lib/client/dates";
 import type { SessionInfo } from "@/lib/shared/types";
 import type { Contact, ImportResult } from "@/lib/shared/workspace";
@@ -85,7 +85,7 @@ function ContactsWorkspace({ session }: { session: SessionInfo }) {
     try {
       const response = await fetch(`${KEY}/import?format=${format}`, {
         method: "POST",
-        headers: { "content-type": format === "csv" ? "text/csv" : "text/vcard", "x-rexo-csrf": session.csrf, accept: "application/json" },
+        headers: { ...accountHeaders(), "content-type": format === "csv" ? "text/csv" : "text/vcard", "x-rexo-csrf": session.csrf, accept: "application/json" },
         body: file,
         credentials: "same-origin",
       });

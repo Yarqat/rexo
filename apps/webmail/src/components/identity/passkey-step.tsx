@@ -10,7 +10,20 @@ import { Button, InlineError } from "../ui";
  * Second step of signing in: the password was right, now one of the
  * mailbox's passkeys. The password itself stays on the server meanwhile.
  */
-export function PasskeyStep({ address, options, onRestart }: { address: string; options: Record<string, unknown>; onRestart: (message?: string) => void }) {
+export function PasskeyStep({
+  address,
+  options,
+  onRestart,
+  onDone,
+  endpoint = "/mailapi/auth/passkey",
+}: {
+  address: string;
+  options: Record<string, unknown>;
+  onRestart: (message?: string) => void;
+  onDone?: () => void;
+  /** Where the passkey answer goes: sign-in, or adding another mailbox. */
+  endpoint?: string;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [canRetry, setCanRetry] = useState(false);
@@ -31,7 +44,11 @@ export function PasskeyStep({ address, options, onRestart }: { address: string; 
       return;
     }
     try {
-      await api("/mailapi/auth/passkey", { method: "POST", body: { response } });
+      await api(endpoint, { method: "POST", body: { response } });
+      if (onDone) {
+        onDone();
+        return;
+      }
       // A full page load, so the mail app starts from a clean state with the new cookie.
       // eslint-disable-next-line @next/next/no-location-assign-relative-destination
       window.location.assign("/");
@@ -40,7 +57,7 @@ export function PasskeyStep({ address, options, onRestart }: { address: string; 
       // The waiting sign-in is used up by every answer, right or wrong: start again from the password.
       onRestart(err instanceof ApiError ? err.message : "Something went wrong. Enter your password and try again.");
     }
-  }, [options, onRestart]);
+  }, [options, onRestart, onDone, endpoint]);
 
   useEffect(() => {
     // Ask the device straight away; browsers allow this right after the click that sent the password.

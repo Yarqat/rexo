@@ -7,7 +7,12 @@ import type { PasskeyRequired } from "@/lib/shared/identity";
 import { PasskeyStep } from "./identity/passkey-step";
 import { Button, cx, Field, InlineError, inputClass } from "./ui";
 
-export function LoginForm({ expired }: { expired: boolean }) {
+/**
+ * Signs in. With `mode: "add"` it signs in to one more mailbox alongside the
+ * ones already open (the account switcher's "Add another mailbox"), with the
+ * same steps, passkey included.
+ */
+export function LoginForm({ expired, mode = "sign-in", onAdded }: { expired: boolean; mode?: "sign-in" | "add"; onAdded?: (address: string) => void }) {
   const [address, setAddress] = useState("");
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
@@ -31,11 +36,15 @@ export function LoginForm({ expired }: { expired: boolean }) {
 
     setBusy(true);
     try {
-      const result = await api<{ address: string } | PasskeyRequired>("/mailapi/auth/login", { method: "POST", body: { address: address.trim(), password } });
+      const result = await api<{ address: string } | PasskeyRequired>(mode === "add" ? "/mailapi/accounts/add" : "/mailapi/auth/login", { method: "POST", body: { address: address.trim(), password } });
       if ("passkeyRequired" in result && result.passkeyRequired) {
         setBusy(false);
         setPassword("");
         setPasskey(result);
+        return;
+      }
+      if (mode === "add" && onAdded) {
+        onAdded("address" in result && result.address ? result.address : address.trim());
         return;
       }
       // A full page load, so the mail app starts from a clean state with the new cookie.
@@ -43,7 +52,13 @@ export function LoginForm({ expired }: { expired: boolean }) {
       window.location.assign("/");
     } catch (err) {
       setBusy(false);
-      setError(err instanceof ApiError ? err.message : "Something went wrong. Try again.");
+      setError(
+        err instanceof ApiError && err.code === "too_many_accounts"
+          ? "You can be signed in to up to 20 mailboxes. Sign out of one first."
+          : err instanceof ApiError
+            ? err.message
+            : "Something went wrong. Try again.",
+      );
       if (err instanceof ApiError && err.status === 401) {
         setPassword("");
         passwordRef.current?.focus();
@@ -56,6 +71,8 @@ export function LoginForm({ expired }: { expired: boolean }) {
       <PasskeyStep
         address={address.trim()}
         options={passkey.options}
+        endpoint={mode === "add" ? "/mailapi/accounts/add" : undefined}
+        onDone={mode === "add" && onAdded ? () => onAdded(address.trim()) : undefined}
         onRestart={(message) => {
           setPasskey(null);
           setError(message ?? "");
@@ -84,7 +101,7 @@ export function LoginForm({ expired }: { expired: boolean }) {
             autoCapitalize="none"
             spellCheck={false}
             autoFocus
-            placeholder="you@example.org"
+            placeholder={mode === "add" ? "another@example.org" : "you@example.org"}
             value={address}
             onChange={(e) => setAddress(e.target.value)}
             className={inputClass}
@@ -118,7 +135,7 @@ export function LoginForm({ expired }: { expired: boolean }) {
       </Field>
       <InlineError>{error}</InlineError>
       <Button type="submit" variant="primary" busy={busy} className="mt-1 h-11 w-full">
-        {busy ? "Signing in" : "Sign in"}
+        {busy ? "Signing in" : mode === "add" ? "Add mailbox" : "Sign in"}
       </Button>
     </form>
   );

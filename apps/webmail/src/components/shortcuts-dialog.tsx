@@ -6,6 +6,7 @@ const GROUPS: Array<{ title: string; items: Array<[keys: string[], does: string]
   {
     title: "Moving around",
     items: [
+      [["Ctrl", "K"], "Command menu: do anything by typing"],
       [["J"], "Next conversation"],
       [["K"], "Previous conversation"],
       [["Enter"], "Open the highlighted conversation"],
@@ -16,6 +17,7 @@ const GROUPS: Array<{ title: string; items: Array<[keys: string[], does: string]
       [["G", "S"], "Go to Sent"],
       [["G", "A"], "Go to Archive"],
       [["G", "T"], "Go to Trash"],
+      [["Ctrl", "1–9"], "Switch to another signed-in mailbox"],
     ],
   },
   {
@@ -25,6 +27,9 @@ const GROUPS: Array<{ title: string; items: Array<[keys: string[], does: string]
       [["E"], "Archive"],
       [["#"], "Delete"],
       [["S"], "Star or remove star"],
+      [["B"], "Snooze"],
+      [["L"], "Label"],
+      [["Shift", "Click"], "Select a range of conversations"],
       [["Shift", "I"], "Mark as read"],
       [["Shift", "U"], "Mark as unread"],
       [["Z"], "Undo the last action or send"],
@@ -47,12 +52,12 @@ export function ShortcutsDialog({ open, onClose }: { open: boolean; onClose: () 
   return (
     <Modal open={open} onClose={onClose} title="Keyboard shortcuts" wide>
       <p className="prose-body text-sm text-muted">
-        Shortcuts work when you are not typing in a box. Press <Key>?</Key> at any time to see this list.
+        Shortcuts work when you are not typing in a box. Press <Key>?</Key> at any time to see this list. On a Mac, use Cmd for Ctrl. Single-key shortcuts can be turned off in Settings.
       </p>
       <div className="mt-4 grid gap-6 sm:grid-cols-2">
         {GROUPS.map((group) => (
           <section key={group.title} aria-label={group.title} className={group.title === "Moving around" ? "sm:row-span-2" : undefined}>
-            <h3 className="label text-[0.7rem] text-muted">{group.title}</h3>
+            <h3 className="text-sm font-semibold">{group.title}</h3>
             <dl className="mt-2 grid gap-1.5">
               {group.items.map(([keys, does]) => (
                 <div key={does} className="flex items-center justify-between gap-4 text-sm">

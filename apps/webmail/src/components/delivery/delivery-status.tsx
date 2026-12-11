@@ -1,9 +1,10 @@
 "use client";
 
-import { AlertTriangle, CheckCheck, ChevronDown, Clock, Eye, MailCheck, Send, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCheck, ChevronDown, Clock, Eye, Link2, MailCheck, MousePointerClick, Send, XCircle } from "lucide-react";
 import { useState } from "react";
 import useSWR from "swr";
-import { api, ApiError } from "@/lib/client/api";
+import { api, ApiError, fetcher } from "@/lib/client/api";
+import type { TrackingDetail } from "@/lib/client/mail-types";
 import { fullDate, shortDate } from "@/lib/client/format";
 import { badgeFor, type DeliveryStatusResponse, type MessageDelivery, type RecipientDelivery, type SentBadge } from "@/lib/shared/delivery";
 import type { Address } from "@/lib/shared/types";
@@ -67,24 +68,31 @@ export function DeliveryPanel({ messageId, recipients }: { messageId: string; re
     revalidateOnFocus: true,
     refreshInterval: 60_000,
   });
-  if (!messageId || error || isLoading || !data || !data.available) return null;
-  const item = data.items[0];
+  // Opens and clicks, for messages sent with tracking on. Nothing shows when it was off.
+  const tracking = useSWR<TrackingDetail, ApiError>(messageId ? `/mailapi/tracking/${encodeURIComponent(messageId)}` : null, fetcher, { revalidateOnFocus: false, shouldRetryOnError: false });
+  const deliveryShown = !!messageId && !error && !isLoading && !!data && data.available;
+  const track = tracking.data && (tracking.data.opens > 0 || tracking.data.clicks > 0 || tracking.data.links.length > 0) ? tracking.data : null;
+  if (!deliveryShown && !track) return null;
+  const item = data?.items[0];
   const reported = new Map((item?.recipients ?? []).map((r) => [r.address.toLowerCase(), r]));
   const receipts = new Map((item?.receipts ?? []).map((r) => [r.recipient.toLowerCase(), r]));
   // Everyone the message was addressed to, then anyone the server reported that the headers do not show (aliases, Bcc copies).
-  const addresses = [...new Set([...recipients.map((a) => a.address.toLowerCase()), ...reported.keys()])].filter(Boolean);
-  if (addresses.length === 0) return null;
+  const addresses = deliveryShown ? [...new Set([...recipients.map((a) => a.address.toLowerCase()), ...reported.keys()])].filter(Boolean) : [];
+  if (addresses.length === 0 && !track) return null;
 
   return (
-    <section aria-label="Delivery" className="mb-3 rounded-xl border border-line bg-bg/60 px-3 py-2.5 text-xs">
-      <h3 className="label mb-1.5 flex items-center gap-1.5 text-muted">
-        <MailCheck className="size-3.5" aria-hidden /> Delivery
+    <section aria-label="What happened to your message" className="mb-3 rounded-2xl border border-line bg-blush/50 px-3.5 py-3 text-xs">
+      <h3 className="mb-2 flex items-center gap-1.5 text-[0.8rem] font-semibold">
+        <MailCheck className="size-4 text-brand-text" aria-hidden /> What happened to your message
       </h3>
-      <ul className="grid gap-1.5">
-        {addresses.map((address) => (
-          <RecipientRow key={address} address={address} delivery={reported.get(address)} receipt={receipts.get(address)} />
-        ))}
-      </ul>
+      {addresses.length > 0 && (
+        <ul className="grid gap-1.5">
+          {addresses.map((address) => (
+            <RecipientRow key={address} address={address} delivery={reported.get(address)} receipt={receipts.get(address)} />
+          ))}
+        </ul>
+      )}
+      {track && <TrackingSection track={track} />}
       {item?.readSignal && (
         <p className="mt-2 flex flex-wrap items-center gap-1.5 text-muted">
           <Eye className="size-3.5 shrink-0" aria-hidden />
@@ -162,3 +170,69 @@ function RecipientRow({ address, delivery, receipt }: { address: string; deliver
 }
 
 const STATUS_WORDS: Record<string, string> = { sent: "Delivered", deferred: "Delayed", bounced: "Bounced", expired: "Gave up" };
+
+const CLIENT_WORDS: Record<string, string> = { desktop: "Desktop app", mobile: "Phone", webmail: "Webmail", proxy: "Image proxy", unknown: "Unknown app" };
+
+/** Opens and link clicks of one tracked message: a summary, the links, and a timeline. */
+function TrackingSection({ track }: { track: TrackingDetail }) {
+  const [all, setAll] = useState(false);
+  const events = [...track.events].sort((a, b) => b.at.localeCompare(a.at));
+  const shown = all ? events : events.slice(0, 5);
+  return (
+    <div className="mt-3 border-t border-line pt-3">
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="inline-flex items-center gap-1 font-semibold">
+          <Eye className="size-3.5 text-brand-text" aria-hidden />
+          {track.opens === 0 ? "Not opened yet" : `Opened ${track.opens}×`}
+          {track.uniqueOpens > 0 && <span className="font-normal text-muted">by about {track.uniqueOpens === 1 ? "1 reader" : `${track.uniqueOpens} readers`}</span>}
+        </span>
+        <span className="inline-flex items-center gap-1 font-semibold">
+          <MousePointerClick className="size-3.5 text-brand-text" aria-hidden />
+          {track.clicks === 1 ? "1 click" : `${track.clicks} clicks`}
+        </span>
+        {track.lastEventAt && (
+          <span className="text-muted">
+            Last <time dateTime={track.lastEventAt}>{shortDate(track.lastEventAt)}</time>
+          </span>
+        )}
+      </p>
+      {track.links.length > 0 && (
+        <ul className="mt-2 grid gap-1" aria-label="Links">
+          {track.links.map((l) => (
+            <li key={l.index} className="flex items-center gap-2">
+              <Link2 className="size-3 shrink-0 text-muted" aria-hidden />
+              <span className="min-w-0 flex-1 truncate font-mono text-[0.7rem]" title={l.url}>
+                {l.url.replace(/^https?:\/\//, "")}
+              </span>
+              <span className="shrink-0 tabular-nums text-muted">{l.clicks === 1 ? "1 click" : `${l.clicks} clicks`}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {events.length > 0 && (
+        <ol className="mt-2.5 grid gap-1 border-l-2 border-line pl-2.5" aria-label="Timeline">
+          {shown.map((e, i) => (
+            <li key={`${e.at}-${i}`} className="flex flex-wrap items-baseline gap-x-1.5">
+              <span className="font-medium">{e.kind === "open" ? "Opened" : `Clicked ${track.links.find((l) => l.index === e.link)?.url.replace(/^https?:\/\//, "").slice(0, 40) ?? "a link"}`}</span>
+              <time dateTime={e.at} title={fullDate(e.at)} className="tabular-nums text-muted">
+                {fullDate(e.at)}
+              </time>
+              <span className="text-muted">· {CLIENT_WORDS[e.client] ?? e.client}</span>
+              {e.likelyAutomatic && (
+                <span className="rounded bg-sun-tint px-1 text-[0.65rem] font-semibold text-sun-ink" title="Opened within seconds of delivery, or by a service that fetches images for the reader. It may not be a person.">
+                  May be automatic
+                </span>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+      {events.length > 5 && (
+        <button type="button" onClick={() => setAll((v) => !v)} className="mt-1.5 font-semibold text-brand-text hover:underline">
+          {all ? "Show fewer" : `Show all ${events.length} events`}
+        </button>
+      )}
+      <p className="mt-2 text-muted">A rough guide: some mail apps block tracking, others open messages on their own.</p>
+    </div>
+  );
+}

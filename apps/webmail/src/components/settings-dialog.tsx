@@ -8,6 +8,7 @@ import { AppPasswordsSection } from "./identity/app-passwords";
 import { PasskeysSection } from "./identity/passkeys";
 import type { MailRulesTab } from "./mail-rules/mail-rules-dialog";
 import { MoveMailCard } from "./migration/move-mail";
+import { MailPrefsSections } from "./settings-mail";
 import { Button, cx, Field, InlineError, inputClass, Modal } from "./ui";
 import { DelegationSection } from "./sharing/delegation-section";
 import { SyncCard } from "./workspace/sync-card";
@@ -28,15 +29,19 @@ export function SettingsDialog({
   onClose,
   onSaved,
   onOpenMailRules,
+  aiAvailable = false,
+  onTrustedChanged,
 }: {
   open: boolean;
   session: SessionInfo;
   onClose: () => void;
   onSaved: (settings: Settings) => void;
   onOpenMailRules?: (tab: MailRulesTab) => void;
+  aiAvailable?: boolean;
+  onTrustedChanged?: (list: string[]) => void;
 }) {
   // Remounting on open resets the form to what is saved, so abandoned edits do not linger.
-  return open ? <SettingsForm session={session} onClose={onClose} onSaved={onSaved} onOpenMailRules={onOpenMailRules} /> : null;
+  return open ? <SettingsForm session={session} onClose={onClose} onSaved={onSaved} onOpenMailRules={onOpenMailRules} aiAvailable={aiAvailable} onTrustedChanged={onTrustedChanged} /> : null;
 }
 
 function SettingsForm({
@@ -44,13 +49,19 @@ function SettingsForm({
   onClose,
   onSaved,
   onOpenMailRules,
+  aiAvailable,
+  onTrustedChanged,
 }: {
   session: SessionInfo;
   onClose: () => void;
   onSaved: (settings: Settings) => void;
   onOpenMailRules?: (tab: MailRulesTab) => void;
+  aiAvailable: boolean;
+  onTrustedChanged?: (list: string[]) => void;
 }) {
   const [form, setForm] = useState<Settings>(session.settings);
+  const [trusted, setTrusted] = useState<string[]>(session.settings.trustedImageSenders ?? []);
+  const allowed = session.trackingAllowed;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const set = (patch: Partial<Settings>) => setForm((f) => ({ ...f, ...patch }));
@@ -89,7 +100,7 @@ function SettingsForm({
     >
       <form id="settings-form" onSubmit={submit} className="grid gap-7">
         <section className="grid gap-4" aria-labelledby="settings-you">
-          <h3 id="settings-you" className="label text-[0.7rem] text-muted">
+          <h3 id="settings-you" className="text-sm font-semibold">
             Your messages
           </h3>
           <Field label="Your name" hint={`Shown to people you write to, next to ${session.address}.`} error={error?.fields.displayName}>
@@ -123,7 +134,7 @@ function SettingsForm({
         </section>
 
         <section className="grid gap-4" aria-labelledby="settings-look">
-          <h3 id="settings-look" className="label text-[0.7rem] text-muted">
+          <h3 id="settings-look" className="text-sm font-semibold">
             Appearance
           </h3>
           <fieldset className="grid gap-1.5">
@@ -154,11 +165,30 @@ function SettingsForm({
           </fieldset>
         </section>
 
+        {allowed && (allowed.opens || allowed.clicks) && (
+          <fieldset className="grid gap-2">
+            <legend className="mb-1.5 text-sm font-semibold">Tracking for new messages</legend>
+            <p className="-mt-1 text-xs text-muted">Off unless you tick it here or in each message. Recipients are not told, and many mail apps block or fake opens.</p>
+            {allowed.opens && (
+              <label className="flex items-center gap-2.5 text-sm">
+                <input type="checkbox" className="size-4 accent-[var(--brand)]" checked={!!form.trackingDefault?.opens} onChange={(e) => set({ trackingDefault: { opens: e.target.checked, clicks: !!form.trackingDefault?.clicks } })} />
+                Track opens
+              </label>
+            )}
+            {allowed.clicks && (
+              <label className="flex items-center gap-2.5 text-sm">
+                <input type="checkbox" className="size-4 accent-[var(--brand)]" checked={!!form.trackingDefault?.clicks} onChange={(e) => set({ trackingDefault: { opens: !!form.trackingDefault?.opens, clicks: e.target.checked } })} />
+                Track link clicks
+              </label>
+            )}
+          </fieldset>
+        )}
+
         {error && Object.keys(error.fields).length === 0 && <InlineError>{error.message}</InlineError>}
 
         {onOpenMailRules && (
           <section className="grid gap-3" aria-labelledby="settings-rules">
-            <h3 id="settings-rules" className="label text-[0.7rem] text-muted">
+            <h3 id="settings-rules" className="text-sm font-semibold">
               Filters and automatic reply
             </h3>
             <div className="flex flex-wrap gap-2">
@@ -181,6 +211,14 @@ function SettingsForm({
 
       {/* Outside the form: each change here is saved on its own, straight away, and must not submit the settings. */}
       <div className="mt-7 grid gap-7 border-t border-line pt-6">
+        <MailPrefsSections
+          trusted={trusted}
+          aiAvailable={aiAvailable}
+          onTrustedChanged={(list) => {
+            setTrusted(list);
+            onTrustedChanged?.(list);
+          }}
+        />
         <DelegationSection address={session.address} />
         <AppPasswordsSection />
         <PasskeysSection />
