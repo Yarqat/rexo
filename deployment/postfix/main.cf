@@ -255,19 +255,22 @@ rexo-reports_destination_recipient_limit = 1
 # Forwarding to other servers with sender rewriting (SRS, the postsrsd
 # service), plus the path Dovecot uses for automatic replies (master.cf).
 #
-# 1. Mail whose sender is NOT on a hosted domain can only be leaving this
-#    server because an alias or a filter forwards it. Such mail goes to the
+# 1. Mail whose sender is NOT on a hosted domain, or is an address on one
+#    that nobody here owns (only mail from outside can carry that), can only
+#    be leaving this server because an alias forwards it. Such mail goes to the
 #    srsfwd transport instead of straight out. It comes back in through the
 #    127.0.0.1:10027 listener, whose cleanup asks PostSRSd for a sender on
 #    this server's own name (SRS0=...@$myhostname), so the receiving server's
 #    SPF check passes. Copies for mailboxes on this server never take that
-#    path and keep the real sender. Mail from hosted domains is untouched.
+#    path and keep the real sender. Mail from owned hosted addresses is
+#    untouched. Filters forward with the mailbox's own address as sender
+#    (Dovecot's sieve_redirect_envelope_from), so they do not need this.
 #    The entrypoint writes srs-forward.cf; it never sends this server's own
 #    name there again, so rewritten mail cannot loop.
 #
 #    This parameter takes one value, shared with mail-ops' outbound relay.
 #    Postfix asks the tables in order and uses the first answer:
-#      a. srs-forward.cf: a sender outside the hosted domains (a forward) goes
+#      a. srs-forward.cf: a forwarded sender (as described above) goes
 #         to srsfwd first, so it gets its SRS sender before anything else;
 #      b. the relay map: everything else, including that same forward when it
 #         comes back from srsfwd with SRS0=...@$myhostname (which (a) never

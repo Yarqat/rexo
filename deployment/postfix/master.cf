@@ -109,9 +109,14 @@ rexo-relay-tls unix -   -       n       -       -       smtp
 # (alias postfix-core), which only Dovecot shares: webmail, the API and the
 # internet cannot connect here, and that network boundary is what admits
 # Dovecot. There is no sign-in, so the main restrictions (which refuse a
-# hosted address as sender without one) are replaced. Rspamd still checks
-# every message, and signs automatic replies with the domain's DKIM key
-# because of the daemon name passed to it (rspamd.local.lua, REXO_SIEVE_REPLY).
+# hosted address as sender without one) are replaced. The envelope sender is
+# always the address of the mailbox whose filter sent the mail (Dovecot's
+# sieve_redirect_envelope_from and sieve_vacation_send_from_recipient), never
+# one a script chose. Rspamd still checks every message, refuses automatic
+# replies with a From that is not that address, and signs the rest of the
+# replies with the domain's DKIM key because of the daemon name passed to it
+# (rspamd.local.lua, REXO_SIEVE_REPLY). Group rules apply here too, so a
+# filter cannot forward around a group's sender rules or moderation.
 postfix-core:10025 inet n -     n       -       -       smtpd
   -o syslog_name=postfix/sieve
   -o smtpd_tls_security_level=none
@@ -120,7 +125,7 @@ postfix-core:10025 inet n -     n       -       -       smtpd
   -o smtpd_helo_restrictions=
   -o smtpd_sender_restrictions=reject_non_fqdn_sender
   -o smtpd_relay_restrictions=permit
-  -o smtpd_recipient_restrictions=reject_non_fqdn_recipient
+  -o smtpd_recipient_restrictions=reject_non_fqdn_recipient,$rexo_group_restrictions
   -o milter_macro_daemon_name=rexo-sieve
 
 # Forwarded mail from senders outside this server (main.cf,

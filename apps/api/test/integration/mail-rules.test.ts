@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { readdir } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, inject, it } from 'vitest';
@@ -231,6 +231,37 @@ describe('forwarding to other servers', () => {
     it('needs the internal token', async () => {
       const res = await t.client().get('/internal/mail-rules', { headers: { 'X-Rexo-Mailbox': 'hana@example.org' } });
       expect(res.status).toBe(401);
+    });
+  });
+
+  /**
+   * Postfix's srs-forward lookup (deployment/postfix/entrypoint.sh), run as
+   * rexo_mail the way Postfix runs it. A row sends the mail through sender
+   * rewriting when it leaves.
+   */
+  describe('sender rewriting for forwarded mail', () => {
+    const rewritten = async (sender: string): Promise<boolean> => {
+      const script = await readFile(path.join(__dirname, '../../../../deployment/postfix/entrypoint.sh'), 'utf8');
+      const match = /write_map srs-forward "(.+)"$/m.exec(script);
+      expect(match, 'the srs-forward query in entrypoint.sh').toBeTruthy();
+      const at = sender.lastIndexOf('@');
+      // Postfix quotes the values for SQL; these test addresses need none.
+      const query = match![1]
+        .replaceAll('${srs_host}', HOSTNAME)
+        .replaceAll('%u', sender.slice(0, at))
+        .replaceAll('%d', sender.slice(at + 1))
+        .replaceAll('%s', sender);
+      return (await t.mailDb.$queryRawUnsafe<unknown[]>(query)).length > 0;
+    };
+
+    it('rewrites outside senders and made-up addresses on hosted domains, and nothing a mailbox here owns', async () => {
+      expect(await rewritten('stranger@example.net')).toBe(true);
+      // Only mail from outside can carry an address nobody here owns.
+      expect(await rewritten('nobody@example.org')).toBe(true);
+      expect(await rewritten('hana@example.org')).toBe(false);
+      expect(await rewritten('hana+lists@example.org')).toBe(false);
+      expect(await rewritten('zoe@example.com')).toBe(false);
+      expect(await rewritten(`SRS0=abcd=xy=example.net=someone@${HOSTNAME}`)).toBe(false);
     });
   });
 });

@@ -125,18 +125,28 @@ rspamd_config:register_symbol({
 
 -- --- mail-rules ---------------------------------------------------------------
 --
--- Automatic replies (Sieve vacation) from Dovecot arrive on Postfix's private
--- listener, which only Dovecot can reach and which tells Rspamd its daemon
--- name is "rexo-sieve" (master.cf, milter_macro_daemon_name). Dovecot sends
--- them from the person's own address (sieve_vacation_send_from_recipient),
--- taken from the delivery and not from the script. A reply whose From is that
--- same address is treated as sent by that person, so dkim_signing signs it
--- with their domain's key and the per-mailbox sending limit counts it.
--- Anything else from Dovecot (a filter forwarding a message, a notification)
--- is not signed, so forwarded mail keeps its original signature. It is also
--- not scored again: it was checked when it arrived, and checking it a second
--- time from Dovecot's private address would fail SPF for every sender and
--- could refuse or delay the forward.
+-- Automatic replies (Sieve vacation) and filter forwards from Dovecot arrive
+-- on Postfix's private listener, which only Dovecot can reach and which tells
+-- Rspamd its daemon name is "rexo-sieve" (master.cf, milter_macro_daemon_name).
+--
+-- Dovecot always sends them with the address of the mailbox whose filter ran
+-- as the envelope sender, taken from the delivery and not from the script
+-- (sieve_vacation_send_from_recipient, sieve_redirect_envelope_from). The
+-- From header, though, is the script's to choose (vacation :from) or the
+-- original sender's (a forward). So:
+--
+--   * An automatic reply (Auto-Submitted: auto-replied, which Dovecot writes
+--     at the top of every vacation reply) must show that same address in
+--     From. It is then treated as sent by that person: dkim_signing signs it
+--     with their domain's key and the per-mailbox sending limit counts it.
+--     Any other From is refused: otherwise anyone could write a script whose
+--     replies show a colleague's address, and since the envelope sender is on
+--     the same domain, SPF would vouch for the forgery.
+--   * Anything else is a filter forwarding a message. It is not signed, so
+--     forwarded mail keeps its original signature, and not scored again: it
+--     was checked when it arrived, and checking it a second time from
+--     Dovecot's private address would fail SPF for every sender. Mail marked
+--     as spam when it arrived is not passed on.
 
 local lua_util = require "lua_util"
 
@@ -162,16 +172,28 @@ rspamd_config:register_symbol({
     local mime_from = task:get_from('mime')
     local envelope_addr = smtp_from and smtp_from[1] and lower(smtp_from[1].addr) or nil
 
-    local is_reply = auto and lower(auto):match('^%s*auto%-replied')
-      and envelope_addr and envelope_addr ~= ''
-      and mime_from and #mime_from == 1 and lower(mime_from[1].addr) == envelope_addr
-
-    if not is_reply then
-      task:set_pre_result('no action', 'Sent on by a filter; checked when it arrived', 'rexo')
+    if auto and lower(auto):match('^%s*auto%-replied') then
+      local own = envelope_addr and envelope_addr ~= ''
+        and mime_from and #mime_from == 1 and mime_from[1].addr
+        and lower(mime_from[1].addr) == envelope_addr
+      if not own then
+        rspamd_logger.infox(task, 'refused: automatic reply from %s with a different From',
+          envelope_addr or '<none>')
+        task:set_pre_result('reject',
+          'An automatic reply must come from your own address', 'rexo')
+        return true
+      end
+      task:set_user(envelope_addr)
       return true
     end
 
-    task:set_user(envelope_addr)
+    local spam = task:get_header('X-Spam')
+    if spam and lower(spam):match('^%s*yes') then
+      task:set_pre_result('reject', 'Marked as spam when it arrived, so it is not forwarded', 'rexo')
+      return true
+    end
+
+    task:set_pre_result('no action', 'Sent on by a filter; checked when it arrived', 'rexo')
     return true
   end,
 })

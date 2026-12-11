@@ -91,14 +91,19 @@ install -d -o rexo-reports -g rexo-reports -m 700 "$mailops/reports" "$mailops/r
 srs_host="${REXO_HOSTNAME,,}"
 (
   umask 027
-  # A row means "send through srsfwd": the sender is not on a hosted domain,
-  # so the mail is being forwarded. Looked up with the full sender and with
-  # "@domain"; %d is empty for the null sender, which gets no row. This
+  # A row means "send through srsfwd": the mail is being forwarded. That is
+  # the case when the sender is not on a hosted domain, and also when it is
+  # an address on a hosted domain that nobody here owns (not in
+  # mail_sender_logins, +extension ignored): only mail from outside can carry
+  # such a sender (signed-in senders must own theirs), and passing it on
+  # unchanged from this server would make the receiving server's SPF check
+  # vouch for a forgery. The query uses %u, so Postfix only runs it for the
+  # full sender, not for "@domain"; the null sender gets no row. This
   # server's own name is excluded: mail that already has an SRS sender goes
   # straight out, so it cannot loop. Campaign mail from a sending subdomain
   # (campaigns) is not a forward either and keeps its own sender, which
   # carries the bounce address the API reads.
-  write_map srs-forward "SELECT 'srsfwd:[127.0.0.1]:10027' WHERE '%d' <> '${srs_host}' AND NOT EXISTS (SELECT 1 FROM mail_domains WHERE domain = '%d') AND NOT EXISTS (SELECT 1 FROM mail_campaign_domains WHERE domain = '%d')"
+  write_map srs-forward "SELECT 'srsfwd:[127.0.0.1]:10027' WHERE '%u' <> '' AND '%d' <> '${srs_host}' AND NOT EXISTS (SELECT 1 FROM mail_campaign_domains WHERE domain = '%d') AND (NOT EXISTS (SELECT 1 FROM mail_domains WHERE domain = '%d') OR NOT EXISTS (SELECT 1 FROM mail_sender_logins WHERE sender = split_part('%u', '+', 1) || '@' || '%d'))"
   # The server's own name receives returned forwards, unless it is also a
   # hosted mail domain (Postfix refuses a name that is both).
   write_map srs-domain "SELECT '%s' WHERE '%s' = '${srs_host}' AND NOT EXISTS (SELECT 1 FROM mail_domains WHERE domain = '%s')"
