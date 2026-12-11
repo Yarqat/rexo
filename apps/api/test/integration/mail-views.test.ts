@@ -69,7 +69,7 @@ describe('the four mail views', () => {
     const columns = await t.db.$queryRaw<Array<{ table_name: string; column_name: string; data_type: string }>>`
       SELECT table_name, column_name, data_type FROM information_schema.columns
       WHERE table_schema = 'public'
-        AND table_name IN ('mail_domains', 'mail_mailboxes', 'mail_aliases', 'mail_sender_logins')
+        AND table_name IN ('mail_domains', 'mail_mailboxes', 'mail_aliases', 'mail_sender_logins', 'mail_app_passwords')
       ORDER BY table_name, ordinal_position`;
     const views = await t.db.$queryRaw<Array<{ table_name: string }>>`
       SELECT table_name FROM information_schema.views WHERE table_schema = 'public' ORDER BY table_name`;
@@ -77,6 +77,8 @@ describe('the four mail views', () => {
       // sharing: Dovecot ACL sync and shared-mailbox list, Postfix group policy
       'mail_acl',
       'mail_aliases',
+      // identity: app passwords (second Dovecot passdb)
+      'mail_app_passwords',
       'mail_domains',
       'mail_group_policies',
       'mail_group_senders',
@@ -89,6 +91,7 @@ describe('the four mail views', () => {
     for (const c of columns) (shape[c.table_name] ??= []).push(`${c.column_name}:${c.data_type}`);
     expect(shape).toEqual({
       mail_aliases: ['source:text', 'destination:text'],
+      mail_app_passwords: ['email:text', 'lookup:text', 'password:text'],
       mail_domains: ['domain:text'],
       mail_mailboxes: ['email:text', 'password:text', 'quota_bytes:bigint', 'maildir:text', 'can_login:boolean', 'can_send:boolean'],
       mail_sender_logins: ['sender:text', 'login:text'],
@@ -97,7 +100,7 @@ describe('the four mail views', () => {
 
   it('let rexo_mail read the views and nothing else', async () => {
     await expect(domains()).resolves.toEqual([]);
-    for (const table of ['mailboxes', 'domains', 'aliases', 'admins', 'sessions', 'api_tokens', 'dkim_keys', 'organizations', 'audit_events']) {
+    for (const table of ['mailboxes', 'domains', 'aliases', 'admins', 'sessions', 'api_tokens', 'dkim_keys', 'organizations', 'audit_events', 'mailbox_app_passwords', 'webauthn_credentials', 'webhook_endpoints', 'sso_providers', 'organization_identity_settings']) {
       await expect(t.mailDb.$queryRawUnsafe(`SELECT * FROM ${table} LIMIT 1`), table).rejects.toThrow(/permission denied/);
     }
     // Writing through a view fails one way or another: no privilege, or the view is not writable at all.
@@ -112,6 +115,7 @@ describe('the four mail views', () => {
     expect(grants.map((g) => `${g.table_name}:${g.privilege_type}`)).toEqual([
       'mail_acl:SELECT',
       'mail_aliases:SELECT',
+      'mail_app_passwords:SELECT',
       'mail_domains:SELECT',
       'mail_group_policies:SELECT',
       'mail_group_senders:SELECT',

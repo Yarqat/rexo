@@ -24,6 +24,7 @@ import { DnsResolver } from './domains/dns-resolver';
 import { DomainsController } from './domains/domains.controller';
 import { DomainsService } from './domains/domains.service';
 import { EventsModule } from './events/events.module';
+import { IdentityModule } from './identity/identity.module';
 import { CoreModule } from './infra/core.module';
 // delivery
 import { DeliveryModule } from './delivery/delivery.module';
@@ -62,6 +63,8 @@ export class AppModule {
         SharingModule,
         // delivery
         DeliveryModule,
+        // identity: app passwords, passkeys, webhooks, single sign-on.
+        IdentityModule,
       ],
       controllers: [
         ServicesController,

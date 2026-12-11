@@ -240,6 +240,11 @@ export interface TestApp {
 
 export type ConfigOverrides = Record<string, string>;
 
+export interface StartOptions {
+  /** Providers to replace (e.g. a stand-in directory or network policy). */
+  providers?: Array<{ provide: unknown; useValue: unknown }>;
+}
+
 let redisDbCounter = 0;
 
 /** Creates an empty database owned by the API's role and runs the real migrations into it. */
@@ -269,7 +274,7 @@ export function nextRedisUrl(): string {
   return `redis://127.0.0.1:${services.redisPort}/${redisDb}`;
 }
 
-export async function startApp(overrides: ConfigOverrides = {}): Promise<TestApp> {
+export async function startApp(overrides: ConfigOverrides = {}, options: StartOptions = {}): Promise<TestApp> {
   setLogSilent(true);
   const { databaseUrl, mailDatabaseUrl } = await createDatabase();
 
@@ -315,10 +320,11 @@ export async function startApp(overrides: ConfigOverrides = {}): Promise<TestApp
   });
 
   const dns = new FakeDns();
-  const moduleRef = await Test.createTestingModule({ imports: [AppModule.forRoot(config)] })
+  let builder = Test.createTestingModule({ imports: [AppModule.forRoot(config)] })
     .overrideProvider(DnsResolver)
-    .useValue(dns)
-    .compile();
+    .useValue(dns);
+  for (const p of options.providers ?? []) builder = builder.overrideProvider(p.provide).useValue(p.useValue);
+  const moduleRef = await builder.compile();
   const app = moduleRef.createNestApplication<NestExpressApplication>({ ...APP_OPTIONS, logger: false });
   configureApp(app, config);
   await app.listen(0, '127.0.0.1');

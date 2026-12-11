@@ -18,6 +18,9 @@ import { LoginThrottleService } from './login-throttle.service';
 import { PasswordsService } from './passwords.service';
 import { type NewSession, SessionsService } from './sessions.service';
 import { TotpService } from './totp.service';
+// identity: passkeys as a second step, and the "require single sign-on" switch.
+import { invalidPasskey, WebauthnService } from '../identity/passkeys/webauthn.service';
+import { SsoPolicyService } from '../identity/sso/sso-policy.service';
 
 export interface LoginContext extends AuditContext {
   ip: string;
@@ -36,6 +39,8 @@ export class AuthService {
     private readonly throttle: LoginThrottleService,
     private readonly totp: TotpService,
     private readonly audit: AuditService,
+    private readonly webauthn: WebauthnService,
+    private readonly ssoPolicy: SsoPolicyService,
   ) {}
 
   async login(dto: LoginDto, ctx: LoginContext): Promise<{ me: MeDto; session: NewSession }> {
@@ -46,6 +51,11 @@ export class AuthService {
 
     const admin = await this.prisma.admin.findUnique({ where: { email }, include: { roles: true } });
     const passwordOk = await this.passwords.verifyAdminPassword(admin?.passwordHash ?? null, dto.password);
+
+    // identity: while single sign-on is required, passwords work only for the
+    // break-glass owners. Everyone else gets the same answer whether the
+    // password was right or not, after the same amount of work.
+    await this.ssoPolicy.assertLocalSignInAllowed(admin?.id ?? null);
 
     if (!admin || !passwordOk) {
       await this.failed(email, ctx, 'bad_password');
@@ -59,23 +69,44 @@ export class AuthService {
       throw forbidden('This account has been turned off. Ask the server owner to turn it back on.', 'account_disabled');
     }
 
-    if (admin.totpEnabledAt && admin.totpSecretEnc) {
+    const totpOn = Boolean(admin.totpEnabledAt && admin.totpSecretEnc);
+    const passkeys = await this.webauthn.count({ kind: 'admin', id: admin.id });
+    if (totpOn || passkeys > 0) {
+      const methods = [...(totpOn ? ['totp'] : []), ...(passkeys > 0 ? ['passkey'] : [])];
+      // A fresh passkey challenge comes with every "second step needed" answer.
+      const challenge = async (): Promise<Record<string, unknown>> => {
+        const passkeyOptions = passkeys > 0 ? await this.webauthn.authenticationOptions({ kind: 'admin', id: admin.id }) : null;
+        return { mfaRequired: true, mfaMethods: methods, ...(passkeyOptions ? { passkeyOptions } : {}) };
+      };
       const code = dto.totp?.trim();
-      if (!code) {
-        // Not a failure: the password was right, the panel now asks for the code.
-        throw new ApiError(401, 'mfa_required', 'Enter the code from your authenticator app.', undefined, {
-          mfaRequired: true,
-        });
-      }
-      const ok = await this.checkSecondFactor(admin.id, admin.totpSecretEnc, admin.recoveryCodeHashes, code);
-      if (!ok) {
-        await this.failed(email, ctx, 'bad_mfa_code');
+      if (dto.passkey !== undefined) {
+        if (!(passkeys > 0 && (await this.webauthn.verifyForOwner({ kind: 'admin', id: admin.id }, dto.passkey)))) {
+          await this.failed(email, ctx, 'bad_passkey');
+          const err = invalidPasskey();
+          throw new ApiError(401, err.code, err.message, undefined, await challenge());
+        }
+      } else if (code) {
+        const ok = await this.checkSecondFactor(admin.id, totpOn ? admin.totpSecretEnc : null, admin.recoveryCodeHashes, code);
+        if (!ok) {
+          await this.failed(email, ctx, 'bad_mfa_code');
+          throw new ApiError(
+            401,
+            'invalid_mfa_code',
+            totpOn
+              ? 'That code is not correct or has expired. Enter the current code from your authenticator app.'
+              : 'That recovery code is not correct. Use your passkey, or another recovery code.',
+            { totp: 'This code is not correct.' },
+            await challenge(),
+          );
+        }
+      } else {
+        // Not a failure: the password was right, the panel now asks for the second step.
         throw new ApiError(
           401,
-          'invalid_mfa_code',
-          'That code is not correct or has expired. Enter the current code from your authenticator app.',
-          { totp: 'This code is not correct.' },
-          { mfaRequired: true },
+          'mfa_required',
+          totpOn ? 'Enter the code from your authenticator app.' : 'Confirm with your passkey.',
+          undefined,
+          await challenge(),
         );
       }
     }
@@ -106,11 +137,11 @@ export class AuthService {
 
   private async checkSecondFactor(
     adminId: string,
-    sealedSecret: string,
+    sealedSecret: string | null,
     recoveryHashes: string[],
     code: string,
   ): Promise<boolean> {
-    if (await this.totp.verify(adminId, sealedSecret, code)) return true;
+    if (sealedSecret && (await this.totp.verify(adminId, sealedSecret, code))) return true;
     if (!this.totp.looksLikeRecoveryCode(code)) return false;
     const hash = this.totp.hashRecoveryCode(code);
     if (!recoveryHashes.includes(hash)) return false;
@@ -197,7 +228,8 @@ export class AuthService {
   async regenerateRecoveryCodes(actor: Actor, dto: RecoveryCodesRegenerateDto, ctx: AuditContext): Promise<RecoveryCodesDto> {
     const admin = await this.prisma.admin.findUnique({ where: { id: actor.adminId } });
     if (!admin) throw notFound('Your account');
-    if (!admin.totpEnabledAt || !admin.totpSecretEnc) {
+    const hasPasskeys = (await this.webauthn.count({ kind: 'admin', id: admin.id })) > 0;
+    if ((!admin.totpEnabledAt || !admin.totpSecretEnc) && !hasPasskeys) {
       throw conflict('mfa_not_enabled', 'Two-step sign-in is off, so there are no recovery codes. Turn it on first.');
     }
     const code = dto.code?.trim();
@@ -210,7 +242,7 @@ export class AuthService {
     }
     let confirmed = false;
     if (password) confirmed = await this.passwords.verifyAdminPassword(admin.passwordHash, password);
-    if (!confirmed && code) confirmed = await this.totp.verify(admin.id, admin.totpSecretEnc, code);
+    if (!confirmed && code && admin.totpSecretEnc) confirmed = await this.totp.verify(admin.id, admin.totpSecretEnc, code);
     if (!confirmed) {
       throw validationFailed(
         {
@@ -259,9 +291,16 @@ export class AuthService {
         'Two-step sign-in was not turned off: the password or code is not correct.',
       );
     }
+    // Recovery codes stay while passkeys remain: they are the way back in for those too.
+    const keepsRecovery = (await this.webauthn.count({ kind: 'admin', id: actor.adminId })) > 0;
     await this.prisma.admin.update({
       where: { id: actor.adminId },
-      data: { totpSecretEnc: null, totpPendingSecretEnc: null, totpEnabledAt: null, recoveryCodeHashes: [] },
+      data: {
+        totpSecretEnc: null,
+        totpPendingSecretEnc: null,
+        totpEnabledAt: null,
+        ...(keepsRecovery ? {} : { recoveryCodeHashes: [] }),
+      },
     });
     await this.sessions.revokeAllForAdmin(actor.adminId, actor.sessionId);
     await this.audit.record(

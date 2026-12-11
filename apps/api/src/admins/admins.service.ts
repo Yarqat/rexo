@@ -278,6 +278,8 @@ export class AdminsService {
         await tx.adminRole.createMany({ data: roles.map((r) => ({ ...r, adminId: existing.id })) });
       }
       const revokedTokens = revokesTokens ? (await tx.apiToken.deleteMany({ where: { adminId: existing.id } })).count : 0;
+      // identity: resetting two-step sign-in removes the account's passkeys too.
+      if (changed.includes('mfa')) await tx.webauthnCredential.deleteMany({ where: { adminId: existing.id } });
       const updated = await tx.admin.update({ where: { id: existing.id }, data, include: { roles: true } }).catch((err: unknown) => {
         // Another request took the address between the check above and now.
         if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
