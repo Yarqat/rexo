@@ -50,6 +50,7 @@ import type {
   PresendCheck,
   ScheduleInput,
 } from "./campaign-sending-types";
+import type { ProviderCatalog, ProviderTestResult, SendingProviderInput, SendingProviderTestInput, SendThrough } from "./send-through-types";
 import type { Ok, Paged } from "./types";
 
 const id = (value: string) => encodeURIComponent(value);
@@ -80,7 +81,21 @@ export function createCampaignsApi(http: Http) {
         http.post<SendingDomain>(`/sending-domains/${id(domainId)}/warmup`, { body: { target } }),
       stopWarmup: (domainId: string) => http.delete<SendingDomain>(`/sending-domains/${id(domainId)}/warmup`),
       health: (domainId: string, days = 30) => http.get<DomainHealth>(`/sending-domains/${id(domainId)}/health`, { query: { days } }),
+      /** Send through: this server or an outside provider. */
+      sendThrough: {
+        get: (domainId: string) => http.get<SendThrough>(`/sending-domains/${id(domainId)}/send-through`),
+        /** Applies the Postfix route at once; campaigns from the domain wait until it is in place. */
+        save: (domainId: string, input: SendingProviderInput) => http.put<SendThrough>(`/sending-domains/${id(domainId)}/send-through`, { body: input }),
+        /** Back to this server; the provider's credentials are deleted. */
+        remove: (domainId: string) => http.delete<SendThrough>(`/sending-domains/${id(domainId)}/send-through`),
+        test: (domainId: string, input: SendingProviderTestInput) =>
+          http.post<ProviderTestResult>(`/sending-domains/${id(domainId)}/send-through/test`, { body: input }),
+        /** A new events URL; the old one stops working at once. */
+        rotateWebhook: (domainId: string) => http.post<SendThrough>(`/sending-domains/${id(domainId)}/send-through/webhook`),
+      },
     },
+    /** The providers a sending domain can send through, with presets and setup steps. */
+    sendingProviders: () => http.get<ProviderCatalog>("/campaign-sending-providers"),
 
     lists: {
       list: (params?: OrgListParams) => http.get<Paged<CampaignList>>("/campaign-lists", { query: params }),

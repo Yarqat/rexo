@@ -133,6 +133,7 @@ const SENDING_DOMAIN = [
   "sentToday",
   "warmup",
   "slowdowns",
+  "sendThrough",
   "createdAt",
 ];
 const LIST = [

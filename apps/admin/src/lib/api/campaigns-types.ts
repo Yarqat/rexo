@@ -48,6 +48,8 @@ export interface SendingDomain {
   sentToday: number;
   warmup: Warmup;
   slowdowns: Slowdown[];
+  /** Send through: the outside provider, or null when this server sends. */
+  sendThrough: { kind: string; label: string } | null;
   createdAt: string;
 }
 
