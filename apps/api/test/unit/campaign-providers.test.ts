@@ -90,6 +90,7 @@ describe('send through: headers on outgoing mail', () => {
   it('switches provider tracking off and sets the Postmark stream only when given', () => {
     expect(get(providerHeaders('mailgun', TOKEN), 'X-Mailgun-Track')).toBe('no');
     expect(get(providerHeaders('postmark', TOKEN), 'X-PM-Message-Stream')).toBeUndefined();
+    expect(get(providerHeaders('postmark', TOKEN), 'X-PM-KeepID')).toBe('true');
     expect(get(providerHeaders('postmark', TOKEN, { messageStream: 'broadcast' }), 'X-PM-Message-Stream')).toBe('broadcast');
     expect(get(providerHeaders('ses', TOKEN, { configurationSet: 'rexo-events' }), 'X-SES-CONFIGURATION-SET')).toBe('rexo-events');
     for (const kind of PROVIDER_KINDS) for (const [, value] of providerHeaders(kind, TOKEN, { messageStream: 'b' })) expect(value).not.toMatch(/[\r\n]/);

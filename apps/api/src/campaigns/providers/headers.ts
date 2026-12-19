@@ -51,6 +51,8 @@ export function providerHeaders(kind: ProviderKind, token: string, options: Prov
         ['X-PM-Metadata-rexo', token],
         ['X-PM-TrackOpens', 'false'],
         ['X-PM-TrackLinks', 'None'],
+        // Keeps Rexo's Message-ID, which Rexo's DKIM signature covers.
+        ['X-PM-KeepID', 'true'],
         ...(options.messageStream ? ([['X-PM-Message-Stream', options.messageStream]] as Array<[string, string]>) : []),
       ];
     case 'elasticemail':
