@@ -150,6 +150,36 @@ describe.skipIf(!hasPython())('mail-ops agent (Python, in the Postfix container)
     expect(current.hash).toBe(hash);
   });
 
+  it('routes only a campaign sending domain through its provider (send through)', async () => {
+    const res = await call(agent, 'PUT', '/relay', {
+      relays: [
+        { match: '*', host: 'smtp.relay.example.net', port: 587, tls: 'starttls', username: 'server-user', password: 'server-pass-1' },
+        { match: 'example.org', host: 'smtp.example.net', port: 465, tls: 'tls', username: 'org-user', password: 'org-pass' },
+        { match: 'news.example.org', host: 'smtp.eu.mailgun.org', port: 587, tls: 'starttls', username: 'postmaster@news.example.org', password: 'mg-secret' },
+      ],
+    });
+    expect(res.status).toBe(200);
+    const relayDir = path.join(dir, 'a', 'state', 'relay');
+    const lines = readFileSync(path.join(relayDir, 'transport.regexp'), 'utf8').split('\n').filter((l) => l && !l.startsWith('#'));
+    // Postfix regexp tables: first match wins, case-insensitive.
+    const route = (sender: string): string | null => {
+      for (const line of lines) {
+        const m = /^\/(.*)\/ (\S+)$/.exec(line);
+        if (m && new RegExp(m[1] as string, 'i').test(sender)) return m[2] as string;
+      }
+      return null;
+    };
+    expect(route('bounces+0123abcd@news.example.org')).toBe('rexo-relay:[smtp.eu.mailgun.org]:587');
+    expect(route('Bounces+SYSTEM@NEWS.example.org')).toBe('rexo-relay:[smtp.eu.mailgun.org]:587');
+    // Everyday mail of the parent domain keeps its own route; nothing else is caught by the provider line.
+    expect(route('hana@example.org')).toBe('rexo-relay-tls:[smtp.example.net]:465');
+    expect(route('x@sub.news.example.org')).toBe('rexo-relay:[smtp.relay.example.net]:587');
+    expect(route('x@news.example.org.evil.test')).toBe('rexo-relay:[smtp.relay.example.net]:587');
+    const passwords = readFileSync(path.join(relayDir, 'sasl_passwd'), 'utf8').split('\n').filter((l) => l && !l.startsWith('#'));
+    // Keyed by the sending domain, so smtp_sender_dependent_authentication picks the provider's sign-in.
+    expect(passwords).toContain('@news.example.org postmaster@news.example.org:mg-secret');
+  });
+
   it('refuses relay settings that could add lines to a map', async () => {
     const bad = [
       { match: 'example.org\n/./ smtp:', host: 'smtp.example.net', port: 587, tls: 'starttls' },

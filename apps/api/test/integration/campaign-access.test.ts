@@ -71,6 +71,11 @@ const CAMPAIGN_ADMIN_ONLY = new Set([
   'DELETE /sending-domains/:id',
   'POST /sending-domains/:id/warmup',
   'DELETE /sending-domains/:id/warmup',
+  // Send through: choosing the provider, its credentials, tests and the events URL.
+  'PUT /sending-domains/:id/send-through',
+  'DELETE /sending-domains/:id/send-through',
+  'POST /sending-domains/:id/send-through/test',
+  'POST /sending-domains/:id/send-through/webhook',
   'POST /campaign-verification',
   'DELETE /campaign-verification',
   // Letting workflow webhooks reach internal addresses, and their signing secret.

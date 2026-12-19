@@ -153,6 +153,7 @@ export * from "./types";
 export * from "./mail-ops";
 // campaigns
 export * from "./campaigns-types";
+export * from "./send-through-types";
 export * from "./campaign-access";
 export * from "./workflows-types";
 export * from "./analytics-types";

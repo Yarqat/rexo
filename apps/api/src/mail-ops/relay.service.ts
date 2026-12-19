@@ -26,9 +26,14 @@ import { findDomain, findManageableDomain } from './scope';
 const PASSWORD_PURPOSE = 'relay-password';
 const SYNC_KEY = 'mail_ops.relay_sync';
 
+/** SecretBox purpose of a campaign sending provider's password (src/campaigns/providers). */
+export const CAMPAIGN_PROVIDER_PURPOSE = 'campaign-provider-password';
+
 interface SyncState {
   fingerprint: string | null;
   agentHash: string | null;
+  /** match -> keyed fingerprint of that line, as last applied. */
+  entries: Record<string, string>;
   at: string | null;
   error: string | null;
 }
@@ -324,8 +329,46 @@ export class RelayService {
 
   // --- Writing the Postfix maps --------------------------------------------------------
 
-  /** What Postfix should use now: the enabled server relay, and enabled relays of domains that can send. */
+  /**
+   * Send through: campaign sending domains that go through an outside
+   * provider. Each is one more line in the same maps, keyed by the sending
+   * domain, so only mail whose envelope sender is on that subdomain (its
+   * campaigns, workflows, tests and confirmations) takes that route;
+   * everyday mail from the parent domain is untouched. A sending domain
+   * whose domain or organisation is suspended is left out: the campaign
+   * listener refuses its mail anyway.
+   */
+  async campaignProviderRelays(): Promise<AgentRelay[]> {
+    const rows = await this.prisma.campaignSendingProvider.findMany({
+      where: { sendingDomain: { parentDomain: { suspended: false, organization: { suspended: false } } } },
+      include: { sendingDomain: { select: { name: true } } },
+    });
+    const relays: AgentRelay[] = [];
+    for (const row of rows) {
+      let password: string;
+      try {
+        password = this.box.open(CAMPAIGN_PROVIDER_PURPOSE, row.passwordEnc);
+      } catch {
+        log('error', 'A stored provider password could not be decrypted. Was REXO_SECRET_KEY changed?', { sendingDomainId: row.sendingDomainId });
+        continue;
+      }
+      relays.push({
+        match: row.sendingDomain.name,
+        host: row.host,
+        port: row.port,
+        tls: row.tlsMode === 'tls' ? 'tls' : 'starttls',
+        username: row.username,
+        password,
+      });
+    }
+    return relays;
+  }
+
+  /** What Postfix should use now: the enabled server relay, enabled relays of domains that can send, and campaign providers. */
   async desiredRelays(): Promise<AgentRelay[]> {
+    const campaign = await this.campaignProviderRelays();
+    // A sending domain is never also a mail domain, but if one ever were, its provider wins.
+    const taken = new Set(campaign.map((r) => r.match));
     const rows = await this.prisma.relayHost.findMany({ where: { enabled: true } });
     const domainIds = rows.map((r) => r.domainId).filter((id): id is string => id !== null);
     const active = new Map(
@@ -336,10 +379,10 @@ export class RelayService {
         })
       ).map((d) => [d.id, d.name]),
     );
-    const relays: AgentRelay[] = [];
+    const relays: AgentRelay[] = [...campaign];
     for (const row of rows) {
       const match = row.domainId === null ? '*' : active.get(row.domainId);
-      if (!match) continue;
+      if (!match || taken.has(match)) continue;
       const password = this.password(row);
       // A relay whose password cannot be read is left out rather than used without one.
       if (row.passwordEnc && password === null) continue;
@@ -360,10 +403,34 @@ export class RelayService {
     return createHmac('sha256', this.config.secretKey).update(JSON.stringify(relays)).digest('hex');
   }
 
+  /** One keyed fingerprint per line of the maps, so a single domain's route can be checked. */
+  private entries(relays: AgentRelay[]): Record<string, string> {
+    return Object.fromEntries(relays.map((r) => [r.match, this.fingerprint([r])]));
+  }
+
   private async readState(): Promise<SyncState> {
     const row = await this.prisma.setting.findUnique({ where: { key: SYNC_KEY } });
     const value = (row?.value ?? {}) as Partial<SyncState>;
-    return { fingerprint: value.fingerprint ?? null, agentHash: value.agentHash ?? null, at: value.at ?? null, error: value.error ?? null };
+    return {
+      fingerprint: value.fingerprint ?? null,
+      agentHash: value.agentHash ?? null,
+      entries: value.entries && typeof value.entries === 'object' ? value.entries : {},
+      at: value.at ?? null,
+      error: value.error ?? null,
+    };
+  }
+
+  /**
+   * Send through: whether Postfix routes this sending domain through its
+   * provider now, with the settings stored. Campaign and workflow sending
+   * waits until it does, so mail meant for the provider never leaves from
+   * this server's own address instead.
+   */
+  async campaignRouteApplied(sendingDomainName: string): Promise<boolean> {
+    const wanted = (await this.campaignProviderRelays()).find((r) => r.match === sendingDomainName);
+    if (!wanted) return false;
+    const state = await this.readState();
+    return state.entries[sendingDomainName] === this.fingerprint([wanted]);
   }
 
   private async writeState(state: SyncState): Promise<void> {
@@ -409,11 +476,11 @@ export class RelayService {
       const state = await this.readState();
       const agentHash = await this.agent.relayHash();
       if (state.fingerprint === fingerprint && agentHash !== null && state.agentHash === agentHash && state.error === null) {
-        await this.writeState({ ...state, at: at.toISOString() });
+        await this.writeState({ ...state, entries: this.entries(desired), at: at.toISOString() });
         return { applied: true, checkedAt: at, message: null };
       }
       const applied = await this.agent.applyRelays(desired);
-      await this.writeState({ fingerprint, agentHash: applied, at: at.toISOString(), error: null });
+      await this.writeState({ fingerprint, agentHash: applied, entries: this.entries(desired), at: at.toISOString(), error: null });
       return { applied: true, checkedAt: at, message: null };
     } catch (err) {
       const message =
@@ -424,9 +491,14 @@ export class RelayService {
             : 'The relay settings could not be applied.';
       if (!(err instanceof AgentRefused) && !(err instanceof AgentUnavailable)) log('error', 'Relay sync failed.', { err });
       const state = await this.readState().catch(() => null);
-      await this.writeState({ fingerprint: state?.fingerprint ?? null, agentHash: state?.agentHash ?? null, at: at.toISOString(), error: message }).catch(
-        () => undefined,
-      );
+      // What the agent applied last is still what Postfix uses, so its entries are kept.
+      await this.writeState({
+        fingerprint: state?.fingerprint ?? null,
+        agentHash: state?.agentHash ?? null,
+        entries: state?.entries ?? {},
+        at: at.toISOString(),
+        error: message,
+      }).catch(() => undefined);
       return { applied: false, checkedAt: at, message };
     }
   }

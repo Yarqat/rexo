@@ -44,6 +44,11 @@ import { WorkflowEngine } from './workflows.engine';
 import { WorkflowFeedback } from './workflows.feedback';
 import { WorkflowOutbox } from './workflows.outbox';
 import { WorkflowsService } from './workflows.service';
+import { MailOpsModule } from '../mail-ops/mail-ops.module';
+import { PROVIDER_CONTROLLERS } from './providers/providers.controller';
+import { ProviderEventsService } from './providers/provider-events.service';
+import { SendingProvidersService } from './providers/providers.service';
+import { ProviderRouting } from './providers/routing.service';
 
 /**
  * Campaigns: opted-in bulk mail from sending subdomains. Relies on the
@@ -52,7 +57,8 @@ import { WorkflowsService } from './workflows.service';
  */
 @Module({
   // Campaign activity follows the delivery retention period, like other tracking.
-  imports: [DeliveryModule],
+  // Send through: the relay maps (MailOpsModule's RelayService) carry each provider's route.
+  imports: [DeliveryModule, MailOpsModule],
   controllers: [
     ...CAMPAIGN_CONTROLLERS,
     ...SEGMENT_CONTROLLERS,
@@ -65,6 +71,8 @@ import { WorkflowsService } from './workflows.service';
     PublicCampaignsController,
     WebVersionController,
     InboundController,
+    // send through an outside provider (src/campaigns/providers)
+    ...PROVIDER_CONTROLLERS,
   ],
   providers: [
     SegmentsService,
@@ -102,6 +110,10 @@ import { WorkflowsService } from './workflows.service';
     CampaignAnalyticsService,
     CampaignInsightsService,
     WebVersionService,
+    // send through an outside provider
+    SendingProvidersService,
+    ProviderEventsService,
+    ProviderRouting,
   ],
 })
 export class CampaignsModule implements NestModule {

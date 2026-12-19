@@ -84,6 +84,37 @@ export class WorkflowFeedback {
     return { kind: 'delivery', messageId: message.id };
   }
 
+  /**
+   * Send through: one event from a provider's webhook, already matched to a
+   * workflow message of this sending domain for this recipient. Goes through
+   * the same paths as reports by mail.
+   */
+  async providerEvent(
+    message: CampaignWorkflowMessage,
+    event: { kind: 'hard_bounce' | 'soft_bounce' | 'deferred' | 'delivered' | 'complaint' | 'unsubscribe'; detail: string; feedbackType?: string },
+  ): Promise<void> {
+    const domainId = message.sendingDomainId ?? '';
+    if (event.kind === 'complaint') {
+      await this.complaint(message.id, domainId, event.feedbackType ?? 'abuse');
+      return;
+    }
+    if (event.kind === 'unsubscribe') {
+      await this.prisma.campaignWorkflowMessage.updateMany({ where: { id: message.id, unsubscribedAt: null }, data: { unsubscribedAt: new Date() } });
+      if (message.subscriberId) {
+        await this.prisma.campaignSubscriber.updateMany({
+          where: { id: message.subscriberId, status: { in: ['subscribed', 'pending'] } },
+          data: { status: 'unsubscribed', unsubscribedAt: new Date() },
+        });
+      }
+      await suppress(this.prisma, message.organizationId, message.email, 'unsubscribed', event.detail || 'Unsubscribed through the sending provider.');
+      return;
+    }
+    const action = event.kind === 'delivered' ? 'delivered' : event.kind === 'deferred' ? 'delayed' : 'failed';
+    await this.dsn(message.id, domainId, [
+      { recipient: message.email, action, status: '', diagnostic: event.detail, bounceType: event.kind === 'hard_bounce' ? 'hard' : event.kind === 'soft_bounce' ? 'soft' : null },
+    ]);
+  }
+
   private async count(message: CampaignWorkflowMessage, counter: Counter): Promise<void> {
     if (!message.sendingDomainId) return;
     await countReport(this.prisma, message.sendingDomainId, utcDay(message.sentAt ?? new Date()), message.provider, counter);

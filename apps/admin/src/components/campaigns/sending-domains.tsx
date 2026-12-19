@@ -17,6 +17,7 @@ import { ListCard, type Column } from "../table";
 import { useToast } from "../toast";
 import { Badge, Button, Card, CardHeader, FormError, LinkButton, Notice, PageHeader, SelectField, TextField } from "../ui";
 import { PROVIDER_NAME, Stats, rate } from "./common";
+import { SendThroughCard } from "./send-through";
 
 function StatusBadge({ domain }: { domain: SendingDomain }) {
   return domain.status === "verified" ? (
@@ -115,6 +116,12 @@ export function SendingDomainsPanel() {
       cell: (d) => `${formatCount(d.sentToday)} of ${formatCount(d.todayCap)}`,
     },
     {
+      id: "sendThrough",
+      header: "Sends through",
+      hideBelow: "sm",
+      cell: (d) => d.sendThrough?.label ?? "This server",
+    },
+    {
       id: "warmup",
       header: "Warm-up",
       hideBelow: "md",
@@ -187,7 +194,11 @@ function WarmupCard({ domain, onChange, manages }: { domain: SendingDomain; onCh
     <Card>
       <CardHeader
         title="Warm-up"
-        description="A new domain has no history with mail providers. The schedule starts small and raises the daily limit as long as the numbers stay healthy."
+        description={
+          domain.sendThrough
+            ? `Optional while ${domain.sendThrough.label} sends this domain's mail: its addresses already have a history. A new domain still gains from starting small, and the daily limit applies either way.`
+            : "A new domain has no history with mail providers. The schedule starts small and raises the daily limit as long as the numbers stay healthy."
+        }
       />
       <div className="flex flex-col gap-4 p-5">
         {domain.warmup.enabled ? (
@@ -456,6 +467,15 @@ export function SendingDomainDetail({ id }: { id: string }) {
                   </ul>
                 </div>
               </Card>
+              <SendThroughCard
+                domainId={domain.id}
+                domainName={domain.name}
+                manages={manages}
+                onSaved={async () => {
+                  // The DNS check is run again for the new route; show its result.
+                  update(await api.campaigns.sendingDomains.get(domain.id));
+                }}
+              />
               <WarmupCard key={`w-${domain.warmup.enabled}`} domain={domain} onChange={update} manages={manages} />
               {manages ? <LimitCard domain={domain} onChange={update} /> : null}
               <HealthCard domainId={domain.id} />

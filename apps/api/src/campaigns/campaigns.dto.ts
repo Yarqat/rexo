@@ -133,6 +133,8 @@ export class SendingDomainDto {
   sentToday!: number;
   warmup!: WarmupDto;
   slowdowns!: SlowdownDto[];
+  /** Send through: the outside provider this domain's mail goes through, or null when this server sends it. */
+  sendThrough!: { kind: string; label: string } | null;
   createdAt!: Date;
 }
 

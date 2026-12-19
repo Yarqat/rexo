@@ -1,5 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import type { CampaignDkimKey, CampaignSendingDomain, Prisma } from '@prisma/client';
+import type { CampaignDkimKey, CampaignSendingDomain, CampaignSendingProvider, Prisma } from '@prisma/client';
+import { PROVIDERS as PROVIDER_CATALOG, type ProviderKind } from './providers/catalog';
+import { optionsOf } from './providers/options';
 import { AuditService } from '../audit/audit.service';
 import type { Actor } from '../auth/actor';
 import type { RequestContext } from '../auth/decorators';
@@ -74,6 +76,53 @@ function slowdownList(raw: Prisma.JsonValue): SlowdownDto[] {
 
 const emptyStats = (): DayStats => ({ sent: 0, delivered: 0, deferred: 0, bounced: 0, complained: 0 });
 
+/** The include a provider's SPF record needs: the catalog's, or the one given for Other SMTP. */
+export function providerSpfInclude(provider: Pick<CampaignSendingProvider, 'kind' | 'options'>): string | null {
+  const preset = PROVIDER_CATALOG[provider.kind as ProviderKind]?.spfInclude ?? null;
+  return preset ?? optionsOf(provider).spfInclude ?? null;
+}
+
+/**
+ * Send through: SPF and PTR for a domain whose mail a provider sends. SPF
+ * passes when the record includes the provider (this server's address is
+ * not needed: it sends none of this domain's mail); PTR is this server's
+ * own name and does not apply.
+ */
+export function providerDnsRecord(record: DnsRecordResult, domain: string, provider: Pick<CampaignSendingProvider, 'kind' | 'options'>): DnsRecordResult {
+  const label = PROVIDER_CATALOG[provider.kind as ProviderKind]?.label ?? provider.kind;
+  if (record.type === 'PTR') {
+    return { ...record, expected: '', found: [], status: 'ok', lookupFailed: false, help: `Not needed: ${label} sends this domain's mail from its own addresses, with their own reverse DNS.` };
+  }
+  if (record.lookupFailed) return record;
+  const spf = record.found.filter((t) => /^v=spf1(\s|$)/i.test(t.trim()));
+  const include = providerSpfInclude(provider);
+  if (spf.length > 1) {
+    return { ...record, status: 'mismatch', help: `${domain} has more than one SPF record, which makes other servers ignore all of them. Combine them into a single TXT record.` };
+  }
+  const current = spf[0] ?? null;
+  if (!include) {
+    return current
+      ? { ...record, expected: current, status: 'ok', help: `${label} sends this domain's mail. Make sure this record includes what your provider names for SPF.` }
+      : { ...record, expected: 'v=spf1 include:<your provider> ~all', status: 'missing', help: `Add a TXT record with the SPF include your provider names, for example "v=spf1 include:spf.example.net ~all".` };
+  }
+  const escaped = include.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (current && new RegExp(`(^|\\s)\\+?include:${escaped}(\\s|$)`, 'i').test(current)) {
+    return { ...record, expected: current, status: 'ok', help: `${label} sends this domain's mail and the SPF record allows it (include:${include}).` };
+  }
+  // The include goes before the "all" part, keeping everything else.
+  const expected = !current
+    ? `v=spf1 include:${include} ~all`
+    : /\s[~?+-]?all\s*$/i.test(current)
+      ? current.replace(/\s+([~?+-]?all)\s*$/i, ` include:${include} $1`)
+      : `${current} include:${include}`;
+  return {
+    ...record,
+    expected,
+    status: current ? 'mismatch' : 'missing',
+    help: `${label} sends this domain's mail, so its SPF record must include ${include}. Publish the value shown; this server's own address is not needed for it.`,
+  };
+}
+
 @Injectable()
 export class SendingDomainsService {
   constructor(
@@ -91,6 +140,7 @@ export class SendingDomainsService {
       where: { sendingDomainId_day_provider: { sendingDomainId: row.id, day: today, provider: 'all' } },
     });
     const key = row.dkimKeys.find((k) => k.current) ?? null;
+    const provider = await this.prisma.campaignSendingProvider.findUnique({ where: { sendingDomainId: row.id }, select: { kind: true } });
     return {
       id: row.id,
       organizationId: row.organizationId,
@@ -107,6 +157,7 @@ export class SendingDomainsService {
       sentToday: day?.sent ?? 0,
       warmup: warmupOf(row),
       slowdowns: slowdownList(row.providerSlowdown),
+      sendThrough: provider ? { kind: provider.kind, label: PROVIDER_CATALOG[provider.kind as ProviderKind]?.label ?? provider.kind } : null,
       createdAt: row.createdAt,
     };
   }
@@ -252,20 +303,28 @@ export class SendingDomainsService {
     return this.toDto(updated);
   }
 
-  /** The five checks, with DMARC allowed to come from the parent domain (receivers fall back to it). */
+  /**
+   * The five checks, with DMARC allowed to come from the parent domain
+   * (receivers fall back to it). Send through: for a domain that sends
+   * through a provider, SPF asks for the provider's include instead of this
+   * server, and PTR (this server's own name) does not apply. MX, DKIM (Rexo
+   * still signs) and DMARC stay as they are.
+   */
   async lookup(row: Row): Promise<DnsRecordResult[]> {
     const key = row.dkimKeys.find((k) => k.current) ?? null;
+    const provider = await this.prisma.campaignSendingProvider.findUnique({ where: { sendingDomainId: row.id } });
     const records = await this.support.dnsHealth.check({
       domain: row.name,
       dkimSelector: key?.selector ?? null,
       dkimPublicKey: key?.publicKey ?? null,
       // Only bounces+…@ and fbl@ are accepted there, so no TLS reports.
       tlsReporting: false,
-      ...((await this.sendingIps.dnsHintsForSendingDomain(row.id)) ?? {}),
+      ...(provider ? {} : ((await this.sendingIps.dnsHintsForSendingDomain(row.id)) ?? {})),
     });
     const parent = await this.prisma.domain.findUnique({ where: { id: row.parentDomainId }, select: { name: true } });
     return Promise.all(
       records.map(async (record) => {
+        if (provider && (record.type === 'SPF' || record.type === 'PTR')) return providerDnsRecord(record, row.name, provider);
         if (record.type === 'MX' && record.status !== 'ok' && !record.lookupFailed) {
           return { ...record, help: `${record.help} Bounce reports for campaigns come back to ${row.name}, so its MX record must point to this server.` };
         }

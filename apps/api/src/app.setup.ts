@@ -5,6 +5,7 @@ import type { RexoRequest } from './auth/actor';
 import helmet from 'helmet';
 import { PUBLIC_FORM_PATH_RE } from './campaigns/form-body.middleware';
 import { IMAGE_BODY_TYPE_RE, IMAGE_UPLOAD_PATH_RE } from './campaigns/image-body.middleware';
+import { PROVIDER_EVENTS_PATH_RE, providerEventsBody } from './campaigns/providers/body.middleware';
 import { buildOpenApi, OpenApiHolder } from './common/openapi';
 import { requestMiddleware } from './common/request.middleware';
 import { createValidationPipe } from './common/validation';
@@ -20,6 +21,10 @@ function jsonOnly(req: RexoRequest, res: Response, next: NextFunction): void {
   // unsubscribes are plain form posts. Those routes use no cookies, so a
   // cross-site form gains nothing there (see FormBodyMiddleware).
   if (PUBLIC_FORM_PATH_RE.test(req.path)) return next();
+  // campaigns: provider webhooks (send through) come as JSON, text/plain
+  // (Amazon SNS) or forms, and are read as raw bytes (providerEventsBody).
+  // They carry no cookies and are checked by token and signature.
+  if (PROVIDER_EVENTS_PATH_RE.test(req.path)) return next();
   // campaigns: image uploads send the file itself (see ImageBodyMiddleware).
   if (IMAGE_UPLOAD_PATH_RE.test(req.path) && IMAGE_BODY_TYPE_RE.test(req.headers['content-type'] ?? '')) return next();
   res.status(415).json({
@@ -67,6 +72,8 @@ export function configureApp(app: NestExpressApplication, config: AppConfig): vo
   // urlencoded or multipart data without a preflight, but not JSON, so this
   // also keeps cross-site forms away from sign-in and setup.
   app.use(jsonOnly);
+  // Before the JSON parser: provider webhooks need their exact bytes and may be larger.
+  app.use(providerEventsBody);
   app.useBodyParser('json', { limit: '100kb' });
   app.use(cookieParser());
   app.useGlobalPipes(createValidationPipe());
