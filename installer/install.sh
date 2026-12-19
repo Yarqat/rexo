@@ -5500,10 +5500,21 @@ log_summary() {
 # it is on screen without scrolling. When the hostname does not point here
 # yet, one line above it says when the link will open.
 print_setup_link() {
-  local token link
+  local token link status=""
   token="$(env_get "$REXO_ENV_FILE" REXO_BOOTSTRAP_TOKEN)"
   link="https://$HOSTNAME_FQDN/admin/setup?token=$token"
   say ""
+  # On a re-run or an update the owner account usually exists already, and
+  # the setup link no longer works: point to the sign-in page instead.
+  if have curl; then
+    status="$(curl -ksS --max-time 8 --resolve "$HOSTNAME_FQDN:443:127.0.0.1" "https://$HOSTNAME_FQDN/api/v1/setup/status" 2>/dev/null || true)"
+  fi
+  if grep -E '"needsSetup"[[:space:]]*:[[:space:]]*false' <<<"$status" >/dev/null; then
+    say "  Setup is already finished. Sign in at:"
+    printf '  %s%s%s\n' "$C_BOLD$C_BLUE" "https://$HOSTNAME_FQDN/admin" "$C_RESET"
+    log_line "  https://$HOSTNAME_FQDN/admin"
+    return 0
+  fi
   case "$READY_DNS" in
     missing | wrong) say "  It opens once $HOSTNAME_FQDN points to ${PUBLIC_IPV4:-this server}." ;;
   esac

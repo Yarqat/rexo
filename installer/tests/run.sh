@@ -3547,6 +3547,26 @@ lib_curl_stub() {
   }
 }
 
+# A re-run or an update on a server whose owner account exists ends with the
+# sign-in address, not a setup link that no longer works.
+test_setup_link_after_setup_points_to_sign_in() {
+  local out env="$WORK/setup-link.env"
+  printf 'REXO_BOOTSTRAP_TOKEN=abc123\n' >"$env"
+  curl() { printf '{"needsSetup":false}'; }
+  out="$(REXO_ENV_FILE="$env" HOSTNAME_FQDN=mail.example.org READY_DNS=ok print_setup_link 2>&1)"
+  assert_contains "$out" "Setup is already finished. Sign in at:"
+  assert_contains "$out" "https://mail.example.org/admin"
+  assert_not_contains "$out" "token=abc123" "no setup link once setup is finished"
+  # Before setup, or when Rexo does not answer, the link is shown as before.
+  curl() { printf '{"needsSetup":true}'; }
+  out="$(REXO_ENV_FILE="$env" HOSTNAME_FQDN=mail.example.org READY_DNS=ok print_setup_link 2>&1)"
+  assert_contains "$out" "https://mail.example.org/admin/setup?token=abc123"
+  curl() { return 7; }
+  out="$(REXO_ENV_FILE="$env" HOSTNAME_FQDN=mail.example.org READY_DNS=ok print_setup_link 2>&1)"
+  assert_contains "$out" "https://mail.example.org/admin/setup?token=abc123"
+  unset -f curl
+}
+
 test_news_sending() {
   lib_curl_stub
   rm -f "$WORK/lib-posts"
