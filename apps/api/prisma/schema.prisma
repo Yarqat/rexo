@@ -996,6 +996,8 @@ model CampaignSendingDomain {
   campaigns    Campaign[]
   lists        CampaignList[]
   workflows    CampaignWorkflow[]
+  /// Send through: an outside provider, or none (this server sends).
+  sendingProvider CampaignSendingProvider?
 
   @@index([organizationId])
   @@index([parentDomainId])
@@ -1018,6 +1020,71 @@ model CampaignDkimKey {
 
   @@unique([sendingDomainId, selector])
   @@map("campaign_dkim_keys")
+}
+
+/// Send through: the outside provider (Mailgun, Amazon SES, ...) a sending
+/// domain's mail goes through. No row: this server sends it, directly or
+/// through the campaign's IP pool. The mail-ops agent writes it into the
+/// relay maps keyed by the sending domain (src/mail-ops/relay.service.ts).
+model CampaignSendingProvider {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sendingDomainId String    @unique @map("sending_domain_id") @db.Uuid
+  organizationId  String    @map("organization_id") @db.Uuid
+  /// ses | mailgun | sendgrid | brevo | mailjet | sparkpost | postmark | elasticemail | smtp2go | mailersend | smtp
+  kind            String
+  /// Mailgun and SparkPost: us | eu. Amazon SES: the AWS region. Empty otherwise.
+  region          String    @default("")
+  host            String
+  port            Int
+  /// starttls | tls
+  tlsMode         String    @map("tls_mode")
+  username        String
+  /// SecretBox ciphertext (purpose "campaign-provider-password"); never returned.
+  passwordEnc     String    @map("password_enc")
+  /// Per-kind extras: { messageStream } for Postmark, { configurationSet } for SES, { spfInclude } for Other SMTP.
+  options         Json      @default("{}")
+  /// In the public events URL; 48 hex characters.
+  webhookToken    String    @unique @map("webhook_token")
+  /// Basic-auth password Rexo made for the events URL (providers without signatures). Sealed.
+  webhookPasswordEnc String? @map("webhook_password_enc")
+  /// The provider's signing secret (Mailgun, MailerSend). Sealed; never returned.
+  signingKeyEnc   String?   @map("signing_key_enc")
+  /// SendGrid's verification key (public, base64 DER).
+  publicKey       String?   @map("public_key")
+  /// Amazon SES: the SNS topic, pinned by the first confirmed subscription.
+  topicArn        String?   @map("topic_arn")
+  lastTestAt      DateTime? @map("last_test_at") @db.Timestamptz(6)
+  lastTestOk      Boolean?  @map("last_test_ok")
+  lastTestStage   String?   @map("last_test_stage")
+  lastTestMessage String?   @map("last_test_message")
+  lastEventAt     DateTime? @map("last_event_at") @db.Timestamptz(6)
+  lastEventType   String?   @map("last_event_type")
+  eventCount      Int       @default(0) @map("event_count")
+  /// The last request that was refused (bad signature, wrong password), for the settings page.
+  lastRejectedAt  DateTime? @map("last_rejected_at") @db.Timestamptz(6)
+  lastRejectedReason String? @map("last_rejected_reason")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  sendingDomain CampaignSendingDomain   @relation(fields: [sendingDomainId], references: [id], onDelete: Cascade)
+  events        CampaignProviderEvent[]
+
+  @@index([organizationId])
+  @@map("campaign_sending_providers")
+}
+
+/// Events already taken from a provider's webhook, so a retried delivery changes nothing.
+model CampaignProviderEvent {
+  providerId String   @map("provider_id") @db.Uuid
+  /// sha256 of the provider's event id (or of the event's content when it has none).
+  key        String
+  receivedAt DateTime @default(now()) @map("received_at") @db.Timestamptz(6)
+
+  provider CampaignSendingProvider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@id([providerId, key])
+  @@index([receivedAt])
+  @@map("campaign_provider_events")
 }
 
 /// Daily counters per sending domain and mailbox provider. Provider "all" is
