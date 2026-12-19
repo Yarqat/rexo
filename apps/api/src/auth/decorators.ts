@@ -38,6 +38,16 @@ export const SessionOnly = (): MethodDecorator & ClassDecorator => SetMetadata(S
 /** Applies the stricter per-IP limit used for sign-in and setup. */
 export const AuthRateLimit = (): MethodDecorator & ClassDecorator => SetMetadata(AUTH_RATE_KEY, true);
 
+export const OWN_RATE_KEY = 'rexo:own-rate';
+
+/**
+ * Skips the per-IP limit because the route limits itself: provider webhooks
+ * (campaign send through), which arrive in bursts from a few shared
+ * addresses and are counted per endpoint, with the per-IP limit applied to
+ * requests for endpoints that do not exist.
+ */
+export const OwnRateLimit = (): MethodDecorator & ClassDecorator => SetMetadata(OWN_RATE_KEY, true);
+
 export interface RequestContext {
   ip: string;
   requestId: string;

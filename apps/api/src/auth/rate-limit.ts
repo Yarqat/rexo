@@ -9,7 +9,7 @@ import { type AppConfig, CONFIG } from '../config/config';
 import { RedisService } from '../infra/redis.service';
 import { clientIp, type RexoRequest } from './actor';
 import { INTERNAL_KEY } from '../internal/internal.guard';
-import { AUTH_RATE_KEY } from './decorators';
+import { AUTH_RATE_KEY, OWN_RATE_KEY } from './decorators';
 
 const WINDOW_SECONDS = 60;
 
@@ -74,6 +74,9 @@ export class RateLimitGuard implements CanActivate {
     // Every webmail user arrives from webmail's one address; InternalGuard
     // limits those calls per mailbox instead.
     if (this.reflector.getAllAndOverride<boolean>(INTERNAL_KEY, targets)) return true;
+    // Webhooks from mail providers arrive in bursts from a few shared
+    // addresses; such routes count per endpoint themselves (@OwnRateLimit).
+    if (this.reflector.getAllAndOverride<boolean>(OWN_RATE_KEY, targets)) return true;
     const ip = clientIp(req);
     await this.limiter.ip(ip, res);
     const strict = this.reflector.getAllAndOverride<boolean>(AUTH_RATE_KEY, targets);

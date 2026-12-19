@@ -103,6 +103,38 @@ export class InboundService {
     return { kind: 'ignored', messageId: null };
   }
 
+  /**
+   * Send through: one event from a provider's webhook, already matched to a
+   * campaign message of this sending domain for this recipient. The same
+   * conditional updates as reports by mail, so the list is cleaned exactly
+   * as for direct sending and a repeat changes nothing.
+   */
+  async providerEvent(
+    message: CampaignMessage,
+    event: { kind: 'hard_bounce' | 'soft_bounce' | 'deferred' | 'delivered' | 'complaint' | 'unsubscribe'; detail: string; feedbackType?: string },
+  ): Promise<void> {
+    if (event.kind === 'hard_bounce' || event.kind === 'soft_bounce') await this.bounce(message, event.kind === 'hard_bounce' ? 'hard' : 'soft', event.detail);
+    else if (event.kind === 'deferred') await this.deferral(message, event.detail);
+    else if (event.kind === 'delivered') await this.delivered(message);
+    else if (event.kind === 'unsubscribe') await this.unsubscribed(message, event.detail);
+    else await this.complaint(message, event.feedbackType ?? 'abuse');
+  }
+
+  /** The provider's own unsubscribe (its link or list header): the same as Rexo's unsubscribe link. */
+  private async unsubscribed(message: CampaignMessage, detail: string): Promise<void> {
+    const subscriber = message.subscriberId ? await this.prisma.campaignSubscriber.findUnique({ where: { id: message.subscriberId } }) : null;
+    const firstTime = await this.prisma.$transaction(async (tx) => {
+      if (subscriber && ['subscribed', 'pending'].includes(subscriber.status)) {
+        await tx.campaignSubscriber.update({ where: { id: subscriber.id }, data: { status: 'unsubscribed', unsubscribedAt: new Date() } });
+        await this.events.emit('subscriber.unsubscribed', { listId: subscriber.listId, subscriberId: subscriber.id, by: 'provider' }, { organizationId: message.organizationId }, tx);
+      }
+      const marked = await tx.campaignMessage.updateMany({ where: { id: message.id, unsubscribedAt: null }, data: { unsubscribedAt: new Date() } });
+      await suppress(tx, message.organizationId, message.email, 'unsubscribed', detail || 'Unsubscribed through the sending provider.');
+      return marked.count > 0;
+    });
+    if (firstTime) await this.campaignEvents.message('unsubscribed', message, { via: 'provider' });
+  }
+
   /** The message, only if it was sent from the subdomain the report arrived at. */
   private async load(id: string | null, sendingDomainId: string): Promise<CampaignMessage | null> {
     if (!id) return null;
