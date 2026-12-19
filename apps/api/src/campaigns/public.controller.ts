@@ -36,7 +36,8 @@ export class PublicCampaignsController {
   @Post('subscribe/:formKey')
   async subscribe(@Param('formKey') formKey: string, @Req() req: RexoRequest, @Res() res: Response): Promise<void> {
     const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
-    const outcome = /^[0-9a-f]{32}$/.test(formKey)
+    // Marketing off: forms take no sign-ups (and send no confirmations). Every other page here keeps working.
+    const outcome = /^[0-9a-f]{32}$/.test(formKey) && (await this.service.campaignsOn())
       ? await this.service.signup(formKey, body, clientIp(req))
       : ({ kind: 'unavailable' } as const);
     const json = this.wantsJson(req);

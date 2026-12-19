@@ -138,6 +138,12 @@ export class MeDto {
   roles!: RoleDto[];
   /** GET /auth/me only: the organisations the roles refer to, by name. */
   organizations?: OrganizationNameDto[];
+  /**
+   * GET /auth/me only: whether marketing (campaigns) is turned on for this
+   * server. While it is off the panel hides Campaigns and campaign routes
+   * answer 409 campaigns_off.
+   */
+  campaignsEnabled?: boolean;
 }
 
 export class MfaEnrollDto {

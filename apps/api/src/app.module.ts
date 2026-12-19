@@ -69,6 +69,9 @@ import { SetupChecklistService } from './system/setup-checklist.service';
 import { SetupProbes } from './system/setup-probes';
 // multi-ip: several public addresses on one server
 import { NetworkModule } from './network/network.module';
+// marketing on or off for the whole server
+import { CampaignsGuard } from './campaigns-switch/campaigns-switch.guard';
+import { CampaignsSwitchModule } from './campaigns-switch/campaigns-switch.module';
 
 @Module({})
 export class AppModule {
@@ -81,6 +84,8 @@ export class AppModule {
       // modules go at the end of this list.
       imports: [
         CoreModule.forRoot(config),
+        // Global: whether marketing (campaigns) is on; asked by sign-in, search and campaigns.
+        CampaignsSwitchModule,
         JobsModule,
         EventsModule,
         InternalModule,
@@ -159,6 +164,8 @@ export class AppModule {
         // Order matters: the rate limit runs before any credential is looked at.
         { provide: APP_GUARD, useClass: RateLimitGuard },
         { provide: APP_GUARD, useClass: AccessGuard },
+        // After the access check: campaign routes answer 409 campaigns_off while marketing is off.
+        { provide: APP_GUARD, useClass: CampaignsGuard },
       ],
     };
   }

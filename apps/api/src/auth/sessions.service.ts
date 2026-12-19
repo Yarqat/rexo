@@ -5,6 +5,7 @@ import type { CookieOptions, Response } from 'express';
 import { randomToken, sha256 } from '../common/crypto';
 import { type AppConfig, CONFIG } from '../config/config';
 import { PrismaService } from '../infra/prisma.service';
+import { CampaignsSwitch } from '../campaigns-switch/campaigns-switch.service';
 import { LINKED_MAILBOX_STATUS, type LinkedMailboxStatus, linkedMailboxAllows } from './mailbox-sign-in';
 
 export const SESSION_COOKIE = 'rexo_session';
@@ -27,6 +28,7 @@ export class SessionsService implements OnModuleInit, OnModuleDestroy {
   constructor(
     private readonly prisma: PrismaService,
     @Inject(CONFIG) private readonly config: AppConfig,
+    private readonly campaigns: CampaignsSwitch,
   ) {}
 
   onModuleInit(): void {
@@ -80,6 +82,9 @@ export class SessionsService implements OnModuleInit, OnModuleDestroy {
       await this.prisma.session.deleteMany({ where: { id: session.id } });
       return null;
     }
+    // An account with campaign access only has nothing to use while marketing
+    // is off: its sessions answer as signed out, and signing in is refused.
+    if (!(await this.campaigns.allowsSignIn(session.admin.roles))) return null;
     // Writing on every request would be wasteful; a minute's precision is enough for an idle timeout.
     if (now - session.lastSeenAt.getTime() > 60 * 1000) {
       await this.prisma.session.updateMany({ where: { id: session.id }, data: { lastSeenAt: new Date(now) } });

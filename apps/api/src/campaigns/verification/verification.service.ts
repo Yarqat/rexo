@@ -57,6 +57,18 @@ export class VerificationService implements OnModuleInit {
 
   onModuleInit(): void {
     this.jobs.process<RunData>(VERIFY_QUEUE, async (job) => this.processRun(job.data.runId), { concurrency: 2 });
+    this.support.whenCampaignsTurnedOn(() => this.resumeRuns());
+  }
+
+  /** Checks that stopped while marketing was off carry on where they stopped. */
+  async resumeRuns(): Promise<number> {
+    const runs = await this.prisma.campaignVerificationRun.findMany({ where: { status: { in: ['queued', 'running'] } }, select: { id: true } });
+    for (const run of runs) {
+      await this.jobs
+        .queue<RunData>(VERIFY_QUEUE)
+        .add('run', { runId: run.id }, { jobId: `verify-${run.id}-${Date.now()}`, attempts: 8, backoff: { type: 'exponential', delay: 30_000 } });
+    }
+    return runs.length;
   }
 
   private provider(id: string): VerificationProvider {
@@ -207,6 +219,8 @@ export class VerificationService implements OnModuleInit {
   async processRun(runId: string): Promise<void> {
     const run = await this.prisma.campaignVerificationRun.findUnique({ where: { id: runId } });
     if (!run || run.status === 'done' || run.status === 'failed') return;
+    // Marketing off: nothing is sent to the provider. resumeRuns() starts it again once it is back on.
+    if (!(await this.support.campaignsOn())) return;
     await this.prisma.campaignVerificationRun.update({ where: { id: run.id }, data: { status: 'running' } });
     let account: { provider: VerificationProvider; apiKey: string };
     try {
@@ -217,6 +231,7 @@ export class VerificationService implements OnModuleInit {
     }
     const { provider, apiKey } = account;
     for (;;) {
+      if (!(await this.support.campaignsOn())) return;
       const batch = await this.prisma.campaignSubscriber.findMany({
         where: { listId: run.listId, status: { in: ['subscribed', 'pending'] }, OR: [{ verifiedAt: null }, { verifiedAt: { lt: run.createdAt } }] },
         select: { id: true, email: true },

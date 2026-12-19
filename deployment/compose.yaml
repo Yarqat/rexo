@@ -99,6 +99,10 @@ services:
       REXO_QUEUE_AGENT_TOKEN: ${REXO_QUEUE_AGENT_TOKEN:?Set REXO_QUEUE_AGENT_TOKEN in /opt/rexo/.env}
       RSPAMD_CONTROLLER_PASSWORD: ${RSPAMD_CONTROLLER_PASSWORD:?Set RSPAMD_CONTROLLER_PASSWORD in /opt/rexo/.env}
       REXO_ANTIVIRUS: ${REXO_ANTIVIRUS:-0}
+      # The installer's answer about newsletters and marketing email. Only the
+      # first value of the admin panel's switch (Server settings); empty on
+      # servers installed before the question, which keeps marketing on.
+      REXO_CAMPAIGNS: ${REXO_CAMPAIGNS:-}
       REXO_RSPAMD_URL: http://rspamd-ctl:11334
       # Shared with webmail only: webmail calls /api/v1/internal/* on the
       # private network on behalf of a signed-in mailbox. Caddy refuses those

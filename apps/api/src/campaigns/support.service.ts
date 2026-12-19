@@ -7,6 +7,7 @@ import { DnsHealthService } from '../domains/dns-health.service';
 import { DnsResolver } from '../domains/dns-resolver';
 import { PrismaService } from '../infra/prisma.service';
 import { CampaignTokens } from './lib/tokens';
+import { CampaignsSwitch } from '../campaigns-switch/campaigns-switch.service';
 
 /**
  * What the campaign services share: signed tokens, the secret box for
@@ -92,5 +93,21 @@ export class CampaignsSupport implements OnModuleInit {
 
   formUrl(formKey: string): string {
     return this.publicLink(`subscribe/${formKey}`);
+  }
+
+  // --- marketing on or off for the server (src/campaigns-switch) ---
+
+  private switchService(): CampaignsSwitch {
+    return this.moduleRef.get(CampaignsSwitch, { strict: false });
+  }
+
+  /** False while the owner has turned marketing off: background sending, workflows, warm-up and address checks then do nothing. */
+  campaignsOn(): Promise<boolean> {
+    return this.switchService().enabled();
+  }
+
+  /** Runs when marketing is turned back on, to pick up work that waited. */
+  whenCampaignsTurnedOn(listener: () => unknown): void {
+    this.switchService().whenTurnedOn(listener);
   }
 }

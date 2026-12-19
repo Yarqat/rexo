@@ -10,6 +10,7 @@ import { type NewSession, SessionsService } from '../../auth/sessions.service';
 import { ApiError } from '../../common/errors';
 import { EventsService } from '../../events/events.service';
 import { PrismaService } from '../../infra/prisma.service';
+import { CAMPAIGN_ACCESS_OFF_MESSAGE, CampaignsSwitch } from '../../campaigns-switch/campaigns-switch.service';
 
 /** A sign-in failure the sign-in page can explain. `code` goes into `?sso_error=`. */
 export class SsoError extends ApiError {
@@ -37,6 +38,7 @@ export class SsoSignInService {
     private readonly sessions: SessionsService,
     private readonly audit: AuditService,
     private readonly events: EventsService,
+    private readonly campaigns: CampaignsSwitch,
   ) {}
 
   async complete(provider: SsoProvider, identity: SsoIdentity, ctx: LoginContext): Promise<{ me: MeDto; session: NewSession }> {
@@ -70,6 +72,7 @@ export class SsoSignInService {
         throw new SsoError('sso_disabled_account', 'Your mailbox cannot sign in at the moment, so the admin panel is closed to it too. Ask your administrator.', 403);
       }
     }
+    if (!(await this.campaigns.allowsSignIn(admin.roles))) throw new SsoError('campaigns_off', CAMPAIGN_ACCESS_OFF_MESSAGE, 403);
     const session = await this.sessions.create(admin.id, ctx.ip, ctx.userAgent);
     const updated = await this.prisma.admin.update({ where: { id: admin.id }, data: { lastLoginAt: new Date() } });
     await this.audit.record(

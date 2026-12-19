@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { buildMessage, type OutgoingMessage } from './lib/mime';
-import { parseHostPort, SmtpConnection } from './lib/smtp';
+import { parseHostPort, SmtpConnection, SmtpError } from './lib/smtp';
+import { CAMPAIGNS_OFF_MESSAGE } from '../campaigns-switch/campaigns-switch.service';
 import { BOUNCE_PREFIX, SYSTEM_BOUNCE_TOKEN, uuidToHex } from './lib/tokens';
 import { CampaignsSupport } from './support.service';
 
@@ -16,6 +17,9 @@ export class CampaignMailer {
   constructor(private readonly support: CampaignsSupport) {}
 
   async open(): Promise<SmtpConnection> {
+    // The last check before the campaign listener: no campaign mail leaves while marketing is off.
+    // A temporary refusal, so a message caught here goes back in the queue rather than failing.
+    if (!(await this.support.campaignsOn())) throw new SmtpError(CAMPAIGNS_OFF_MESSAGE, 421, 'connect');
     const { host, port } = parseHostPort(this.support.config.campaigns.smtpAddr);
     return SmtpConnection.open(host, port, this.support.config.hostname);
   }

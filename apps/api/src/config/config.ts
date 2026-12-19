@@ -34,6 +34,13 @@ export interface AppConfig {
   rspamdUrl: string;
   rspamdPassword: string;
   antivirus: boolean;
+  /**
+   * REXO_CAMPAIGNS: the installer's answer to "Will you send newsletters or
+   * marketing email from this server?". Only seeds the campaigns switch the
+   * first time it is read (src/campaigns-switch); null when not set, which
+   * keeps campaigns on (servers installed before the question existed).
+   */
+  campaignsAtInstall: boolean | null;
   dkimDir: string;
   /** Directory written into paths.map; differs from dkimDir only in tests. */
   dkimMapDir: string;
@@ -297,6 +304,7 @@ export function loadConfig(env: Env = process.env): AppConfig {
     rspamdUrl,
     rspamdPassword: optional('RSPAMD_CONTROLLER_PASSWORD', ''),
     antivirus: flag('REXO_ANTIVIRUS', false),
+    campaignsAtInstall: env.REXO_CAMPAIGNS?.trim() ? flag('REXO_CAMPAIGNS', true) : null,
     dkimDir,
     dkimMapDir,
     usageFile,

@@ -105,6 +105,8 @@ export class WorkflowOutbox implements OnModuleInit {
 
   /** Sends what is due. Returns how many actions were handled. One run at a time across processes. */
   async run(now = new Date()): Promise<number> {
+    // Marketing off: webhooks and notifications wait in the outbox until it is back on.
+    if (!(await this.support.campaignsOn())) return 0;
     const token = randomHex(8);
     if ((await this.redis.client.set('campaigns:workflow-actions', token, 'PX', LOCK_MS, 'NX')) !== 'OK') return 0;
     let handled = 0;

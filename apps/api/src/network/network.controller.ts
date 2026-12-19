@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Put } from
 import { ApiTags } from '@nestjs/swagger';
 import { Actor } from '../auth/actor';
 import { CurrentActor, ReqCtx, type RequestContext, Roles, SessionOnly } from '../auth/decorators';
+import { CampaignsFeature } from '../campaigns-switch/campaigns-switch.guard';
 import { IdPipe } from '../common/id.pipe';
 import {
   AssignIpDto,
@@ -73,18 +74,22 @@ export class NetworkController {
     return this.network.checkNow(id);
   }
 
+  // IP pools exist for campaigns: closed (409 campaigns_off) while marketing is off.
   @Post('pools')
+  @CampaignsFeature()
   createPool(@CurrentActor() actor: Actor, @Body() dto: SavePoolDto, @ReqCtx() ctx: RequestContext): Promise<IpPoolDto> {
     return this.network.createPool(actor, dto, ctx);
   }
 
   @Put('pools/:id')
+  @CampaignsFeature()
   updatePool(@CurrentActor() actor: Actor, @Param('id', IdPipe) id: string, @Body() dto: SavePoolDto, @ReqCtx() ctx: RequestContext): Promise<IpPoolDto> {
     return this.network.updatePool(actor, id, dto, ctx);
   }
 
   @Delete('pools/:id')
   @HttpCode(204)
+  @CampaignsFeature()
   deletePool(@CurrentActor() actor: Actor, @Param('id', IdPipe) id: string, @ReqCtx() ctx: RequestContext): Promise<void> {
     return this.network.deletePool(actor, id, ctx);
   }
@@ -110,11 +115,13 @@ export class NetworkController {
   }
 
   @Get('campaigns/:id')
+  @CampaignsFeature()
   campaign(@Param('id', IdPipe) id: string): Promise<CampaignPoolDto> {
     return this.network.campaignPool(id);
   }
 
   @Put('campaigns/:id')
+  @CampaignsFeature()
   assignCampaign(@CurrentActor() actor: Actor, @Param('id', IdPipe) id: string, @Body() dto: AssignPoolDto, @ReqCtx() ctx: RequestContext): Promise<CampaignPoolDto> {
     return this.network.assignCampaign(actor, id, dto.poolId, ctx);
   }

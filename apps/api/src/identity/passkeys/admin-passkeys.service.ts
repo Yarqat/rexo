@@ -11,6 +11,7 @@ import { TotpService } from '../../auth/totp.service';
 import { forbidden, notFound, validationFailed } from '../../common/errors';
 import { PrismaService } from '../../infra/prisma.service';
 import { SsoPolicyService } from '../sso/sso-policy.service';
+import { CampaignsSwitch } from '../../campaigns-switch/campaigns-switch.service';
 import type { RegisteredPasskeyDto, RemovePasskeyDto } from './passkeys.dto';
 import { invalidPasskey, type PasskeyDto, WebauthnService } from './webauthn.service';
 
@@ -25,6 +26,7 @@ export class AdminPasskeysService {
     private readonly sessions: SessionsService,
     private readonly audit: AuditService,
     private readonly ssoPolicy: SsoPolicyService,
+    private readonly campaigns: CampaignsSwitch,
   ) {}
 
   async list(actor: Actor): Promise<{ items: PasskeyDto[] }> {
@@ -127,6 +129,7 @@ export class AdminPasskeysService {
       throw forbidden('This account has been turned off. Ask the server owner to turn it back on.', 'account_disabled');
     }
     if (!linkedMailboxAllows(admin)) throw mailboxUnavailable();
+    await this.campaigns.assertSignInAllowed(admin.roles);
     await this.ssoPolicy.assertLocalSignInAllowed(admin.id);
     const session = await this.sessions.create(admin.id, ctx.ip, ctx.userAgent);
     const updated = await this.prisma.admin.update({ where: { id: admin.id }, data: { lastLoginAt: new Date() } });

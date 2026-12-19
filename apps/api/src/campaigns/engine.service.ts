@@ -131,6 +131,8 @@ export class CampaignEngine implements OnModuleInit, OnModuleDestroy {
    * interrupted messages, and run the daily warm-up adjustment.
    */
   async sweep(now = new Date()): Promise<void> {
+    // Marketing off: no warm-up step, no scheduled start, no wake-up. Picked up again when it is turned on.
+    if (!(await this.support.campaignsOn())) return;
     await this.domains.evaluateDay(now);
     // Resends to people who did not open are made as scheduled campaigns, due now.
     await this.resends.sweep(now);
@@ -300,6 +302,8 @@ export class CampaignEngine implements OnModuleInit, OnModuleDestroy {
 
   /** Sends one batch of a campaign and queues the next tick. */
   async tick(campaignId: string, now = new Date()): Promise<void> {
+    // Marketing off: nothing is sent and no next tick is queued; the sweep wakes the campaign once it is back on.
+    if (!(await this.support.campaignsOn())) return;
     const lock = await this.lock(campaignId);
     if (!lock) return;
     let conn: SmtpConnection | null = null;
@@ -401,6 +405,7 @@ export class CampaignEngine implements OnModuleInit, OnModuleDestroy {
           await this.redis.client.pexpire(this.lockKey(campaign.id), LOCK_MS);
           const status = await this.prisma.campaign.findUnique({ where: { id: campaign.id }, select: { status: true } });
           if (status?.status !== 'sending') return;
+          if (!(await this.support.campaignsOn())) return;
         }
         const subscriber = msg.subscriberId ? byId.get(msg.subscriberId) : undefined;
         if (!subscriber || subscriber.status !== 'subscribed' || suppressed.has(msg.email)) {

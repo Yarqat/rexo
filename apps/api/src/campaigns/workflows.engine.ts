@@ -203,6 +203,7 @@ export class WorkflowEngine implements OnModuleInit, OnModuleDestroy {
 
   /** Closes out interrupted messages, runs the outbox, and wakes every active workflow that has not had a tick lately. */
   async sweep(now = new Date()): Promise<void> {
+    if (!(await this.support.campaignsOn())) return;
     await this.recoverStuck(now);
     await this.outbox.enqueue();
     const idle = await this.prisma.campaignWorkflow.findMany({
@@ -898,6 +899,8 @@ export class WorkflowEngine implements OnModuleInit, OnModuleDestroy {
    * pass their own. Returns false when another tick held the workflow.
    */
   async tick(workflowId: string, now = new Date()): Promise<boolean> {
+    // Marketing off: nobody moves on and nothing is sent; the sweep wakes the workflow once it is back on.
+    if (!(await this.support.campaignsOn())) return true;
     const lock = await this.lock(workflowId);
     if (!lock) return false;
     let next: number | null = null;

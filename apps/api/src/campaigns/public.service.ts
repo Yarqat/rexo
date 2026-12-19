@@ -51,6 +51,11 @@ export class PublicCampaignsService {
     private readonly activity: CampaignActivity,
   ) {}
 
+  /** Whether marketing is on for the server (sign-up forms are closed while it is off). */
+  campaignsOn(): Promise<boolean> {
+    return this.support.campaignsOn();
+  }
+
   private async limited(key: string, limit: number, windowSeconds: number): Promise<number | null> {
     try {
       const hit = await this.redis.hit(key, windowSeconds);

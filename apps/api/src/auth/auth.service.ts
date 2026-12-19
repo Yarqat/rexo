@@ -22,6 +22,8 @@ import { TotpService } from './totp.service';
 // identity: passkeys as a second step, and the "require single sign-on" switch.
 import { invalidPasskey, WebauthnService } from '../identity/passkeys/webauthn.service';
 import { SsoPolicyService } from '../identity/sso/sso-policy.service';
+// Campaign access cannot sign in while marketing is off.
+import { CampaignsSwitch } from '../campaigns-switch/campaigns-switch.service';
 
 export interface LoginContext extends AuditContext {
   ip: string;
@@ -49,6 +51,7 @@ export class AuthService {
     private readonly audit: AuditService,
     private readonly webauthn: WebauthnService,
     private readonly ssoPolicy: SsoPolicyService,
+    private readonly campaigns: CampaignsSwitch,
   ) {}
 
   async login(dto: LoginDto, ctx: LoginContext): Promise<{ me: MeDto; session: NewSession }> {
@@ -87,6 +90,13 @@ export class AuthService {
         ctx,
       );
       throw mailboxUnavailable();
+    }
+    if (!(await this.campaigns.allowsSignIn(admin.roles))) {
+      await this.audit.recordQuietly(
+        { action: 'auth.login_failed', actorLabel: email, targetType: 'admin', targetId: admin.id, target: email, details: { reason: 'campaigns_off' } },
+        ctx,
+      );
+      await this.campaigns.assertSignInAllowed(admin.roles);
     }
 
     const totpOn = Boolean(admin.totpEnabledAt && admin.totpSecretEnc);
@@ -191,7 +201,7 @@ export class AuthService {
     const organizations = orgIds.length
       ? await this.prisma.organization.findMany({ where: { id: { in: orgIds } }, select: { id: true, name: true }, orderBy: { name: 'asc' } })
       : [];
-    return { admin: toAdminProfile(admin), roles: admin.roles.map(toRoleDto), organizations };
+    return { admin: toAdminProfile(admin), roles: admin.roles.map(toRoleDto), organizations, campaignsEnabled: await this.campaigns.enabled() };
   }
 
   /** The caller's account with what is needed to check their current password. */

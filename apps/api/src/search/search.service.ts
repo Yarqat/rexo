@@ -8,6 +8,7 @@ import { log } from '../common/logger';
 import { type AppConfig, CONFIG } from '../config/config';
 import { PrismaService } from '../infra/prisma.service';
 import { RedisService } from '../infra/redis.service';
+import { CampaignsSwitch } from '../campaigns-switch/campaigns-switch.service';
 import { capGroups, escapeLike, MAX_RESULTS, MIN_QUERY_LENGTH, normalizeQuery, PER_TYPE, sortByRank } from './rank';
 import type { SearchContextDto, SearchHitDto, SearchQueryDto, SearchResultDto, SearchType } from './search.dto';
 
@@ -64,6 +65,7 @@ export class SearchService {
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
     @Inject(CONFIG) private readonly config: AppConfig,
+    private readonly campaignsSwitch: CampaignsSwitch,
   ) {}
 
   context(): SearchContextDto {
@@ -102,7 +104,9 @@ export class SearchService {
     }
     if (actor.isOwner) searches.push(['organization', () => this.organizations(actor, q, per)]);
     if (actor.hasAnyRole(ADMIN_ROLES)) searches.push(['admin', () => this.admins(actor, q, per)]);
-    if (actor.hasAnyRole(CAMPAIGN_ROLES)) {
+    // While marketing is off nothing from campaigns is offered (campaign people included).
+    const campaignsOn = await this.campaignsSwitch.enabled();
+    if (campaignsOn && actor.hasAnyRole(CAMPAIGN_ROLES)) {
       searches.push(
         ['campaign', () => this.campaigns(actor, q, per)],
         ['campaign_list', () => this.lists(actor, q, per)],
@@ -123,7 +127,9 @@ export class SearchService {
     );
     // Administrators come back as one search but two kinds; keep the kinds apart.
     const split = groups.flatMap((group, index) =>
-      searches[index]?.[0] === 'admin' ? [group.filter((h) => h.type === 'admin'), group.filter((h) => h.type === 'person')] : [group],
+      searches[index]?.[0] === 'admin'
+        ? [group.filter((h) => h.type === 'admin'), campaignsOn ? group.filter((h) => h.type === 'person') : []]
+        : [group],
     );
     const kept = capGroups(split, limit).flat();
     return { query: q, items: await this.withOrganizationNames(kept) };
