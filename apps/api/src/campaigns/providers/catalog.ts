@@ -1,7 +1,7 @@
 /**
  * Send through: the providers a campaign sending domain can send through.
  * Everything the settings page shows about a provider comes from here
- * (GET /sending-providers), so the API and the admin panel never disagree:
+ * (GET /campaign-sending-providers), so the API and the admin panel never disagree:
  * the SMTP presets, where the credentials are, how its webhook is checked,
  * what to tick, and the DNS records it asks for.
  */

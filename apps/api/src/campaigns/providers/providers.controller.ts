@@ -20,7 +20,7 @@ import { SendingProvidersService } from './providers.service';
 /** The providers a sending domain can send through, with their presets and setup steps. */
 @ApiTags('campaigns')
 @Roles(...CAMPAIGN_ROLES)
-@Controller('sending-providers')
+@Controller('campaign-sending-providers')
 export class SendingProviderCatalogController {
   @Get()
   catalog(): ProviderCatalogDto {
