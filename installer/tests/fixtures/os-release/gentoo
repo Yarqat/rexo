@@ -1,0 +1,4 @@
+NAME=Gentoo
+ID=gentoo
+PRETTY_NAME="Gentoo Linux"
+VERSION_ID="2.15"

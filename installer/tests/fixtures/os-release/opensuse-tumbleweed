@@ -1,0 +1,6 @@
+NAME="openSUSE Tumbleweed"
+# VERSION="20241201"
+ID="opensuse-tumbleweed"
+ID_LIKE="opensuse suse"
+VERSION_ID="20241201"
+PRETTY_NAME="openSUSE Tumbleweed"

@@ -1,0 +1,382 @@
+# Rexo.email: Postfix main.cf (written for Postfix 3.10, Debian 13).
+#
+# The entrypoint sets `myhostname` from REXO_HOSTNAME and writes the
+# PostgreSQL lookup files under /etc/postfix/pgsql/. Everything else is here.
+
+compatibility_level = 3.6
+
+# --- Identity ---------------------------------------------------------------
+
+# myhostname is set by the entrypoint.
+myorigin = $myhostname
+smtpd_banner = $myhostname ESMTP
+biff = no
+append_dot_mydomain = no
+
+# IPv4 only until IPv6 routing and reverse DNS are verified for a server.
+inet_interfaces = all
+inet_protocols = ipv4
+
+# Only this container itself is trusted. Other containers on the private
+# network (webmail, API) must authenticate like any other client.
+mynetworks = 127.0.0.0/8
+
+# --- Logging ----------------------------------------------------------------
+
+# Postfix logs through the `postlog` service in master.cf. Where it writes
+# is set in the delivery block at the end of this file.
+
+# --- No local (Unix account) delivery ---------------------------------------
+
+# Every mailbox is virtual and lives in Dovecot.
+mydestination =
+local_recipient_maps =
+local_transport = error:5.1.1 Mailbox unavailable
+alias_maps =
+alias_database =
+# Postmaster notices would be addressed to a local account that does not exist.
+notify_classes =
+
+# --- Hosted domains, mailboxes and aliases (PostgreSQL views) ---------------
+
+# `proxy:` shares a few database connections between all Postfix processes
+# instead of opening one per process and table.
+virtual_mailbox_domains = proxy:pgsql:/etc/postfix/pgsql/domains.cf
+virtual_mailbox_maps = proxy:pgsql:/etc/postfix/pgsql/mailboxes.cf, $rexo_report_recipient_maps
+virtual_alias_maps = proxy:pgsql:/etc/postfix/pgsql/aliases.cf, $rexo_report_alias_maps
+smtpd_sender_login_maps = proxy:pgsql:/etc/postfix/pgsql/sender-logins.cf
+rexo_send_denied_maps = proxy:pgsql:/etc/postfix/pgsql/send-denied.cf
+# access controls: addresses that refuse incoming mail (see the receiving
+# block below).
+rexo_receive_refused_maps = proxy:pgsql:/etc/postfix/pgsql/receive-refused.cf
+
+# The proxymap service only serves tables listed here.
+proxy_read_maps =
+    $virtual_mailbox_domains
+    $virtual_mailbox_maps
+    $virtual_alias_maps
+    $smtpd_sender_login_maps
+    $rexo_send_denied_maps
+    $rexo_campaign_domains
+    $rexo_receive_refused_maps
+
+# hana+orders@example.org is delivered to hana@example.org.
+recipient_delimiter = +
+
+# --- Delivery to Dovecot ----------------------------------------------------
+
+# dovecot-core is Dovecot's name on the private rexo_mailcore network, the
+# only address its LMTP, sign-in and quota listeners accept connections on.
+virtual_transport = lmtp:inet:dovecot-core:24
+# It is a container name: resolve it the way the system does rather than
+# asking DNS for MX records.
+lmtp_host_lookup = native
+
+# --- Size and queue ---------------------------------------------------------
+
+# 25 MB per message, including attachments after encoding.
+message_size_limit = 26214400
+mailbox_size_limit = 0
+smtpd_recipient_limit = 100
+# Tell the sender when a message has been waiting for four hours.
+delay_warning_time = 4h
+
+# Off until the whole path (Postfix, Rspamd, Dovecot LMTP, webmail) has been
+# tested with internationalised addresses. With it on, Postfix bounces such
+# mail if the next hop does not announce support.
+smtputf8_enable = no
+
+# --- TLS: receiving ---------------------------------------------------------
+
+# Private key first, then the certificate chain. The entrypoint points these
+# links at Caddy's certificate, or at a self-signed fallback until it exists.
+smtpd_tls_chain_files =
+    /etc/rexo/tls/live.key
+    /etc/rexo/tls/live.crt
+# Port 25 offers TLS but cannot demand it. Ports 587 and 465 do (master.cf).
+smtpd_tls_security_level = may
+smtpd_tls_auth_only = yes
+smtpd_tls_protocols = >=TLSv1.2
+smtpd_tls_mandatory_protocols = >=TLSv1.2
+smtpd_tls_mandatory_ciphers = high
+smtpd_tls_received_header = yes
+smtpd_tls_loglevel = 1
+
+# --- TLS: sending -----------------------------------------------------------
+
+# Use TLS whenever the receiving server offers it.
+smtp_tls_security_level = may
+smtp_tls_protocols = >=TLSv1.2
+smtp_tls_mandatory_protocols = >=TLSv1.2
+smtp_tls_CApath = /etc/ssl/certs
+smtp_tls_loglevel = 1
+
+# --- Sign-in (SASL through Dovecot) -----------------------------------------
+
+# Off here, so port 25 never offers AUTH. Turned on per service in master.cf.
+smtpd_sasl_auth_enable = no
+smtpd_sasl_type = dovecot
+smtpd_sasl_path = inet:dovecot-core:12345
+smtpd_sasl_security_options = noanonymous
+
+# --- Who may send what: port 25 ---------------------------------------------
+
+smtpd_helo_required = yes
+disable_vrfy_command = yes
+smtpd_delay_reject = yes
+
+# Mail is accepted only for hosted domains. There is no relay for outsiders.
+smtpd_relay_restrictions =
+    permit_mynetworks
+    reject_unauth_destination
+smtpd_sender_restrictions =
+    reject_non_fqdn_sender
+    reject_unknown_sender_domain
+    # Nobody from outside may use one of this server's own mailbox or alias
+    # addresses as the sender: those can only send after signing in on
+    # 587 or 465.
+    reject_unauthenticated_sender_login_mismatch
+smtpd_recipient_restrictions =
+    reject_non_fqdn_recipient
+    $rexo_receive_restrictions
+    check_policy_service inet:dovecot-core:12340
+    $rexo_group_restrictions
+smtpd_data_restrictions =
+    reject_unauth_pipelining
+
+# Unknown addresses are refused during the SMTP conversation, so this server
+# never accepts a message only to bounce it to a forged sender later.
+smtpd_reject_unlisted_recipient = yes
+
+# If Dovecot's quota check cannot be reached, carry on as if it had said
+# "fine" rather than refusing all incoming mail. A full mailbox is then
+# caught at delivery instead, as before.
+smtpd_policy_service_default_action = DUNNO
+smtpd_policy_service_timeout = 10s
+
+# --- Who may send what: ports 587 and 465 (referenced from master.cf) -------
+
+# 1. A mailbox whose sending is suspended (can_send = false) is refused.
+# 2. The envelope sender must be an address the signed-in mailbox owns.
+# 3. Anyone not signed in is refused.
+mua_sender_restrictions =
+    reject_non_fqdn_sender
+    check_sasl_access $rexo_send_denied_maps
+    reject_sender_login_mismatch
+    permit_sasl_authenticated
+    reject
+mua_relay_restrictions =
+    permit_sasl_authenticated
+    reject
+mua_recipient_restrictions =
+    reject_non_fqdn_recipient
+    $rexo_receive_restrictions
+    $rexo_group_restrictions
+
+# --- Spam filtering and DKIM signing (Rspamd) -------------------------------
+
+smtpd_milters = inet:rspamd-milter:11332
+non_smtpd_milters =
+milter_protocol = 6
+milter_mail_macros = i {mail_addr} {client_addr} {client_name} {auth_authen}
+# If Rspamd is unreachable, ask the sender to retry later. Accepting instead
+# would deliver unfiltered mail and send unsigned mail.
+milter_default_action = tempfail
+# Rspamd writes this as the authserv-id of its Authentication-Results header
+# (it reads the {daemon_name} macro). Set to the default, $myhostname
+# (REXO_HOSTNAME, from the entrypoint), on purpose: webmail trusts only that
+# name. The submission, Sieve and campaign services in master.cf pass their
+# own names, but Rspamd adds no such header for signed-in or local senders.
+milter_macro_daemon_name = $myhostname
+
+# --- Sender trust: no Authentication-Results in our name from outside -------
+
+# Removes every Authentication-Results header in this server's name from mail
+# as it arrives (IGNORE), so a sender cannot plant a verdict webmail would
+# trust; the entrypoint writes the table from REXO_HOSTNAME
+# (auth-results-checks.sh). This is needed even though Rspamd removes such
+# headers itself: it skips that for signed-in senders and local addresses.
+# Rspamd's own header survives: per header_checks(5), header_checks applies
+# to the "initial message headers" only, and headers added by a Milter are
+# inspected by milter_header_checks instead, which stays empty. A copy that
+# a Sieve filter forwards to another mailbox here loses the original header
+# and shows no verdict, which is the safe way round. The srscleanup service
+# (master.cf) has its own header_checks for mail leaving the server.
+header_checks = regexp:/etc/postfix/own-auth-results.regexp
+# Attached messages (message/rfc822) are passed on untouched; the default
+# ($header_checks) would edit headers inside them.
+nested_header_checks =
+
+# --- Rate limits (per client IP address, per minute) ------------------------
+
+# Conservative defaults. Webmail connects from one address for all of its
+# users, so these also cap webmail as a whole. Per-mailbox sending limits are
+# enforced by Rspamd (rspamd/local.d/ratelimit.conf).
+anvil_rate_time_unit = 60s
+smtpd_client_connection_count_limit = 20
+smtpd_client_connection_rate_limit = 60
+smtpd_client_message_rate_limit = 120
+smtpd_client_recipient_rate_limit = 300
+smtpd_client_auth_rate_limit = 60
+
+# Slow down and then drop clients that keep making errors.
+smtpd_error_sleep_time = 1s
+smtpd_soft_error_limit = 5
+smtpd_hard_error_limit = 10
+smtpd_junk_command_limit = 20
+
+# Keeps Postfix well inside the memory limit of a small server.
+default_process_limit = 50
+
+# --- sharing ---
+# Groups (team@example.org): who may send to them, and moderation. The group
+# policy service (group-policy.py, started by the entrypoint, listening on
+# this container's loopback only) answers REJECT for a sender the group does
+# not accept, HOLD for a message to a moderated group from anyone but a
+# moderator (it waits in Postfix's hold queue until a moderator releases or
+# declines it through the queue agent), and DUNNO otherwise. It reads the
+# mail_group_policies and mail_group_senders views. Used on port 25 and on
+# the submission ports (see the two recipient restriction lists above).
+# If the service cannot be asked, the sender is told to try again later
+# rather than the rule being skipped.
+rexo_group_restrictions =
+    check_policy_service { inet:127.0.0.1:10041, timeout=10s, default_action=DEFER_IF_PERMIT }
+
+# --- access controls: receiving ---
+# A mailbox whose "Receive mail" switch is off is refused while the sender is
+# still connected (RCPT TO), with "550 5.2.1 Mailbox is not accepting mail",
+# so nothing is accepted only to bounce later. The same goes for an alias or
+# group whose every destination refuses; when only some do, the alias takes
+# the mail and aliases.cf leaves the refusing ones out. The entrypoint writes
+# receive-refused.cf (the mail_receive_refused view). Used on port 25, on the
+# submission ports and webmail's listener (mua_recipient_restrictions), and
+# on the listeners for automatic replies and campaign mail (master.cf), so
+# no path delivers to such a mailbox. With recipient_delimiter set, the
+# lookup of hana+x@ falls back to hana@. Mail is refused, never held: the
+# held-mail queue only takes what Rspamd marks, so a "hold" choice would not
+# show up there for review.
+rexo_receive_restrictions =
+    check_recipient_access $rexo_receive_refused_maps
+
+# --- delivery ---------------------------------------------------------------
+
+# The log goes to a file on the rexo_postfix_log volume instead of straight
+# to standard output. The delivery agent (delivery-agent.py) copies every
+# line to standard output at once, so `docker logs` is unchanged, and reads
+# the delivery results out of it for the API (sent, delayed, bounced per
+# recipient). Postfix only accepts log files under /var.
+maillog_file = /var/log/rexo-postfix/mail.log
+# `postfix logrotate` is run by the delivery agent once everything in the
+# file has reached the API; it renames the file with this suffix and
+# compresses it. The agent keeps the two newest.
+maillog_file_rotate_suffix = %Y%m%d-%H%M%S
+
+# --- mail-ops ---------------------------------------------------------------
+
+# DMARC aggregate and TLS reports. dmarc-reports@<domain> and
+# tls-reports@<domain> exist for every hosted domain (the API reserves the
+# names) and are handed to the rexo-reports pipe (master.cf), which drops
+# each message into a spool the API collects through the mail-ops agent.
+rexo_report_recipient_maps = regexp:/etc/postfix/rexo-mailops/report-recipients.regexp
+# The report addresses map to themselves, so a domain's catch-all alias
+# (looked up as @domain only after the full address) never swallows them.
+rexo_report_alias_maps = regexp:/etc/postfix/rexo-mailops/report-aliases.regexp
+transport_maps = regexp:/etc/postfix/rexo-mailops/transport.regexp
+# One recipient per delivery, so the pipe's Delivered-To header (flags=D)
+# names exactly the address the report was sent to.
+rexo-reports_destination_recipient_limit = 1
+
+# Outbound relay (smarthost), server-wide or per sending domain. The map
+# (/var/lib/rexo/mail-ops/relay/transport.regexp) is written by the mail-ops
+# agent from what the administrator set in the admin panel; it picks the
+# rexo-relay or rexo-relay-tls transport (master.cf), which carry the TLS and
+# sign-in settings, and the relay host. Only mail leaving the server is
+# affected; mail for hosted domains is still delivered to Dovecot directly.
+# An empty map means no relay. It is the second table of
+# sender_dependent_default_transport_maps, set once in the mail-rules block
+# below together with sender rewriting for forwarded mail.
+
+# --- mail-rules -------------------------------------------------------------
+#
+# Forwarding to other servers with sender rewriting (SRS, the postsrsd
+# service), plus the path Dovecot uses for automatic replies (master.cf).
+#
+# 1. Mail whose sender is NOT on a hosted domain, or is an address on one
+#    that nobody here owns (only mail from outside can carry that), can only
+#    be leaving this server because an alias forwards it. Such mail goes to the
+#    srsfwd transport instead of straight out. It comes back in through the
+#    127.0.0.1:10027 listener, whose cleanup asks PostSRSd for a sender on
+#    this server's own name (SRS0=...@$myhostname), so the receiving server's
+#    SPF check passes. Copies for mailboxes on this server never take that
+#    path and keep the real sender. Mail from owned hosted addresses is
+#    untouched. Filters forward with the mailbox's own address as sender
+#    (Dovecot's sieve_redirect_envelope_from), so they do not need this.
+#    The entrypoint writes srs-forward.cf; it never sends this server's own
+#    name there again, so rewritten mail cannot loop.
+#
+#    This parameter takes one value, shared with mail-ops' outbound relay.
+#    Postfix asks the tables in order and uses the first answer:
+#      a. srs-forward.cf: a forwarded sender (as described above) goes
+#         to srsfwd first, so it gets its SRS sender before anything else;
+#      b. the relay map: everything else, including that same forward when it
+#         comes back from srsfwd with SRS0=...@$myhostname (which (a) never
+#         answers for), goes through the configured relay, or straight out
+#         when no relay is set.
+#    So a forwarded message is rewritten first and then leaves through the
+#    relay, and the relay never sees an unrewritten outside sender.
+#      c. multi-ip: the address the sender's campaign pool, domain or
+#         organisation sends from ($rexo_ip_transport_maps, see the
+#         multi-ip block at the end). Asked only when no relay answered, so
+#         a relay always wins over an address. Empty on a server with one
+#         address, which then sends exactly as before.
+sender_dependent_default_transport_maps =
+    pgsql:/etc/postfix/pgsql/srs-forward.cf,
+    regexp:/var/lib/rexo/mail-ops/relay/transport.regexp,
+    $rexo_ip_transport_maps
+#
+# 2. A forward that bounces comes back to SRS0=...@$myhostname. That name is
+#    accepted as an alias domain (srs-domain.cf, unless it is also a hosted
+#    mail domain), and the address is turned back into the original sender.
+#    Only addresses that look like SRS addresses on this server's name are
+#    sent to PostSRSd (srs-reverse.regexp), so ordinary incoming mail does
+#    not depend on it. PostSRSd checks the signature, so made-up SRS
+#    addresses are refused as unknown users and cannot be used to relay.
+virtual_alias_domains = pgsql:/etc/postfix/pgsql/srs-domain.cf
+recipient_canonical_maps = pipemap:{regexp:/etc/postfix/srs-reverse.regexp, socketmap:inet:postsrsd:10003:reverse}
+recipient_canonical_classes = envelope_recipient, header_recipient
+
+# --- campaigns ---------------------------------------------------------------
+
+# Campaign mail comes from the API on the private rexo_campaigns network
+# (port 2525 in master.cf). The range is fixed in compose.yaml.
+rexo_campaign_networks = 10.254.254.248/29
+
+# Sending subdomains (news.example.org) receive only delivery reports and
+# feedback-loop complaints: bounces+<token>@ and fbl@. Postfix accepts them
+# for verified subdomains (the mail_campaign_domains view) and pipes them to
+# the API, which matches each report to the message it is about. Anything
+# else for those subdomains is refused during the SMTP conversation.
+rexo_campaign_domains = proxy:pgsql:/etc/postfix/pgsql/campaign-domains.cf
+relay_domains = $rexo_campaign_domains
+relay_recipient_maps = regexp:/etc/postfix/campaign-recipients.regexp
+relay_transport = rexo-campaign-inbound:
+# One recipient per pipe run, so ${recipient} names exactly one address.
+rexo-campaign-inbound_destination_recipient_limit = 1
+
+# --- multi-ip ----------------------------------------------------------------
+#
+# Several public addresses. Empty here; at start, outbound-ips.sh (run by the
+# entrypoint) sets it when the host passed addresses in REXO_OUTBOUND_IPS
+# (the generated Compose override, installer/rexo ips apply):
+#
+#   rexo_ip_transport_maps = pipemap:{pgsql:.../sender-ip.cf, texthash:.../transports}
+#
+# The first table asks the database which address this sender uses
+# (mail_sender_ip(): campaign pool pick, then domain, then organisation);
+# the second turns the address into its transport (rexo-ip-<slot> in
+# master.cf, written by the same script, which binds to the address's own
+# Docker network and greets with its HELO name). An address the host has not
+# applied yet is not in the second table, so its mail keeps leaving from the
+# server default instead of failing. When nothing answers, default_transport
+# is used: smtp (the primary address) or the server default's rexo-ip-<slot>.
+rexo_ip_transport_maps =

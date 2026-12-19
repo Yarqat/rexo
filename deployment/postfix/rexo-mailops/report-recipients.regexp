@@ -1,0 +1,7 @@
+# mail-ops: the report addresses exist for every hosted domain. Only mail
+# for hosted domains (virtual_mailbox_domains) is ever looked up here, so
+# these never make the server accept mail for anyone else. A regular
+# expression table sees the address with any +extension, so the patterns
+# allow one.
+/^dmarc-reports(\+[^@]*)?@[^@]+$/ OK
+/^tls-reports(\+[^@]*)?@[^@]+$/ OK

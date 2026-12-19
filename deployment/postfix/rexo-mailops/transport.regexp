@@ -1,0 +1,6 @@
+# mail-ops: report addresses go to the rexo-reports pipe (master.cf); the
+# part after the colon tells it which kind of report to expect. Everything
+# else keeps its normal route (Dovecot for hosted domains, the internet or
+# the relay for the rest).
+/^dmarc-reports(\+[^@]*)?@[^@]+$/ rexo-reports:dmarc
+/^tls-reports(\+[^@]*)?@[^@]+$/ rexo-reports:tlsrpt

@@ -1,0 +1,2123 @@
+// Rexo.email control-plane schema.
+// Table names are fixed by docs/architecture/CONTRACTS.md section 5.
+// The four mail views are created by a hand-written SQL migration because
+// Prisma does not manage views.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum AdminRoleKind {
+  owner
+  org_admin
+  domain_admin
+  /// Campaigns only, in one organisation (organizationId set).
+  campaign_manager
+
+  @@map("admin_role_kind")
+}
+
+model Organization {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String
+  slug      String   @unique
+  suspended Boolean  @default(false)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  domains           Domain[]
+  roles             AdminRole[]
+  // mail-rules
+  mailSettings      OrganizationMailSettings?
+  // --- migration-backup-release
+  migrationSettings MigrationSettings?
+  // --- multi-ip: the address the organisation's mail leaves from (null: the server default).
+  sendingIpId       String?            @map("sending_ip_id") @db.Uuid
+  sendingIp         ServerIp?          @relation(fields: [sendingIpId], references: [id], onDelete: SetNull)
+
+  @@map("organizations")
+}
+
+model Domain {
+  id                String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId    String    @map("organization_id") @db.Uuid
+  /// Lowercase ASCII (punycode) form.
+  name              String    @unique
+  verificationToken String    @map("verification_token")
+  verifiedAt        DateTime? @map("verified_at") @db.Timestamptz(6)
+  suspended         Boolean   @default(false)
+  defaultQuotaMb    Int       @default(1024) @map("default_quota_mb")
+  catchAllEnabled   Boolean   @default(false) @map("catch_all_enabled")
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization           Organization            @relation(fields: [organizationId], references: [id], onDelete: Restrict)
+  mailboxes              Mailbox[]
+  aliases                Alias[]
+  dkimKeys               DkimKey[]
+  dnsChecks              DnsCheck[]
+  roles                  AdminRole[]
+  // sharing
+  groups                 DistributionGroup[]
+  // campaigns: sending subdomains created under this domain
+  campaignSendingDomains CampaignSendingDomain[]
+  // --- multi-ip: the address the domain's mail leaves from (null: the organisation's, then the server default).
+  sendingIpId            String?                 @map("sending_ip_id") @db.Uuid
+  sendingIp              ServerIp?               @relation(fields: [sendingIpId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId])
+  @@map("domains")
+}
+
+model Mailbox {
+  id            String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId      String   @map("domain_id") @db.Uuid
+  localPart     String   @map("local_part")
+  /// Lowercase full address, kept denormalised so uniqueness is one index.
+  address       String   @unique
+  displayName   String   @default("") @map("display_name")
+  /// Bare bcrypt hash ($2b$12$...). The mail view adds the {BLF-CRYPT} prefix.
+  passwordHash  String   @map("password_hash")
+  /// 0 means unlimited.
+  quotaMb       Int      @default(0) @map("quota_mb")
+  /// Overall sign-in switch: kept equal to "loginWebmail or loginImap or
+  /// loginSmtp" by the API. False blocks every kind of sign-in.
+  canLogin      Boolean  @default(true) @map("can_login")
+  canSend       Boolean  @default(true) @map("can_send")
+  /// Access controls: sign-in to webmail, mail apps over IMAP (and
+  /// ManageSieve), and sending from apps over SMTP (Dovecot's passdbs).
+  loginWebmail  Boolean  @default(true) @map("login_webmail")
+  loginImap     Boolean  @default(true) @map("login_imap")
+  loginSmtp     Boolean  @default(true) @map("login_smtp")
+  /// False refuses incoming mail during the SMTP conversation (Postfix).
+  canReceive    Boolean  @default(true) @map("can_receive")
+  /// Folder (relative to /var/vmail) of a mailbox created before folders were
+  /// named by id. Set only by the migration that made that change; every
+  /// newer mailbox lives in <domain id>/<mailbox id>/. Never write it.
+  legacyMaildir String?  @map("legacy_maildir")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  domain     Domain          @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  /// The admin-panel account that signs in with this mailbox (campaign access).
+  admin      Admin?
+  // --- migration-backup-release
+  migrations MailMigration[]
+
+  // --- sharing ---
+  /// A shared mailbox (support@): nobody signs in to it; people reach it
+  /// through MailboxGrant rows.
+  shared           Boolean                      @default(false)
+  grantsGiven      MailboxGrant[]               @relation("GrantOwner")
+  grantsReceived   MailboxGrant[]               @relation("GrantGrantee")
+  groupMemberships DistributionGroupMember[]
+  groupModeratorOf DistributionGroupModerator[]
+  // --- end sharing ---
+
+  // encrypted-storage: choice and key state (no row: follow the organisation, no keys)
+  encryption MailboxEncryption?
+
+  @@unique([domainId, localPart])
+  @@index([domainId])
+  @@map("mailboxes")
+}
+
+model Alias {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId     String   @map("domain_id") @db.Uuid
+  /// Empty string means the catch-all for the domain.
+  localPart    String   @map("local_part")
+  /// Full source address; "@domain" for a catch-all (Postfix lookup format).
+  source       String   @unique
+  destinations String[]
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  @@index([domainId])
+  @@map("aliases")
+}
+
+model Admin {
+  id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email                String    @unique
+  name                 String
+  /// Argon2id encoded hash.
+  passwordHash         String    @map("password_hash")
+  /// AES-256-GCM ciphertext of the confirmed TOTP secret.
+  totpSecretEnc        String?   @map("totp_secret_enc")
+  /// Secret waiting for confirmation; never used for sign-in.
+  totpPendingSecretEnc String?   @map("totp_pending_secret_enc")
+  totpEnabledAt        DateTime? @map("totp_enabled_at") @db.Timestamptz(6)
+  /// SHA-256 hashes of unused recovery codes.
+  recoveryCodeHashes   String[]  @default([]) @map("recovery_code_hashes")
+  disabled             Boolean   @default(false)
+  lastLoginAt          DateTime? @map("last_login_at") @db.Timestamptz(6)
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  /// Set when the account signs in with this mailbox's own password (campaign
+  /// access given to a mailbox user). passwordHash is then unused.
+  mailboxId            String?   @unique @map("mailbox_id") @db.Uuid
+
+  roles     AdminRole[]
+  sessions  Session[]
+  apiTokens ApiToken[]
+  mailbox   Mailbox?    @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+
+  @@map("admins")
+}
+
+model AdminRole {
+  id             String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  adminId        String        @map("admin_id") @db.Uuid
+  role           AdminRoleKind
+  /// Set for org_admin, and for domain_admin (the domain's organisation).
+  organizationId String?       @map("organization_id") @db.Uuid
+  /// Set for domain_admin only.
+  domainId       String?       @map("domain_id") @db.Uuid
+  createdAt      DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  admin        Admin         @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  domain       Domain?       @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  @@index([adminId])
+  @@index([organizationId])
+  @@index([domainId])
+  @@map("admin_roles")
+}
+
+model Session {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  adminId    String   @map("admin_id") @db.Uuid
+  /// SHA-256 of the cookie value; the raw token is never stored.
+  tokenHash  String   @unique @map("token_hash")
+  /// SHA-256 of the CSRF token bound to this session.
+  csrfHash   String   @map("csrf_hash")
+  ip         String?
+  userAgent  String?  @map("user_agent")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  lastSeenAt DateTime @default(now()) @map("last_seen_at") @db.Timestamptz(6)
+  expiresAt  DateTime @map("expires_at") @db.Timestamptz(6)
+
+  admin Admin @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model ApiToken {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  adminId    String    @map("admin_id") @db.Uuid
+  name       String
+  /// First characters of the token, shown so people can tell tokens apart.
+  prefix     String
+  /// SHA-256 of the token value.
+  tokenHash  String    @unique @map("token_hash")
+  lastUsedAt DateTime? @map("last_used_at") @db.Timestamptz(6)
+  expiresAt  DateTime? @map("expires_at") @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  admin Admin @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  @@index([adminId])
+  @@map("api_tokens")
+}
+
+model DkimKey {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId      String    @map("domain_id") @db.Uuid
+  selector      String
+  /// Base64 DER public key: the p= value of the DNS record.
+  publicKey     String    @map("public_key")
+  /// AES-256-GCM ciphertext of the PEM private key, so files can be rebuilt.
+  privateKeyEnc String    @map("private_key_enc")
+  /// The key the DNS screen asks the administrator to publish.
+  current       Boolean   @default(true)
+  /// When a DNS check first saw this key published.
+  publishedAt   DateTime? @map("published_at") @db.Timestamptz(6)
+  /// Set on the old key at rotation; the key is deleted after this time.
+  retireAt      DateTime? @map("retire_at") @db.Timestamptz(6)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  @@unique([domainId, selector])
+  @@map("dkim_keys")
+}
+
+model DnsCheck {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId  String   @unique @map("domain_id") @db.Uuid
+  records   Json
+  checkedAt DateTime @default(now()) @map("checked_at") @db.Timestamptz(6)
+
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  @@map("dns_checks")
+}
+
+/// No foreign keys on purpose: audit rows must outlive what they describe.
+model AuditEvent {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  at             DateTime @default(now()) @db.Timestamptz(6)
+  actorId        String?  @map("actor_id") @db.Uuid
+  actor          String
+  action         String
+  targetType     String?  @map("target_type")
+  targetId       String?  @map("target_id")
+  target         String   @default("")
+  organizationId String?  @map("organization_id") @db.Uuid
+  ip             String?
+  requestId      String?  @map("request_id")
+  details        Json?
+
+  @@index([at])
+  @@index([action])
+  @@index([organizationId])
+  @@map("audit_events")
+}
+
+model Setting {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  key       String   @unique
+  value     Json
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("settings")
+}
+
+/// One row once the setup token has been used. `singleton` is unique so a
+/// second bootstrap cannot be recorded even if two requests race.
+model Bootstrap {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  singleton Boolean  @unique @default(true)
+  adminId   String   @map("admin_id") @db.Uuid
+  usedAt    DateTime @default(now()) @map("used_at") @db.Timestamptz(6)
+  ip        String?
+
+  @@map("bootstrap")
+}
+
+/// Something that happened, written by EventsService.emit (a domain was
+/// verified, a mailbox was created, ...). Webhooks read these rows. No
+/// foreign keys on purpose: an event must outlive what it describes.
+model Event {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// dot.separated, e.g. `domain.verified`.
+  type           String
+  organizationId String?  @map("organization_id") @db.Uuid
+  domainId       String?  @map("domain_id") @db.Uuid
+  data           Json     @default("{}")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([createdAt])
+  @@index([type])
+  @@map("events")
+}
+
+// --- sharing: shared mailboxes, delegation, groups --------------------------
+
+/// Rights one mailbox has on another: a member of a shared mailbox, or a
+/// delegate of a personal one. Writing implies reading.
+model MailboxGrant {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  mailboxId       String   @map("mailbox_id") @db.Uuid
+  granteeId       String   @map("grantee_id") @db.Uuid
+  canRead         Boolean  @default(false) @map("can_read")
+  canWrite        Boolean  @default(false) @map("can_write")
+  canSendAs       Boolean  @default(false) @map("can_send_as")
+  canSendOnBehalf Boolean  @default(false) @map("can_send_on_behalf")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  mailbox Mailbox @relation("GrantOwner", fields: [mailboxId], references: [id], onDelete: Cascade)
+  grantee Mailbox @relation("GrantGrantee", fields: [granteeId], references: [id], onDelete: Cascade)
+
+  @@unique([mailboxId, granteeId])
+  @@index([granteeId])
+  @@map("mailbox_grants")
+}
+
+enum GroupSenderPolicy {
+  anyone
+  members
+  organization
+  list
+
+  @@map("group_sender_policy")
+}
+
+/// A group address (team@) that delivers to member mailboxes and nested groups.
+model DistributionGroup {
+  id           String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId     String            @map("domain_id") @db.Uuid
+  localPart    String            @map("local_part")
+  address      String            @unique
+  name         String            @default("")
+  senderPolicy GroupSenderPolicy @default(organization) @map("sender_policy")
+  moderated    Boolean           @default(false)
+  createdAt    DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime          @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  domain     Domain                       @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  members    DistributionGroupMember[]    @relation("GroupMembers")
+  memberOf   DistributionGroupMember[]    @relation("NestedGroup")
+  senders    DistributionGroupSender[]
+  moderators DistributionGroupModerator[]
+
+  @@unique([domainId, localPart])
+  @@index([domainId])
+  @@map("distribution_groups")
+}
+
+/// Exactly one of memberMailboxId and memberGroupId is set.
+model DistributionGroupMember {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  groupId         String   @map("group_id") @db.Uuid
+  memberMailboxId String?  @map("member_mailbox_id") @db.Uuid
+  memberGroupId   String?  @map("member_group_id") @db.Uuid
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  group         DistributionGroup  @relation("GroupMembers", fields: [groupId], references: [id], onDelete: Cascade)
+  memberMailbox Mailbox?           @relation(fields: [memberMailboxId], references: [id], onDelete: Cascade)
+  memberGroup   DistributionGroup? @relation("NestedGroup", fields: [memberGroupId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, memberMailboxId])
+  @@unique([groupId, memberGroupId])
+  @@index([memberMailboxId])
+  @@index([memberGroupId])
+  @@map("distribution_group_members")
+}
+
+/// Allowed senders for policy `list`: a full address or "@domain".
+model DistributionGroupSender {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  groupId   String   @map("group_id") @db.Uuid
+  address   String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  group DistributionGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, address])
+  @@map("distribution_group_senders")
+}
+
+model DistributionGroupModerator {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  groupId   String   @map("group_id") @db.Uuid
+  mailboxId String   @map("mailbox_id") @db.Uuid
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  group   DistributionGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  mailbox Mailbox           @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+
+  @@unique([groupId, mailboxId])
+  @@index([mailboxId])
+  @@map("distribution_group_moderators")
+}
+
+// --- delivery ----------------------------------------------------------------
+
+/// One message as Postfix handled it (one queue id), with who sent it.
+/// Written from the delivery agent's reports; removed after the retention
+/// period in the `delivery` setting. No foreign keys to tenants on purpose:
+/// the trace must stay readable after a mailbox or domain is deleted.
+model DeliveryMessage {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Postfix queue id, e.g. 4F2A1B2C3D. Postfix reuses them over time.
+  queueId        String   @map("queue_id")
+  /// The Message-ID header without angle brackets. Null until known.
+  messageId      String?  @map("message_id")
+  /// Envelope sender, lowercase; empty for bounce messages (null sender).
+  sender         String   @default("")
+  /// The mailbox that signed in to send it; null for mail from other servers.
+  login          String?
+  organizationId String?  @map("organization_id") @db.Uuid
+  domainId       String?  @map("domain_id") @db.Uuid
+  firstAt        DateTime @map("first_at") @db.Timestamptz(6)
+  lastAt         DateTime @map("last_at") @db.Timestamptz(6)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  events DeliveryEvent[]
+
+  @@index([queueId, lastAt])
+  @@index([messageId])
+  @@index([sender])
+  @@index([login])
+  @@index([organizationId, lastAt])
+  @@index([domainId, lastAt])
+  @@index([lastAt])
+  @@map("delivery_messages")
+}
+
+/// One delivery result for one recipient, from one Postfix log line.
+model DeliveryEvent {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  deliveryMessageId String   @map("delivery_message_id") @db.Uuid
+  queueId           String   @map("queue_id")
+  messageId         String?  @map("message_id")
+  sender            String   @default("")
+  /// Lowercase. Empty for an "expired" line that named no recipient.
+  recipient         String
+  /// The address the sender used when an alias led to `recipient`.
+  origRecipient     String?  @map("orig_recipient")
+  /// sent | deferred | bounced | expired
+  status            String
+  dsn               String?
+  /// What the receiving server (or Postfix) said, as logged.
+  detail            String   @default("")
+  relay             String?
+  /// Seconds from arrival to this result, as Postfix reported it.
+  delaySeconds      Float?   @map("delay_seconds")
+  at                DateTime @db.Timestamptz(6)
+  organizationId    String?  @map("organization_id") @db.Uuid
+  domainId          String?  @map("domain_id") @db.Uuid
+  /// Identifies the log line, so a line reported twice is stored once.
+  dedupeKey         String   @unique @map("dedupe_key")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  message DeliveryMessage @relation(fields: [deliveryMessageId], references: [id], onDelete: Cascade)
+
+  @@index([deliveryMessageId, recipient, at])
+  @@index([recipient])
+  @@index([at])
+  @@map("delivery_events")
+}
+
+/// A read receipt (MDN) a recipient sent back for a message this mailbox
+/// sent, found in the mailbox by webmail. Only that mailbox ever sees it.
+model DeliveryReadReceipt {
+  id          String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  mailboxId   String   @map("mailbox_id") @db.Uuid
+  messageId   String   @map("message_id")
+  /// Lowercase address from the receipt's Final-Recipient field.
+  recipient   String
+  /// displayed | deleted | other
+  disposition String
+  at          DateTime @db.Timestamptz(6)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([mailboxId, messageId, recipient])
+  @@index([createdAt])
+  @@map("delivery_read_receipts")
+}
+
+/// The opt-in "opened" signal for one sent message: a one-pixel image whose
+/// first fetch is recorded. Approximate by nature.
+model DeliveryReadSignal {
+  id            String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  mailboxId     String    @map("mailbox_id") @db.Uuid
+  messageId     String    @map("message_id")
+  /// SHA-256 of the token in the image address; the token itself is not kept.
+  tokenHash     String    @unique @map("token_hash")
+  firstOpenedAt DateTime? @map("first_opened_at") @db.Timestamptz(6)
+  lastOpenedAt  DateTime? @map("last_opened_at") @db.Timestamptz(6)
+  opens         Int       @default(0)
+  createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([mailboxId, messageId])
+  @@index([createdAt])
+  @@map("delivery_read_signals")
+}
+
+// --- identity: app passwords, passkeys, webhooks, single sign-on ---------------
+// Foreign keys exist in the database (migration 20261212800100_identity); the
+// models carry no relation fields so the core models above stay untouched.
+
+/// Per-organisation sign-in rules. A missing row means the defaults.
+model OrganizationIdentitySettings {
+  organizationId      String   @id @map("organization_id") @db.Uuid
+  requireAppPasswords Boolean  @default(false) @map("require_app_passwords")
+  updatedAt           DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("organization_identity_settings")
+}
+
+/// Extra IMAP/SMTP passwords of a mailbox (Dovecot reads mail_app_passwords).
+model MailboxAppPassword {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  mailboxId           String    @map("mailbox_id") @db.Uuid
+  /// 'app' (made by the person) or 'webmail' (webmail's own sign-in credential).
+  kind                String
+  name                String
+  /// First four characters of the password; Dovecot looks the row up with them.
+  lookup              String
+  /// Bare bcrypt hash.
+  secretHash          String    @map("secret_hash")
+  /// SHA-256 hex of the mailbox password hash at creation.
+  passwordFingerprint String    @map("password_fingerprint")
+  expiresAt           DateTime? @map("expires_at") @db.Timestamptz(6)
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// encrypted-storage: the mailbox's key secret wrapped with this password (never sent anywhere).
+  keyWrap             Bytes?    @map("key_wrap")
+
+  @@unique([mailboxId, lookup])
+  @@index([expiresAt])
+  @@map("mailbox_app_passwords")
+}
+
+/// A passkey of one administrator or one mailbox.
+model WebauthnCredential {
+  id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  adminId      String?   @map("admin_id") @db.Uuid
+  mailboxId    String?   @map("mailbox_id") @db.Uuid
+  credentialId String    @unique @map("credential_id")
+  publicKey    Bytes     @map("public_key")
+  counter      BigInt    @default(0)
+  transports   String[]  @default([])
+  deviceType   String    @map("device_type")
+  backedUp     Boolean   @default(false) @map("backed_up")
+  name         String
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  lastUsedAt   DateTime? @map("last_used_at") @db.Timestamptz(6)
+
+  @@index([adminId])
+  @@index([mailboxId])
+  @@map("webauthn_credentials")
+}
+
+/// A one-time link that lets an administrator choose a new password. Made by
+/// an owner or organisation administrator; works once, for 24 hours. The
+/// foreign keys exist in the database (migration 20261219100100_admin_password_resets).
+model AdminPasswordReset {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  adminId     String    @map("admin_id") @db.Uuid
+  /// SHA-256 of the token in the link; the token is never stored.
+  tokenHash   String    @unique @map("token_hash")
+  createdById String?   @map("created_by_id") @db.Uuid
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  expiresAt   DateTime  @map("expires_at") @db.Timestamptz(6)
+  usedAt      DateTime? @map("used_at") @db.Timestamptz(6)
+
+  @@index([adminId])
+  @@index([expiresAt])
+  @@map("admin_password_resets")
+}
+
+model WebhookEndpoint {
+  id                  String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Null: server-wide, every event (owners only).
+  organizationId      String?   @map("organization_id") @db.Uuid
+  url                 String
+  description         String    @default("")
+  eventTypes          String[]  @map("event_types")
+  secretEnc           String    @map("secret_enc")
+  secretLast4         String    @map("secret_last4")
+  enabled             Boolean   @default(true)
+  disabledReason      String?   @map("disabled_reason")
+  disabledAt          DateTime? @map("disabled_at") @db.Timestamptz(6)
+  consecutiveFailures Int       @default(0) @map("consecutive_failures")
+  failingSince        DateTime? @map("failing_since") @db.Timestamptz(6)
+  createdBy           String?   @map("created_by") @db.Uuid
+  createdAt           DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([organizationId])
+  @@map("webhook_endpoints")
+}
+
+model WebhookDelivery {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  endpointId     String    @map("endpoint_id") @db.Uuid
+  eventId        String    @map("event_id") @db.Uuid
+  eventType      String    @map("event_type")
+  eventCreatedAt DateTime  @map("event_created_at") @db.Timestamptz(6)
+  payload        Json
+  /// pending, delivered or failed.
+  status         String    @default("pending")
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime? @map("next_attempt_at") @db.Timestamptz(6)
+  lastStatusCode Int?      @map("last_status_code")
+  lastError      String?   @map("last_error")
+  deliveredAt    DateTime? @map("delivered_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([endpointId, eventId])
+  @@index([endpointId, status, eventCreatedAt])
+  @@index([createdAt])
+  @@map("webhook_deliveries")
+}
+
+model SsoProvider {
+  id                      String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// 'oidc' or 'ldap'.
+  kind                    String
+  name                    String
+  enabled                 Boolean  @default(false)
+  config                  Json     @default("{}")
+  secretEnc               String?  @map("secret_enc")
+  secretLast4             String?  @map("secret_last4")
+  autoProvision           Boolean  @default(false) @map("auto_provision")
+  provisionOrganizationId String?  @map("provision_organization_id") @db.Uuid
+  createdAt               DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("sso_providers")
+}
+
+// --- AI drafting ---
+// Foreign keys to organizations and domains are declared in the migration
+// (20261212500100_ai_drafting) but not as Prisma relations, so the core
+// models above stay untouched by this feature.
+
+/// A provider set up by an administrator. `organizationId` is null for a
+/// server-wide provider (owner only). The key is SecretBox ciphertext and is
+/// never returned; only its last four characters are shown.
+model AiProvider {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String?  @map("organization_id") @db.Uuid
+  /// One of PROVIDER_KINDS in src/ai/providers/catalog.ts.
+  kind           String
+  name           String
+  apiKeyEnc      String?  @map("api_key_enc")
+  apiKeyLast4    String?  @map("api_key_last4")
+  /// Only for providers whose address the administrator chooses (Azure, OpenAI-compatible).
+  baseUrl        String?  @map("base_url")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  domainSettings AiDomainSetting[]
+
+  @@index([organizationId])
+  @@map("ai_providers")
+}
+
+/// AI settings and training for one domain. No row means AI is off.
+model AiDomainSetting {
+  domainId           String   @id @map("domain_id") @db.Uuid
+  enabled            Boolean  @default(false)
+  providerId         String?  @map("provider_id") @db.Uuid
+  model              String   @default("")
+  learnFromSent      Boolean  @default(false) @map("learn_from_sent")
+  learnFromSentCount Int      @default(10) @map("learn_from_sent_count")
+  tone               String   @default("")
+  signature          String   @default("")
+  updatedAt          DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  provider AiProvider? @relation(fields: [providerId], references: [id], onDelete: SetNull)
+
+  @@index([providerId])
+  @@map("ai_domain_settings")
+}
+
+model AiSavedAnswer {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId  String   @map("domain_id") @db.Uuid
+  title     String
+  body      String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([domainId])
+  @@map("ai_saved_answers")
+}
+
+model AiExampleReply {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId  String   @map("domain_id") @db.Uuid
+  incoming  String   @default("")
+  reply     String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([domainId])
+  @@map("ai_example_replies")
+}
+
+/// Monthly limits for one organisation. Null means no limit.
+model AiOrgLimit {
+  organizationId  String   @id @map("organization_id") @db.Uuid
+  monthlyRequests Int?     @map("monthly_requests")
+  monthlyTokens   BigInt?  @map("monthly_tokens")
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("ai_org_limits")
+}
+
+/// Totals per organisation, domain and month. Never any message content.
+model AiUsage {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  domainId       String?  @map("domain_id") @db.Uuid
+  domainName     String   @map("domain_name")
+  /// First day of the month, UTC.
+  month          DateTime @db.Date
+  requests       Int      @default(0)
+  failedRequests Int      @default(0) @map("failed_requests")
+  inputTokens    BigInt   @default(0) @map("input_tokens")
+  outputTokens   BigInt   @default(0) @map("output_tokens")
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@unique([organizationId, domainId, month])
+  @@index([month])
+  @@map("ai_usage")
+}
+
+// --- mail-ops -----------------------------------------------------------------
+// Created by migration 20261212700100_mail_ops. The foreign keys to domains
+// (ON DELETE CASCADE) exist in the database; they are left out of these
+// models so the Domain model stays as it is.
+
+model MtaStsPolicy {
+  domainId  String   @id @map("domain_id") @db.Uuid
+  /// off | testing | enforce | none
+  mode      String   @default("off")
+  /// MX host names (or *.example.net patterns) besides this server's.
+  extraMx   String[] @default([]) @map("extra_mx")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("mta_sts_policies")
+}
+
+model DmarcReport {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId       String   @map("domain_id") @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  reporterOrg    String   @map("reporter_org")
+  reporterEmail  String   @default("") @map("reporter_email")
+  reportId       String   @map("report_id")
+  rangeBegin     DateTime @map("range_begin") @db.Timestamptz(6)
+  rangeEnd       DateTime @map("range_end") @db.Timestamptz(6)
+  policyDomain   String   @map("policy_domain")
+  policyP        String   @default("") @map("policy_p")
+  policySp       String   @default("") @map("policy_sp")
+  policyAdkim    String   @default("") @map("policy_adkim")
+  policyAspf     String   @default("") @map("policy_aspf")
+  policyPct      Int?     @map("policy_pct")
+  messages       Int      @default(0)
+  passed         Int      @default(0)
+  failed         Int      @default(0)
+  receivedAt     DateTime @default(now()) @map("received_at") @db.Timestamptz(6)
+
+  records DmarcReportRecord[]
+
+  @@unique([domainId, reporterOrg, reportId])
+  @@index([domainId, rangeBegin])
+  @@index([receivedAt])
+  @@map("dmarc_reports")
+}
+
+model DmarcReportRecord {
+  id           String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  reportId     String   @map("report_id") @db.Uuid
+  domainId     String   @map("domain_id") @db.Uuid
+  day          DateTime @db.Date
+  sourceIp     String   @map("source_ip")
+  count        Int
+  disposition  String   @default("")
+  dkimAligned  Boolean  @default(false) @map("dkim_aligned")
+  spfAligned   Boolean  @default(false) @map("spf_aligned")
+  headerFrom   String   @default("") @map("header_from")
+  envelopeFrom String   @default("") @map("envelope_from")
+  dkimDomain   String   @default("") @map("dkim_domain")
+  dkimResult   String   @default("") @map("dkim_result")
+  spfDomain    String   @default("") @map("spf_domain")
+  spfResult    String   @default("") @map("spf_result")
+
+  report DmarcReport @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([domainId, day])
+  @@index([reportId])
+  @@map("dmarc_report_records")
+}
+
+model TlsReport {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domainId        String   @map("domain_id") @db.Uuid
+  organizationId  String   @map("organization_id") @db.Uuid
+  reporterOrg     String   @map("reporter_org")
+  reporterContact String   @default("") @map("reporter_contact")
+  reportId        String   @map("report_id")
+  rangeStart      DateTime @map("range_start") @db.Timestamptz(6)
+  rangeEnd        DateTime @map("range_end") @db.Timestamptz(6)
+  success         Int      @default(0)
+  failure         Int      @default(0)
+  /// Summary per policy: [{ type, domain, mxHost, success, failure, failures: [{ resultType, count, receivingMx }] }]
+  policies        Json     @default("[]")
+  receivedAt      DateTime @default(now()) @map("received_at") @db.Timestamptz(6)
+
+  @@unique([domainId, reporterOrg, reportId])
+  @@index([domainId, rangeStart])
+  @@index([receivedAt])
+  @@map("tls_reports")
+}
+
+model QuarantinePolicy {
+  domainId      String   @id @map("domain_id") @db.Uuid
+  /// refuse | hold
+  mode          String   @default("refuse")
+  userRelease   Boolean  @default(false) @map("user_release")
+  digest        Boolean  @default(false)
+  retentionDays Int      @default(14) @map("retention_days")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("quarantine_policies")
+}
+
+model QuarantineMessage {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Postfix queue id; unique among held messages only (partial index).
+  queueId        String    @map("queue_id")
+  domainId       String    @map("domain_id") @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  sender         String    @default("")
+  recipients     String[]  @default([])
+  subject        String    @default("")
+  score          Float?
+  size           Int       @default(0)
+  receivedAt     DateTime  @map("received_at") @db.Timestamptz(6)
+  /// held | released | deleted | expired | gone
+  status         String    @default("held")
+  decidedAt      DateTime? @map("decided_at") @db.Timestamptz(6)
+  decidedBy      String?   @map("decided_by")
+  digestSentAt   DateTime? @map("digest_sent_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([domainId, status, receivedAt])
+  @@index([organizationId, status])
+  @@map("quarantine_messages")
+}
+
+model RelayHost {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Null for the server-wide relay (at most one: partial unique index).
+  domainId        String?   @unique @map("domain_id") @db.Uuid
+  host            String
+  port            Int
+  /// starttls | tls
+  tlsMode         String    @map("tls_mode")
+  username        String?
+  /// SecretBox ciphertext (purpose "relay-password"); never returned.
+  passwordEnc     String?   @map("password_enc")
+  enabled         Boolean   @default(true)
+  lastTestAt      DateTime? @map("last_test_at") @db.Timestamptz(6)
+  lastTestOk      Boolean?  @map("last_test_ok")
+  lastTestMessage String?   @map("last_test_message")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("relay_hosts")
+}
+
+// --- mail-rules ---------------------------------------------------------------
+
+/// Per-organisation mail settings. No row means every default (forwarding off).
+model OrganizationMailSettings {
+  organizationId          String   @id @map("organization_id") @db.Uuid
+  /// Aliases and filters may forward to addresses outside the organisation.
+  allowExternalForwarding Boolean  @default(false) @map("allow_external_forwarding")
+  updatedAt               DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("organization_mail_settings")
+}
+
+// --- encrypted-storage --------------------------------------------------------
+// Dovecot mail_crypt with folder keys and a password-protected user key.
+// Migration 20261219200100_encrypted_storage explains how the keys fit together.
+// The foreign key to organizations exists in the database; the model carries
+// no relation field so Organization stays untouched.
+
+/// Per-organisation switch. No row means off.
+model OrganizationEncryptionSettings {
+  organizationId   String   @id @map("organization_id") @db.Uuid
+  encryptedStorage Boolean  @default(false) @map("encrypted_storage")
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("organization_encryption_settings")
+}
+
+/// Per-mailbox choice and key state. Wraps are never sent anywhere.
+model MailboxEncryption {
+  mailboxId       String    @id @map("mailbox_id") @db.Uuid
+  /// null follows the organisation; 'on' or 'off' is the mailbox's own choice.
+  choice          String?
+  /// SHA-256 hex of the key secret with a fixed prefix; set while Dovecot holds keys.
+  keyCheck        String?   @map("key_check")
+  passwordWrap    Bytes?    @map("password_wrap")
+  recoveryWrap    Bytes?    @map("recovery_wrap")
+  recoverySavedAt DateTime? @map("recovery_saved_at") @db.Timestamptz(6)
+  keysCreatedAt   DateTime? @map("keys_created_at") @db.Timestamptz(6)
+  lockedAt        DateTime? @map("locked_at") @db.Timestamptz(6)
+  generation      Int       @default(0)
+  existingJob     Json?     @map("existing_job")
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  mailbox Mailbox @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+
+  @@map("mailbox_encryption")
+}
+
+// --- campaigns -------------------------------------------------------------
+// Opted-in bulk mail: sending subdomains (own DKIM keys, warm-up), lists and
+// subscribers with consent records, suppression, templates, campaigns, the
+// per-recipient send log and address verification. Every table carries
+// organization_id so each query can be scoped on it.
+
+/// A subdomain such as news.example.org that campaigns are sent from.
+model CampaignSendingDomain {
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId   String    @map("organization_id") @db.Uuid
+  parentDomainId   String    @map("parent_domain_id") @db.Uuid
+  /// Lowercase ASCII, e.g. news.example.org.
+  name             String    @unique
+  /// Set while the last DNS check passed for MX, SPF, DKIM, DMARC and PTR.
+  verifiedAt       DateTime? @map("verified_at") @db.Timestamptz(6)
+  dnsRecords       Json      @default("[]") @map("dns_records")
+  dnsCheckedAt     DateTime? @map("dns_checked_at") @db.Timestamptz(6)
+  /// Most messages a day while no warm-up schedule is running.
+  dailyCap         Int       @default(500) @map("daily_cap")
+  warmupEnabled    Boolean   @default(false) @map("warmup_enabled")
+  warmupTarget     Int       @default(0) @map("warmup_target")
+  /// Day of the schedule (1 = first day). Advances, holds or steps back once a day.
+  warmupDay        Int       @default(1) @map("warmup_day")
+  warmupStartedAt  DateTime? @map("warmup_started_at") @db.Timestamptz(6)
+  /// UTC date (YYYY-MM-DD) the schedule was last adjusted for.
+  warmupEvaluated  String?   @map("warmup_evaluated")
+  warmupNote       String    @default("") @map("warmup_note")
+  /// { gmail: { factor, until, reason }, ... } for providers being sent to more slowly.
+  providerSlowdown Json      @default("{}") @map("provider_slowdown")
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  parentDomain Domain              @relation(fields: [parentDomainId], references: [id], onDelete: Cascade)
+  dkimKeys     CampaignDkimKey[]
+  days         CampaignDomainDay[]
+  campaigns    Campaign[]
+  lists        CampaignList[]
+  workflows    CampaignWorkflow[]
+
+  @@index([organizationId])
+  @@index([parentDomainId])
+  @@map("campaign_sending_domains")
+}
+
+/// Same shape as dkim_keys, for sending subdomains. Written to the same map files.
+model CampaignDkimKey {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  sendingDomainId String    @map("sending_domain_id") @db.Uuid
+  selector        String
+  publicKey       String    @map("public_key")
+  privateKeyEnc   String    @map("private_key_enc")
+  current         Boolean   @default(true)
+  publishedAt     DateTime? @map("published_at") @db.Timestamptz(6)
+  retireAt        DateTime? @map("retire_at") @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  sendingDomain CampaignSendingDomain @relation(fields: [sendingDomainId], references: [id], onDelete: Cascade)
+
+  @@unique([sendingDomainId, selector])
+  @@map("campaign_dkim_keys")
+}
+
+/// Daily counters per sending domain and mailbox provider. Provider "all" is
+/// the whole domain and is what the daily cap is reserved against.
+model CampaignDomainDay {
+  sendingDomainId String @map("sending_domain_id") @db.Uuid
+  /// UTC date, YYYY-MM-DD.
+  day             String
+  provider        String
+  sent            Int    @default(0)
+  delivered       Int    @default(0)
+  deferred        Int    @default(0)
+  bounced         Int    @default(0)
+  complained      Int    @default(0)
+
+  sendingDomain CampaignSendingDomain @relation(fields: [sendingDomainId], references: [id], onDelete: Cascade)
+
+  @@id([sendingDomainId, day, provider])
+  @@map("campaign_domain_days")
+}
+
+model CampaignList {
+  id              String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId  String   @map("organization_id") @db.Uuid
+  name            String
+  description     String   @default("")
+  /// Sends the sign-up confirmation messages.
+  sendingDomainId String?  @map("sending_domain_id") @db.Uuid
+  fromName        String   @default("") @map("from_name")
+  fromLocalPart   String   @default("news") @map("from_local_part")
+  /// Postal address shown in every message footer (anti-spam laws ask for one).
+  postalAddress   String   @default("") @map("postal_address")
+  /// Public, non-secret id used in the sign-up form's address.
+  formKey         String   @unique @map("form_key")
+  /// Where the sign-up form sends people afterwards; empty shows Rexo's own page.
+  redirectUrl     String   @default("") @map("redirect_url")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  sendingDomain CampaignSendingDomain? @relation(fields: [sendingDomainId], references: [id], onDelete: SetNull)
+  subscribers   CampaignSubscriber[]
+  campaigns     Campaign[]
+  segments      CampaignSegment[]
+  workflows     CampaignWorkflow[]
+  audiences     CampaignAudience[]
+
+  @@index([organizationId])
+  @@map("campaign_lists")
+}
+
+/// A saved part of a list: people matching all (or any) of the conditions.
+/// Evaluated in SQL when counted and when a campaign's recipients are fixed.
+model CampaignSegment {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  listId         String   @map("list_id") @db.Uuid
+  name           String
+  /// all, any
+  match          String   @default("all")
+  /// [{ field, op, key?, value? }], see src/campaigns/lib/segments.ts
+  conditions     Json     @default("[]")
+  createdBy      String   @default("") @map("created_by")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  list      CampaignList       @relation(fields: [listId], references: [id], onDelete: Cascade)
+  campaigns Campaign[]
+  workflows CampaignWorkflow[]
+  audiences CampaignAudience[]
+
+  @@index([listId])
+  @@index([organizationId])
+  @@map("campaign_segments")
+}
+
+model CampaignSubscriber {
+  id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId     String    @map("organization_id") @db.Uuid
+  listId             String    @map("list_id") @db.Uuid
+  email              String
+  name               String    @default("")
+  fields             Json      @default("{}")
+  /// pending (waiting for confirmation), subscribed, unsubscribed, bounced, complained
+  status             String    @default("subscribed")
+  /// form (sign-up form), import, manual, api, workflow (added by a workflow step)
+  consentSource      String    @map("consent_source")
+  consentAt          DateTime  @map("consent_at") @db.Timestamptz(6)
+  /// Who recorded the consent: an administrator's address, or "sign-up form".
+  consentBy          String    @default("") @map("consent_by")
+  consentIp          String?   @map("consent_ip")
+  consentNote        String    @default("") @map("consent_note")
+  confirmedAt        DateTime? @map("confirmed_at") @db.Timestamptz(6)
+  unsubscribedAt     DateTime? @map("unsubscribed_at") @db.Timestamptz(6)
+  softBounces        Int       @default(0) @map("soft_bounces")
+  /// good, risky, bad; null until checked.
+  verification       String?
+  verificationDetail String    @default("") @map("verification_detail")
+  verifiedAt         DateTime? @map("verified_at") @db.Timestamptz(6)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  /// IANA time zone such as Europe/Berlin, from the sign-up form, an import
+  /// or the API; empty when unknown. Used to deliver in each person's time.
+  timeZone           String    @default("") @map("time_zone")
+
+  list CampaignList            @relation(fields: [listId], references: [id], onDelete: Cascade)
+  tags CampaignSubscriberTag[]
+
+  @@unique([listId, email])
+  @@index([organizationId, email])
+  // campaign sequences: finding people who joined a list recently
+  @@index([listId, consentAt])
+  @@map("campaign_subscribers")
+}
+
+/// One per import, with the consent confirmation the administrator gave.
+model CampaignImport {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId   String   @map("organization_id") @db.Uuid
+  listId           String   @map("list_id") @db.Uuid
+  fileName         String   @default("") @map("file_name")
+  consentStatement String   @map("consent_statement")
+  confirmedBy      String   @map("confirmed_by")
+  confirmedById    String?  @map("confirmed_by_id") @db.Uuid
+  confirmedIp      String?  @map("confirmed_ip")
+  added            Int      @default(0)
+  skipped          Int      @default(0)
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([listId])
+  @@map("campaign_imports")
+}
+
+/// Addresses an organisation must never send campaigns to again.
+model CampaignSuppression {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  email          String
+  /// unsubscribed, hard_bounce, soft_bounce, complaint, manual
+  reason         String
+  detail         String   @default("")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@unique([organizationId, email])
+  @@map("campaign_suppressions")
+}
+
+model CampaignTemplate {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  name           String
+  subject        String   @default("")
+  html           String   @default("")
+  text           String   @default("")
+  /// The designer's document (lib/email-design.ts) when the message was made
+  /// in the designer; html is rendered from it on save and is what is used.
+  design         Json?
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@index([organizationId])
+  @@map("campaign_templates")
+}
+
+/// Pictures uploaded for campaign messages. Served without sign-in at an
+/// unguessable address (public/campaigns/i/<token>.<ext>) so every
+/// recipient's mail app can load them. Never changed after upload.
+model CampaignImage {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  token          String   @unique
+  /// image/png, image/jpeg, image/gif or image/webp, from the file's own first bytes.
+  contentType    String   @map("content_type")
+  bytes          Bytes
+  size           Int
+  width          Int?
+  height         Int?
+  /// Hex SHA-256 of the bytes: the same picture uploaded again reuses the row.
+  sha256         String
+  fileName       String   @default("") @map("file_name")
+  createdBy      String   @default("") @map("created_by")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([organizationId, createdAt])
+  @@index([organizationId, sha256])
+  @@map("campaign_images")
+}
+
+model Campaign {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId  String    @map("organization_id") @db.Uuid
+  listId          String    @map("list_id") @db.Uuid
+  sendingDomainId String    @map("sending_domain_id") @db.Uuid
+  name            String
+  subject         String
+  fromName        String    @default("") @map("from_name")
+  fromLocalPart   String    @map("from_local_part")
+  replyTo         String    @default("") @map("reply_to")
+  html            String    @default("")
+  text            String    @default("")
+  /// The designer's document, when made in the designer; html is rendered from it on save.
+  design          Json?
+  /// draft, scheduled, sending, paused, sent, cancelled
+  status          String    @default("draft")
+  scheduledAt     DateTime? @map("scheduled_at") @db.Timestamptz(6)
+  startedAt       DateTime? @map("started_at") @db.Timestamptz(6)
+  finishedAt      DateTime? @map("finished_at") @db.Timestamptz(6)
+  pausedReason    String    @default("") @map("paused_reason")
+  /// Why sending is waiting right now (daily limit reached, provider slowed down).
+  waitingReason   String    @default("") @map("waiting_reason")
+  trackOpens      Boolean   @default(false) @map("track_opens")
+  trackClicks     Boolean   @default(false) @map("track_clicks")
+  /// Leave out subscribers whose address check said "risky".
+  skipRisky       Boolean   @default(false) @map("skip_risky")
+  totalRecipients Int       @default(0) @map("total_recipients")
+  lastTickAt      DateTime? @map("last_tick_at") @db.Timestamptz(6)
+  createdBy       String    @default("") @map("created_by")
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  /// Only part of the list; null sends to everyone on it.
+  segmentId       String?   @map("segment_id") @db.Uuid
+  /// The segment's name when sending started, kept for the report.
+  segmentName     String    @default("") @map("segment_name")
+  /// Subject-line test: 2 to 4 variants in abVariants ([{ subject, fromName }]).
+  abEnabled       Boolean   @default(false) @map("ab_enabled")
+  abVariants      Json      @default("[]") @map("ab_variants")
+  /// Share of recipients in the test group, 10 to 50.
+  abTestPercent   Int       @default(20) @map("ab_test_percent")
+  /// Hours between the test group being sent and the winner being picked.
+  abWaitHours     Int       @default(4) @map("ab_wait_hours")
+  /// clicks, opens, manual, split (everyone split evenly, no winner)
+  abWinnerBy      String    @default("clicks") @map("ab_winner_by")
+  /// "" before sending, testing, waiting, winner, split
+  abPhase         String    @default("") @map("ab_phase")
+  abDecideAt      DateTime? @map("ab_decide_at") @db.Timestamptz(6)
+  abWinner        Int?      @map("ab_winner")
+  abWinnerReason  String    @default("") @map("ab_winner_reason")
+  abDecidedAt     DateTime? @map("ab_decided_at") @db.Timestamptz(6)
+  /// "I'll choose": hours to wait for a choice before the subject that is ahead
+  /// is sent (abDecideAt is then set when the wait starts); null keeps waiting.
+  abChooseHours   Int?      @default(24) @map("ab_choose_hours")
+  /// Who decided: automatic (clicks or opens), admin (chosen), deadline (nobody chose in time); "" before.
+  abDecidedBy     String    @default("") @map("ab_decided_by")
+  /// When the campaign was paused; on resume an "I'll choose" deadline moves on by the paused time.
+  pausedAt        DateTime? @map("paused_at") @db.Timestamptz(6)
+  // --- sending settings (src/campaigns/sending) ---
+  /// Preview text shown after the subject in most inboxes; hidden in the message.
+  preheader         String    @default("")
+  /// Extra footer text, copied from the organisation's default when created.
+  footerText        String    @default("") @map("footer_text")
+  /// IANA zone the schedule (and quiet hours) are read in.
+  timeZone          String    @default("UTC") @map("time_zone")
+  /// Deliver at sendAtLocal in each person's own time zone.
+  localDelivery     Boolean   @default(false) @map("local_delivery")
+  /// Wall-clock date and time, YYYY-MM-DDTHH:mm, in timeZone (or each person's zone); "" sends now.
+  sendAtLocal       String    @default("") @map("send_at_local")
+  /// Skip people who got another campaign of the organisation in this many hours; 0 is off.
+  frequencyCapHours Int       @default(0) @map("frequency_cap_hours")
+  /// At most this many messages of this campaign an hour.
+  maxPerHour        Int?      @map("max_per_hour")
+  /// Spread sending evenly over this many hours.
+  spreadHours       Int?      @map("spread_hours")
+  utmEnabled        Boolean   @default(false) @map("utm_enabled")
+  utmSource         String    @default("") @map("utm_source")
+  utmMedium         String    @default("") @map("utm_medium")
+  utmCampaign       String    @default("") @map("utm_campaign")
+  /// Only links to these domains (and their subdomains) get UTM tags; empty is every link.
+  utmDomains        String[]  @default([]) @map("utm_domains")
+  /// Send again to people with no recorded open or click.
+  resendEnabled     Boolean   @default(false) @map("resend_enabled")
+  resendAfterDays   Int       @default(3) @map("resend_after_days")
+  /// Subject for the resend; "" keeps the original (or winning) subject.
+  resendSubject     String    @default("") @map("resend_subject")
+  /// Set on a resend: the campaign it follows up.
+  resendOfId        String?   @unique @map("resend_of_id") @db.Uuid
+  /// Who was left out when sending started, for the report: { include, exclude, excluded, capped }.
+  audienceSummary   Json      @default("{}") @map("audience_summary")
+  /// Put a "View in browser" line at the top of every message.
+  webVersionLink  Boolean   @default(true) @map("web_version_link")
+  /// multi-ip: the IP pool this campaign is sent from; null uses the domain's, organisation's or server's address.
+  ipPoolId        String?   @map("ip_pool_id") @db.Uuid
+  ipPool          IpPool?   @relation(fields: [ipPoolId], references: [id], onDelete: SetNull)
+
+  list          CampaignList          @relation(fields: [listId], references: [id], onDelete: Restrict)
+  sendingDomain CampaignSendingDomain @relation(fields: [sendingDomainId], references: [id], onDelete: Cascade)
+  segment       CampaignSegment?      @relation(fields: [segmentId], references: [id], onDelete: Restrict)
+  messages      CampaignMessage[]
+  links         CampaignLink[]
+  audiences     CampaignAudience[]
+  resendOf      Campaign?             @relation("CampaignResend", fields: [resendOfId], references: [id], onDelete: SetNull)
+  resend        Campaign?             @relation("CampaignResend")
+  events        CampaignEvent[]
+
+  @@index([organizationId])
+  @@index([status])
+  @@map("campaigns")
+}
+
+/// More lists or segments a campaign goes to (include), and lists or
+/// segments whose people it must not reach (exclude), besides its own list.
+model CampaignAudience {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  campaignId     String   @map("campaign_id") @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  /// include, exclude
+  mode           String
+  listId         String   @map("list_id") @db.Uuid
+  /// null: everyone on the list.
+  segmentId      String?  @map("segment_id") @db.Uuid
+  position       Int      @default(0)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  campaign Campaign         @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  list     CampaignList     @relation(fields: [listId], references: [id], onDelete: Cascade)
+  segment  CampaignSegment? @relation(fields: [segmentId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId])
+  @@index([listId])
+  @@index([segmentId])
+  @@map("campaign_audiences")
+}
+
+/// Organisation-wide campaign defaults and rules (Campaigns -> Settings).
+/// Changed by the owner and organisation administrators only.
+model CampaignOrgSettings {
+  organizationId    String   @id @map("organization_id") @db.Uuid
+  fromName          String   @default("") @map("from_name")
+  fromLocalPart     String   @default("") @map("from_local_part")
+  replyTo           String   @default("") @map("reply_to")
+  postalAddress     String   @default("") @map("postal_address")
+  footerText        String   @default("") @map("footer_text")
+  timeZone          String   @default("UTC") @map("time_zone")
+  frequencyCapHours Int      @default(0) @map("frequency_cap_hours")
+  quietHoursEnabled Boolean  @default(false) @map("quiet_hours_enabled")
+  /// Minutes after midnight in the campaign's zone.
+  quietStart        Int      @default(1260) @map("quiet_start")
+  quietEnd          Int      @default(480) @map("quiet_end")
+  trackClicks       Boolean  @default(false) @map("track_clicks")
+  trackOpens        Boolean  @default(false) @map("track_opens")
+  utmEnabled        Boolean  @default(false) @map("utm_enabled")
+  utmSource         String   @default("newsletter") @map("utm_source")
+  utmMedium         String   @default("email") @map("utm_medium")
+  /// "" uses each campaign's name.
+  utmCampaign       String   @default("") @map("utm_campaign")
+  utmDomains        String[] @default([]) @map("utm_domains")
+  updatedBy         String   @default("") @map("updated_by")
+  updatedAt         DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("campaign_org_settings")
+}
+
+/// Links in a campaign with click tracking on; the redirect looks the address up here.
+model CampaignLink {
+  campaignId String @map("campaign_id") @db.Uuid
+  idx        Int
+  url        String
+  clicks     Int    @default(0)
+
+  campaign Campaign @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+
+  @@id([campaignId, idx])
+  @@map("campaign_links")
+}
+
+/// One per recipient of a campaign. The status moves queued -> sending ->
+/// sent (or failed/skipped) exactly once, which is what keeps a retried job
+/// from sending the same message twice.
+model CampaignMessage {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  campaignId     String    @map("campaign_id") @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  subscriberId   String?   @map("subscriber_id") @db.Uuid
+  email          String
+  /// gmail, outlook, yahoo, other
+  provider       String
+  /// queued, sending, sent, failed, skipped
+  status         String    @default("queued")
+  /// pending, delivered, deferred, bounced
+  delivery       String    @default("pending")
+  bounceType     String?   @map("bounce_type")
+  detail         String    @default("")
+  sentAt         DateTime? @map("sent_at") @db.Timestamptz(6)
+  deliveredAt    DateTime? @map("delivered_at") @db.Timestamptz(6)
+  bouncedAt      DateTime? @map("bounced_at") @db.Timestamptz(6)
+  complainedAt   DateTime? @map("complained_at") @db.Timestamptz(6)
+  unsubscribedAt DateTime? @map("unsubscribed_at") @db.Timestamptz(6)
+  openedAt       DateTime? @map("opened_at") @db.Timestamptz(6)
+  openCount      Int       @default(0) @map("open_count")
+  clickedAt      DateTime? @map("clicked_at") @db.Timestamptz(6)
+  clickCount     Int       @default(0) @map("click_count")
+  claimedAt      DateTime? @map("claimed_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  /// Subject-line test: which variant this person gets (0 = A); null otherwise.
+  variant        Int?
+  /// Part of a subject-line test's test group (or of an even split).
+  inTestGroup    Boolean   @default(false) @map("in_test_group")
+  /// Delivery in each person's time zone: not sent before this moment.
+  sendAfter      DateTime? @map("send_after") @db.Timestamptz(6)
+  /// The latest open (openedAt is the first).
+  lastOpenedAt   DateTime? @map("last_opened_at") @db.Timestamptz(6)
+  /// Views of the web version that did not look automatic.
+  webViews       Int       @default(0) @map("web_views")
+  webViewedAt    DateTime? @map("web_viewed_at") @db.Timestamptz(6)
+  /// multi-ip: the address picked from the campaign's IP pool for this message; Postfix sends it from there.
+  sendIp         String?   @map("send_ip")
+
+  campaign Campaign        @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  events   CampaignEvent[]
+
+  @@unique([campaignId, email])
+  @@index([campaignId, status])
+  @@index([organizationId, email])
+  // frequency cap: what an address got from the organisation lately
+  @@index([organizationId, email, sentAt])
+  @@index([organizationId, sentAt])
+  @@map("campaign_messages")
+}
+
+/// One open, click or web-version view of a campaign message. No address or
+/// user agent is kept: only the kind of mail app and system, worked out from
+/// the user agent when the request arrived, and whether it looked automatic.
+/// Deleted after the delivery retention period, like other tracking data;
+/// the per-message counters on campaign_messages stay.
+model CampaignEvent {
+  id             BigInt   @id @default(autoincrement())
+  campaignId     String   @map("campaign_id") @db.Uuid
+  messageId      String   @map("message_id") @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  /// open, click, web_view
+  type           String
+  at             DateTime @default(now()) @db.Timestamptz(6)
+  /// The link's index in campaign_links, for clicks.
+  linkIdx        Int?     @map("link_idx")
+  /// apple_mail, gmail, outlook, yahoo, thunderbird, samsung, browser, other, unknown
+  client         String   @default("unknown")
+  /// ios, android, macos, windows, linux, chromeos, other, unknown
+  os             String   @default("unknown")
+  /// Looked like a machine rather than a person; still counted, but not as "likely human".
+  machine        Boolean  @default(false)
+  /// apple_privacy, image_proxy, scanner, too_soon, burst; empty for people.
+  machineReason  String   @default("") @map("machine_reason")
+
+  campaign Campaign        @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  message  CampaignMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([campaignId, type, at])
+  @@index([messageId, type])
+  @@index([organizationId, at])
+  @@index([at])
+  @@map("campaign_events")
+}
+
+/// The organisation's own address-verification account. The key is stored
+/// with SecretBox and never returned.
+model CampaignVerificationSetting {
+  organizationId String   @id @map("organization_id") @db.Uuid
+  provider       String
+  apiKeyEnc      String   @map("api_key_enc")
+  apiKeyLast4    String   @map("api_key_last4")
+  updatedBy      String   @default("") @map("updated_by")
+  updatedAt      DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("campaign_verification_settings")
+}
+
+model CampaignVerificationRun {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  listId         String    @map("list_id") @db.Uuid
+  provider       String
+  /// queued, running, done, failed
+  status         String    @default("queued")
+  total          Int       @default(0)
+  checked        Int       @default(0)
+  good           Int       @default(0)
+  risky          Int       @default(0)
+  bad            Int       @default(0)
+  error          String    @default("")
+  createdBy      String    @default("") @map("created_by")
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  finishedAt     DateTime? @map("finished_at") @db.Timestamptz(6)
+
+  @@index([listId])
+  @@map("campaign_verification_runs")
+}
+
+// --- campaign workflows ------------------------------------------------------
+// Automations: a trigger (joins a list, gets a tag, an event...) and a tree
+// of steps (emails, waits, branches, actions). The linear sequences of
+// 20261218300100 were moved into these tables by 20261218700100. Emails are
+// sent by the same machinery and inside the same limits as campaigns (see
+// src/campaigns/workflows.engine.ts).
+
+model CampaignWorkflow {
+  id                 String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId     String    @map("organization_id") @db.Uuid
+  /// Everyone in the workflow is a subscriber of this list.
+  listId             String    @map("list_id") @db.Uuid
+  sendingDomainId    String?   @map("sending_domain_id") @db.Uuid
+  name               String
+  description        String    @default("")
+  fromName           String    @default("") @map("from_name")
+  fromLocalPart      String    @default("") @map("from_local_part")
+  replyTo            String    @default("") @map("reply_to")
+  /// draft, active, paused
+  status             String    @default("draft")
+  pausedReason       String    @default("") @map("paused_reason")
+  /// Why sending is waiting right now (daily limit, sending window, pacing).
+  waitingReason      String    @default("") @map("waiting_reason")
+  /// list_join, tag_added, field_changed, link_clicked, campaign_opened, date, event, manual
+  triggerType        String    @default("list_join") @map("trigger_type")
+  /// The trigger's settings (WorkflowTrigger in lib/workflow-graph.ts).
+  trigger            Json      @default("{}")
+  rootStepId         String?   @map("root_step_id") @db.Uuid
+  /// Goes up by one on every save of the steps, so two editors cannot overwrite each other.
+  version            Int       @default(1)
+  /// Someone who left or finished starts again when the trigger happens again.
+  allowReentry       Boolean   @default(false) @map("allow_reentry")
+  /// Visits one person may make to the same step in one round (the loop guard).
+  maxVisits          Int       @default(1) @map("max_visits")
+  /// Only people in this segment start; with exitOnSegmentLeave, people who stop matching leave.
+  segmentId          String?   @map("segment_id") @db.Uuid
+  exitOnSegmentLeave Boolean   @default(false) @map("exit_on_segment_leave")
+  /// Skip an email of this workflow when the person got a campaign or another
+  /// workflow's email in this many hours; 0 is off (the default, so welcome mail arrives).
+  frequencyCapHours  Int       @default(0) @map("frequency_cap_hours")
+  trackOpens         Boolean   @default(false) @map("track_opens")
+  trackClicks        Boolean   @default(false) @map("track_clicks")
+  /// Sending window in minutes after local midnight; both null means any time.
+  windowStart        Int?      @map("window_start")
+  windowEnd          Int?      @map("window_end")
+  /// Weekdays the window is open, 0 = Sunday. Empty means every day.
+  windowDays         Int[]     @default([]) @map("window_days")
+  timeZone           String    @default("UTC") @map("time_zone")
+  /// Only things that happened at or after this time start the workflow; null means everyone.
+  enrollFrom         DateTime? @map("enroll_from") @db.Timestamptz(6)
+  /// Database time of the last look at the trigger; later looks start a little before it.
+  triggerCheckedAt   DateTime? @map("trigger_checked_at") @db.Timestamptz(6)
+  /// Date triggers: the last local day (YYYY-MM-DD) the dates were looked at.
+  triggerCheckedDay  String    @default("") @map("trigger_checked_day")
+  /// Last full check of everyone in the workflow for leavers and goals.
+  peopleCheckedAt    DateTime? @map("people_checked_at") @db.Timestamptz(6)
+  activatedAt        DateTime? @map("activated_at") @db.Timestamptz(6)
+  lastTickAt         DateTime? @map("last_tick_at") @db.Timestamptz(6)
+  createdBy          String    @default("") @map("created_by")
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  list          CampaignList               @relation(fields: [listId], references: [id], onDelete: Restrict)
+  sendingDomain CampaignSendingDomain?     @relation(fields: [sendingDomainId], references: [id], onDelete: SetNull)
+  segment       CampaignSegment?           @relation(fields: [segmentId], references: [id], onDelete: SetNull)
+  steps         CampaignWorkflowStep[]
+  runs          CampaignWorkflowRun[]
+  messages      CampaignWorkflowMessage[]
+  actions       CampaignWorkflowAction[]
+
+  @@index([organizationId])
+  @@index([status])
+  @@map("campaign_workflows")
+}
+
+/// A step of a workflow. `next` maps each output of the step (next, yes,
+/// no, a, b...) to the following step; the steps form a tree from the
+/// workflow's root (see src/campaigns/lib/workflow-graph.ts).
+model CampaignWorkflowStep {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workflowId String    @map("workflow_id") @db.Uuid
+  /// email, wait, branch, split, goal, end, tag, list, field, webhook, notify, workflow, goto
+  type       String
+  name       String    @default("")
+  config     Json      @default("{}")
+  /// Email steps made with the email designer: the design the HTML in config was rendered from.
+  design     Json?
+  next       Json      @default("{}")
+  /// Deleted steps are kept so their report and activity stay readable.
+  deletedAt  DateTime? @map("deleted_at") @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt  DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  workflow CampaignWorkflow          @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  links    CampaignWorkflowLink[]
+  messages CampaignWorkflowMessage[]
+  visits   CampaignWorkflowVisit[]
+
+  @@index([workflowId])
+  @@map("campaign_workflow_steps")
+}
+
+/// Links in an email step with click tracking on. Only ever added to, so an
+/// index in a message already sent keeps pointing at the same address.
+model CampaignWorkflowLink {
+  stepId String @map("step_id") @db.Uuid
+  idx    Int
+  url    String
+  clicks Int    @default(0)
+
+  step CampaignWorkflowStep @relation(fields: [stepId], references: [id], onDelete: Cascade)
+
+  @@id([stepId, idx])
+  @@map("campaign_workflow_links")
+}
+
+/// One per person per workflow. The person is at one step at a time.
+model CampaignWorkflowRun {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workflowId     String    @map("workflow_id") @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  /// The subscriber row on the workflow's list; it may have been deleted since (then the person leaves as removed).
+  subscriberId   String?   @map("subscriber_id") @db.Uuid
+  email          String
+  /// active, finished, stopped
+  status         String    @default("active")
+  /// Why they left: ended, goal, moved (finished); unsubscribed, bounced, complained,
+  /// suppressed, removed, left_segment, turned_off, removed_by_admin, loop_limit (stopped).
+  stopReason     String    @default("") @map("stop_reason")
+  /// Goes up by one each time the person starts the workflow again.
+  round          Int       @default(1)
+  /// The step the person is at; null before the first step is reached and after leaving.
+  stepId         String?   @map("step_id") @db.Uuid
+  /// Which visit to that step this is (the loop guard counts them).
+  visit          Int       @default(1)
+  /// When the person reached the current step.
+  arrivedAt      DateTime? @map("arrived_at") @db.Timestamptz(6)
+  /// When to look at the person again; null while a message of theirs is on its way.
+  dueAt          DateTime? @map("due_at") @db.Timestamptz(6)
+  /// A step to move to at the next look (a goal met, a deleted step's successor).
+  jumpTo         String?   @map("jump_to") @db.Uuid
+  /// Why the jump: goal, edited.
+  jumpReason     String    @default("") @map("jump_reason")
+  /// What started this round: { event: { name, properties } } for event triggers, { hops } for chains.
+  context        Json      @default("{}")
+  /// Identifies the trigger occurrence (a date for date triggers) so it starts a round once.
+  triggerKey     String    @default("") @map("trigger_key")
+  enrolledAt     DateTime  @default(now()) @map("enrolled_at") @db.Timestamptz(6)
+  endedAt        DateTime? @map("ended_at") @db.Timestamptz(6)
+
+  workflow CampaignWorkflow          @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  messages CampaignWorkflowMessage[]
+  visits   CampaignWorkflowVisit[]
+
+  @@unique([workflowId, email])
+  @@index([workflowId, status, dueAt])
+  @@index([stepId, status])
+  @@index([subscriberId])
+  @@map("campaign_workflow_runs")
+}
+
+/// One per person per step visit: the claim that makes every step happen
+/// once, and the person's path for the activity log.
+model CampaignWorkflowVisit {
+  id         String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  runId      String    @map("run_id") @db.Uuid
+  workflowId String    @map("workflow_id") @db.Uuid
+  stepId     String    @map("step_id") @db.Uuid
+  round      Int
+  visit      Int
+  enteredAt  DateTime  @default(now()) @map("entered_at") @db.Timestamptz(6)
+  leftAt     DateTime? @map("left_at") @db.Timestamptz(6)
+  /// The output taken (next, yes, no, a, b...), "" while still there, "exit" when the person left here.
+  outcome    String    @default("")
+  detail     String    @default("")
+
+  run  CampaignWorkflowRun  @relation(fields: [runId], references: [id], onDelete: Cascade)
+  step CampaignWorkflowStep @relation(fields: [stepId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, stepId, round, visit])
+  @@index([runId, enteredAt])
+  @@index([stepId, outcome])
+  @@map("campaign_workflow_visits")
+}
+
+/// One per person per email step visit. Moves queued -> sending -> sent
+/// (or failed/skipped) exactly once, like campaign_messages.
+model CampaignWorkflowMessage {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workflowId      String    @map("workflow_id") @db.Uuid
+  stepId          String    @map("step_id") @db.Uuid
+  runId           String    @map("run_id") @db.Uuid
+  organizationId  String    @map("organization_id") @db.Uuid
+  /// The domain it is (or was) sent from: delivery reports must arrive there.
+  sendingDomainId String?   @map("sending_domain_id") @db.Uuid
+  subscriberId    String?   @map("subscriber_id") @db.Uuid
+  email           String
+  round           Int       @default(1)
+  visit           Int       @default(1)
+  /// gmail, outlook, yahoo, other
+  provider        String    @default("other")
+  /// queued, sending, sent, failed, skipped
+  status          String    @default("queued")
+  /// pending, delivered, deferred, bounced
+  delivery        String    @default("pending")
+  bounceType      String?   @map("bounce_type")
+  detail          String    @default("")
+  sentAt          DateTime? @map("sent_at") @db.Timestamptz(6)
+  deliveredAt     DateTime? @map("delivered_at") @db.Timestamptz(6)
+  bouncedAt       DateTime? @map("bounced_at") @db.Timestamptz(6)
+  complainedAt    DateTime? @map("complained_at") @db.Timestamptz(6)
+  unsubscribedAt  DateTime? @map("unsubscribed_at") @db.Timestamptz(6)
+  openedAt        DateTime? @map("opened_at") @db.Timestamptz(6)
+  openCount       Int       @default(0) @map("open_count")
+  clickedAt       DateTime? @map("clicked_at") @db.Timestamptz(6)
+  clickCount      Int       @default(0) @map("click_count")
+  claimedAt       DateTime? @map("claimed_at") @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  workflow CampaignWorkflow       @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  step     CampaignWorkflowStep   @relation(fields: [stepId], references: [id], onDelete: Cascade)
+  run      CampaignWorkflowRun    @relation(fields: [runId], references: [id], onDelete: Cascade)
+  clicks   CampaignWorkflowClick[]
+
+  @@unique([runId, stepId, round, visit])
+  @@index([workflowId, status])
+  @@index([workflowId, sentAt])
+  @@index([stepId])
+  // frequency cap: what an address got from the organisation lately
+  @@index([organizationId, email, sentAt])
+  @@map("campaign_workflow_messages")
+}
+
+/// Each tracked click on a workflow email, for "clicked this link" conditions.
+model CampaignWorkflowClick {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  messageId String   @map("message_id") @db.Uuid
+  idx       Int
+  url       String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  message CampaignWorkflowMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  @@index([messageId])
+  @@map("campaign_workflow_clicks")
+}
+
+/// Webhooks and team notifications a step asked for, sent outside the
+/// person's path with retries (webhooks) or exactly once (notifications).
+model CampaignWorkflowAction {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workflowId     String    @map("workflow_id") @db.Uuid
+  stepId         String    @map("step_id") @db.Uuid
+  runId          String    @map("run_id") @db.Uuid
+  /// The step visit that asked for it: one action per visit.
+  visitId        String    @unique @map("visit_id") @db.Uuid
+  organizationId String    @map("organization_id") @db.Uuid
+  /// webhook, notify
+  kind           String
+  /// The URL or the address.
+  target         String
+  /// Webhook: may reach private network addresses (set by an organisation administrator).
+  allowInternal  Boolean   @default(false) @map("allow_internal")
+  /// Webhook: the JSON body. Notify: { subject, text }.
+  payload        Json
+  /// queued, sending, delivered (webhook), sent (notify), failed
+  status         String    @default("queued")
+  attempts       Int       @default(0)
+  nextAttemptAt  DateTime  @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  statusCode     Int?      @map("status_code")
+  error          String    @default("")
+  claimedAt      DateTime? @map("claimed_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  doneAt         DateTime? @map("done_at") @db.Timestamptz(6)
+
+  workflow CampaignWorkflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttemptAt])
+  @@index([stepId, status])
+  @@map("campaign_workflow_actions")
+}
+
+/// Per organisation: who may reach internal addresses, and the webhook signing secret.
+model CampaignWorkflowSettings {
+  organizationId        String   @id @map("organization_id") @db.Uuid
+  allowInternalWebhooks Boolean  @default(false) @map("allow_internal_webhooks")
+  secretEnc             String   @default("") @map("secret_enc")
+  secretLast4           String   @default("") @map("secret_last4")
+  updatedBy             String   @default("") @map("updated_by")
+  updatedAt             DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("campaign_workflow_settings")
+}
+
+/// Things that happened to subscribers which workflows can start on:
+/// tag_added, field_changed, event, clicked, opened. Written by the code
+/// that makes the change; read by triggers from a moving checkpoint.
+model CampaignWorkflowSignal {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId   String   @map("organization_id") @db.Uuid
+  subscriberId     String?  @map("subscriber_id") @db.Uuid
+  email            String
+  kind             String
+  /// The tag (lower case), the field, the event name, or "".
+  name             String   @default("")
+  /// The new field value, or the clicked address.
+  value            String   @default("")
+  /// Event properties.
+  data             Json     @default("{}")
+  campaignId       String?  @map("campaign_id") @db.Uuid
+  /// The workflow whose step caused it; that workflow does not start on it.
+  originWorkflowId String?  @map("origin_workflow_id") @db.Uuid
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([organizationId, kind, createdAt])
+  @@index([createdAt])
+  @@map("campaign_workflow_signals")
+}
+
+/// Tags: names per organisation, put on subscribers (list memberships).
+model CampaignTag {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId String   @map("organization_id") @db.Uuid
+  name           String
+  /// lower(name): names are unique per organisation regardless of case.
+  key            String
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  subscribers CampaignSubscriberTag[]
+
+  @@unique([organizationId, key])
+  @@map("campaign_tags")
+}
+
+model CampaignSubscriberTag {
+  subscriberId String   @map("subscriber_id") @db.Uuid
+  tagId        String   @map("tag_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  subscriber CampaignSubscriber @relation(fields: [subscriberId], references: [id], onDelete: Cascade)
+  tag        CampaignTag        @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([subscriberId, tagId])
+  @@index([tagId, createdAt])
+  @@map("campaign_subscriber_tags")
+}
+
+// --- migration-backup-release ------------------------------------------------
+
+/// Copying mail into one Rexo mailbox from another provider's IMAP server.
+/// Re-runnable: each run catches up with what arrived at the old provider
+/// since the last one. The old server's password is stored encrypted only
+/// until the migration is finished (or forgotten after 30 idle days).
+model MailMigration {
+  id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId       String    @map("organization_id") @db.Uuid
+  domainId             String    @map("domain_id") @db.Uuid
+  mailboxId            String    @map("mailbox_id") @db.Uuid
+  /// Null when the mailbox's own user started it from webmail.
+  createdByAdminId     String?   @map("created_by_admin_id") @db.Uuid
+  createdBy            String    @map("created_by")
+  selfService          Boolean   @default(false) @map("self_service")
+  /// Preset id: gmail, microsoft, yahoo, icloud, zoho, other.
+  provider             String
+  host                 String
+  port                 Int
+  /// imaps or starttls.
+  tls                  String
+  username             String
+  /// AES-256-GCM (SecretBox, purpose migration-source). Null once finished.
+  passwordEnc          String?   @map("password_enc")
+  listPrefix           String    @default("") @map("list_prefix")
+  exclude              String[]  @default([])
+  /// [{ from, to }]: move mail from the old provider's folder into this one.
+  folderMap            Json      @default("[]") @map("folder_map")
+  /// ready, queued, running, synced, failed, cancelled, finished.
+  status               String    @default("ready")
+  cancelRequested      Boolean   @default(false) @map("cancel_requested")
+  finishAfterRun       Boolean   @default(false) @map("finish_after_run")
+  runs                 Int       @default(0)
+  /// The agent's job id for the run in progress (or the last one).
+  currentRunId         String?   @map("current_run_id") @db.Uuid
+  lastStartedAt        DateTime? @map("last_started_at") @db.Timestamptz(6)
+  lastFinishedAt       DateTime? @map("last_finished_at") @db.Timestamptz(6)
+  sourceMessages       Int?      @map("source_messages")
+  copiedMessages       Int       @default(0) @map("copied_messages")
+  totalCopied          Int       @default(0) @map("total_copied")
+  lastError            String?   @map("last_error")
+  lastNote             String?   @map("last_note")
+  credentialsDeletedAt DateTime? @map("credentials_deleted_at") @db.Timestamptz(6)
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  mailbox Mailbox @relation(fields: [mailboxId], references: [id], onDelete: Cascade)
+
+  @@index([mailboxId])
+  @@index([organizationId])
+  @@index([status])
+  @@map("mail_migrations")
+}
+
+/// Whether an organisation's mailbox users may move their own mail in from webmail.
+model MigrationSettings {
+  organizationId   String   @id @map("organization_id") @db.Uuid
+  allowSelfService Boolean  @default(false) @map("allow_self_service")
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("migration_settings")
+}
+
+/// Where remote backups go. One row for the whole server (owner only).
+model BackupConfig {
+  id                    String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  singleton             Boolean   @unique @default(true)
+  /// s3 or sftp.
+  storage               String
+  /// Preset id: aws, b2, wasabi, r2, minio, s3 (other), sftp.
+  provider              String
+  endpoint              String?
+  bucket                String?
+  prefix                String    @default("")
+  region                String?
+  accessKeyId           String?   @map("access_key_id")
+  /// AES-256-GCM (SecretBox, purpose backup-s3-secret).
+  secretAccessKeyEnc    String?   @map("secret_access_key_enc")
+  secretAccessKeyLast4  String?   @map("secret_access_key_last4")
+  sftpHost              String?   @map("sftp_host")
+  sftpPort              Int?      @map("sftp_port")
+  sftpUser              String?   @map("sftp_user")
+  sftpPath              String?   @map("sftp_path")
+  /// AES-256-GCM (SecretBox, purpose backup-sftp-key).
+  sftpKeyEnc            String?   @map("sftp_key_enc")
+  sftpPublicKey         String?   @map("sftp_public_key")
+  /// The backup server's host key, learned on first connection.
+  sftpKnownHosts        String?   @map("sftp_known_hosts")
+  /// AES-256-GCM (SecretBox, purpose backup-repository). Shown once.
+  repositoryPasswordEnc String    @map("repository_password_enc")
+  scheduleEnabled       Boolean   @default(true) @map("schedule_enabled")
+  /// Daily, at this time (UTC).
+  scheduleHour          Int       @default(2) @map("schedule_hour")
+  scheduleMinute        Int       @default(30) @map("schedule_minute")
+  keepDaily             Int       @default(7) @map("keep_daily")
+  keepWeekly            Int       @default(4) @map("keep_weekly")
+  keepMonthly           Int       @default(6) @map("keep_monthly")
+  /// Set when the repository was last reached successfully.
+  connectedAt           DateTime? @map("connected_at") @db.Timestamptz(6)
+  createdAt             DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  @@map("backup_config")
+}
+
+/// One backup, check, connection test or single-mailbox restore.
+model BackupRun {
+  id             String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// backup, check, connect, restore_mailbox.
+  kind           String
+  /// schedule or manual.
+  trigger        String
+  /// queued, running, succeeded, failed.
+  status         String    @default("queued")
+  /// For scheduled backups: the day it belongs to, so it runs once.
+  slot           String?   @unique
+  requestedBy    String    @map("requested_by")
+  snapshotId     String?   @map("snapshot_id")
+  filesNew       Int?      @map("files_new")
+  bytesAdded     BigInt?   @map("bytes_added")
+  totalBytes     BigInt?   @map("total_bytes")
+  mailboxId      String?   @map("mailbox_id") @db.Uuid
+  mailboxAddress String?   @map("mailbox_address")
+  restoreFolder  String?   @map("restore_folder")
+  error          String?
+  note           String?
+  startedAt      DateTime? @map("started_at") @db.Timestamptz(6)
+  finishedAt     DateTime? @map("finished_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  @@index([createdAt])
+  @@index([kind, status])
+  @@map("backup_runs")
+}
+
+// --- tracking: opens and link clicks, opt-in per message ----------------------
+// No foreign keys to tenants, like the delivery tables: rows of a deleted
+// mailbox are removed by the clean-up job. Kept as long as delivery results.
+
+/// One sent message whose sender asked for open or click tracking.
+model TrackingMessage {
+  id             String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Random id carried (signed) in every tracking address of this message.
+  publicId       String   @unique @map("public_id")
+  mailboxId      String   @map("mailbox_id") @db.Uuid
+  /// The sending mailbox's address, lowercase, to match the admin message trace.
+  mailboxAddress String   @map("mailbox_address")
+  organizationId String?  @map("organization_id") @db.Uuid
+  domainId       String?  @map("domain_id") @db.Uuid
+  /// The Message-ID header without angle brackets.
+  messageId      String   @map("message_id")
+  trackOpens     Boolean  @default(false) @map("track_opens")
+  trackClicks    Boolean  @default(false) @map("track_clicks")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  links  TrackingLink[]
+  events TrackingEvent[]
+
+  @@unique([mailboxId, messageId])
+  @@index([messageId])
+  @@index([createdAt])
+  @@map("tracking_messages")
+}
+
+/// A link in the sent copy, recorded at send time. A click address can only
+/// ever lead to one of these.
+model TrackingLink {
+  id                String @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  trackingMessageId String @map("tracking_message_id") @db.Uuid
+  /// Position in the message's list of links, from 0.
+  index             Int
+  url               String
+
+  message TrackingMessage @relation(fields: [trackingMessageId], references: [id], onDelete: Cascade)
+
+  @@unique([trackingMessageId, index])
+  @@map("tracking_links")
+}
+
+/// One open or click. No address or user agent is kept: only a keyed hash of
+/// the network (/24 or /48) and a coarse kind of mail app.
+model TrackingEvent {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  trackingMessageId String   @map("tracking_message_id") @db.Uuid
+  /// open | click
+  kind              String
+  linkIndex         Int?     @map("link_index")
+  /// desktop | mobile | webmail | proxy | unknown
+  client            String
+  likelyAutomatic   Boolean  @default(false) @map("likely_automatic")
+  networkHash       String   @map("network_hash")
+  at                DateTime @default(now()) @db.Timestamptz(6)
+
+  message TrackingMessage @relation(fields: [trackingMessageId], references: [id], onDelete: Cascade)
+
+  @@index([trackingMessageId, at])
+  @@index([at])
+  @@map("tracking_events")
+}
+
+// --- multi-ip -------------------------------------------------------------------
+// The server's public addresses, which one each organisation, domain and
+// campaign sends from, and IP pools for campaigns. Postfix asks the database
+// through mail_sender_ip() (migration 20261219300100_multi_ip); the host
+// reads host_network_config when the owner applies the settings
+// (installer/rexo, network-from-panel).
+
+/// One public address of this server.
+model ServerIp {
+  id              String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Canonical text: dotted IPv4, or lowercase compressed IPv6.
+  address         String    @unique
+  /// 4 or 6. Only IPv4 addresses send mail in this release.
+  family          Int
+  label           String    @default("")
+  /// HELO/EHLO name: a host name whose A record is this address and that its reverse DNS names. "" on the primary address means the server's host name.
+  heloName        String    @default("") @map("helo_name")
+  /// Off: no mail is sent from this address.
+  enabled         Boolean   @default(true)
+  /// Mail ports (25, 465, 587, 993, 4190) answer on this address.
+  acceptIncoming  Boolean   @default(true) @map("accept_incoming")
+  /// general (organisations and domains), campaigns (IP pools) or both.
+  purpose         String    @default("general")
+  /// The server default: mail with no more specific choice leaves from here. Exactly one row.
+  isDefault       Boolean   @default(false) @map("is_default")
+  /// The host's main address, the one a single-address install sends from. Exactly one row; cannot be removed.
+  primary         Boolean   @default(false)
+  /// Fixed number for this address's Docker network and Postfix transport: 0 for the primary, 1 to 30 for the others.
+  slot            Int       @unique
+  /// The last health check: { ptr, helo, spf, blocklists, ... }.
+  health          Json      @default("{}")
+  healthCheckedAt DateTime? @map("health_checked_at") @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  domains       Domain[]
+  organizations Organization[]
+  poolMembers   IpPoolMember[]
+
+  @@map("server_ips")
+}
+
+/// A set of addresses campaigns are sent from, optionally taking turns.
+model IpPool {
+  id        String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name      String   @unique
+  /// Each message goes from the next address in turn. Off: the first enabled address only.
+  rotate    Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  members   IpPoolMember[]
+  campaigns Campaign[]
+
+  @@map("ip_pools")
+}
+
+model IpPoolMember {
+  poolId   String @map("pool_id") @db.Uuid
+  ipId     String @map("ip_id") @db.Uuid
+  position Int    @default(0)
+
+  pool IpPool   @relation(fields: [poolId], references: [id], onDelete: Cascade)
+  ip   ServerIp @relation(fields: [ipId], references: [id], onDelete: Cascade)
+
+  @@id([poolId, ipId])
+  @@index([ipId])
+  @@map("ip_pool_members")
+}

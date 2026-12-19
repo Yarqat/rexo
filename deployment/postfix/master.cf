@@ -1,0 +1,217 @@
+# Rexo.email: Postfix master.cf (written for Postfix 3.10, Debian 13).
+#
+# Nothing runs chrooted (the fifth column is "n" everywhere). The container
+# is the isolation boundary, and a chroot would hide /etc/resolv.conf and
+# /etc/hosts, which Postfix needs to find the other containers.
+#
+# Ports are written as numbers so nothing depends on /etc/services.
+#
+# ==========================================================================
+# service type  private unpriv  chroot  wakeup  maxproc command + args
+#               (yes)   (yes)   (no)    (never) (100)
+# ==========================================================================
+
+# Port 25: mail from other servers. No sign-in is offered here.
+25        inet  n       -       n       -       -       smtpd
+
+# Port 587: mail clients. STARTTLS is required before sign-in.
+587       inet  n       -       n       -       -       smtpd
+  -o syslog_name=postfix/submission
+  -o smtpd_tls_security_level=encrypt
+  -o smtpd_sasl_auth_enable=yes
+  -o smtpd_tls_auth_only=yes
+  -o smtpd_client_restrictions=
+  -o smtpd_helo_restrictions=
+  -o smtpd_sender_restrictions=$mua_sender_restrictions
+  -o smtpd_relay_restrictions=$mua_relay_restrictions
+  -o smtpd_recipient_restrictions=$mua_recipient_restrictions
+  -o milter_macro_daemon_name=ORIGINATING
+
+# Port 465: the same service with TLS from the first byte.
+465       inet  n       -       n       -       -       smtpd
+  -o syslog_name=postfix/submissions
+  -o smtpd_tls_wrappermode=yes
+  -o smtpd_tls_security_level=encrypt
+  -o smtpd_sasl_auth_enable=yes
+  -o smtpd_tls_auth_only=yes
+  -o smtpd_client_restrictions=
+  -o smtpd_helo_restrictions=
+  -o smtpd_sender_restrictions=$mua_sender_restrictions
+  -o smtpd_relay_restrictions=$mua_relay_restrictions
+  -o smtpd_recipient_restrictions=$mua_recipient_restrictions
+  -o milter_macro_daemon_name=ORIGINATING
+
+# access controls: webmail's own submission listener, the same service as
+# 587 for webmail only. compose.yaml does not publish the port, so only the
+# containers on the private network reach it, and webmail is the only one
+# configured to use it (SMTP_PORT). Sign-ins here reach Dovecot with the
+# service name "webmail" instead of "smtp" (smtpd_sasl_service), so Dovecot
+# checks the mailbox's webmail switch for them and its "sending from apps"
+# switch only for 587 and 465 (access_controls passdb in dovecot.conf).
+10587     inet  n       -       n       -       -       smtpd
+  -o syslog_name=postfix/submission-webmail
+  -o smtpd_tls_security_level=encrypt
+  -o smtpd_sasl_auth_enable=yes
+  -o smtpd_sasl_service=webmail
+  -o smtpd_tls_auth_only=yes
+  -o smtpd_client_restrictions=
+  -o smtpd_helo_restrictions=
+  -o smtpd_sender_restrictions=$mua_sender_restrictions
+  -o smtpd_relay_restrictions=$mua_relay_restrictions
+  -o smtpd_recipient_restrictions=$mua_recipient_restrictions
+  -o milter_macro_daemon_name=ORIGINATING
+
+pickup    unix  n       -       n       60      1       pickup
+cleanup   unix  n       -       n       -       0       cleanup
+qmgr      unix  n       -       n       300     1       qmgr
+tlsmgr    unix  -       -       n       1000?   1       tlsmgr
+rewrite   unix  -       -       n       -       -       trivial-rewrite
+bounce    unix  -       -       n       -       0       bounce
+defer     unix  -       -       n       -       0       bounce
+trace     unix  -       -       n       -       0       bounce
+verify    unix  -       -       n       -       1       verify
+flush     unix  n       -       n       1000?   0       flush
+proxymap  unix  -       -       n       -       -       proxymap
+proxywrite unix -       -       n       -       1       proxymap
+smtp      unix  -       -       n       -       -       smtp
+relay     unix  -       -       n       -       -       smtp
+        -o syslog_name=postfix/$service_name
+showq     unix  n       -       n       -       -       showq
+error     unix  -       -       n       -       -       error
+retry     unix  -       -       n       -       -       error
+discard   unix  -       -       n       -       -       discard
+local     unix  -       n       n       -       -       local
+virtual   unix  -       n       n       -       -       virtual
+lmtp      unix  -       -       n       -       -       lmtp
+anvil     unix  -       -       n       -       1       anvil
+scache    unix  -       -       n       -       1       scache
+# Writes the log to the container's standard output (maillog_file in main.cf).
+postlog   unix-dgram n  -       n       -       1       postlogd
+
+# --- mail-ops ---------------------------------------------------------------
+
+# DMARC and TLS reports: written to /var/lib/rexo/mail-ops/reports for the
+# API to collect. Runs as its own unprivileged user. $nexthop is the report
+# kind from transport.regexp ("dmarc" or "tlsrpt"). D puts a Delivered-To
+# header with the envelope recipient on top, which tells the API the domain.
+rexo-reports unix -     n       n       -       2       pipe
+  flags=Dq user=rexo-reports argv=/usr/local/bin/rexo-report-spool ${nexthop}
+
+# Outbound relay with STARTTLS. The relay's certificate must be valid for
+# its name: the password is never sent over an unchecked connection.
+# Passwords are looked up by sending domain first, then by relay host
+# (the server-wide relay). The file is root-only; smtp reads it before it
+# gives up root.
+rexo-relay unix -       -       n       -       -       smtp
+  -o syslog_name=postfix/relay-out
+  -o smtp_tls_security_level=secure
+  -o smtp_sasl_auth_enable=yes
+  -o smtp_sasl_password_maps=texthash:/var/lib/rexo/mail-ops/relay/sasl_passwd
+  -o smtp_sasl_security_options=noanonymous
+  -o smtp_sasl_tls_security_options=noanonymous
+  -o smtp_sender_dependent_authentication=yes
+
+# The same, for relays that use TLS from the first byte (usually port 465).
+rexo-relay-tls unix -   -       n       -       -       smtp
+  -o syslog_name=postfix/relay-out-tls
+  -o smtp_tls_wrappermode=yes
+  -o smtp_tls_security_level=secure
+  -o smtp_sasl_auth_enable=yes
+  -o smtp_sasl_password_maps=texthash:/var/lib/rexo/mail-ops/relay/sasl_passwd
+  -o smtp_sasl_security_options=noanonymous
+  -o smtp_sasl_tls_security_options=noanonymous
+  -o smtp_sender_dependent_authentication=yes
+
+# --- mail-rules -------------------------------------------------------------
+
+# Automatic replies and filter forwards from Dovecot (its submission_host).
+# Bound to this container's address on the private rexo_mailcore network
+# (alias postfix-core), which only Dovecot shares: webmail, the API and the
+# internet cannot connect here, and that network boundary is what admits
+# Dovecot. There is no sign-in, so the main restrictions (which refuse a
+# hosted address as sender without one) are replaced. The envelope sender is
+# always the address of the mailbox whose filter sent the mail (Dovecot's
+# sieve_redirect_envelope_from and sieve_vacation_send_from_recipient), never
+# one a script chose. Rspamd still checks every message, refuses automatic
+# replies with a From that is not that address, and signs the rest of the
+# replies with the domain's DKIM key because of the daemon name passed to it
+# (rspamd.local.lua, REXO_SIEVE_REPLY). Group rules apply here too, so a
+# filter cannot forward around a group's sender rules or moderation.
+# Relaying: every client here may relay (the network boundary above is what
+# admits it), but smtpd refuses to start unless the relay or recipient
+# restrictions name reject, defer or reject_unauth_destination, and a bare
+# "permit" names none of them: each connection then ended with "fatal: ...
+# specify at least one working instance of: reject_unauth_destination" and
+# no automatic reply or redirect was sent. static:OK answers OK for every
+# client, so the trailing reject is never reached; it is there for that check.
+postfix-core:10025 inet n -     n       -       -       smtpd
+  -o syslog_name=postfix/sieve
+  -o smtpd_tls_security_level=none
+  -o smtpd_sasl_auth_enable=no
+  -o smtpd_client_restrictions=
+  -o smtpd_helo_restrictions=
+  -o smtpd_sender_restrictions=reject_non_fqdn_sender
+  -o smtpd_relay_restrictions=check_client_access,static:OK,reject
+  -o smtpd_recipient_restrictions=reject_non_fqdn_recipient,$rexo_receive_restrictions,$rexo_group_restrictions
+  -o milter_macro_daemon_name=rexo-sieve
+
+# Forwarded mail from senders outside this server (main.cf,
+# sender_dependent_default_transport_maps) is handed to the listener below
+# instead of being sent out directly.
+srsfwd    unix  -       -       n       -       -       smtp
+  -o syslog_name=postfix/srsfwd
+  -o smtp_tls_security_level=none
+
+# Takes that mail back in, loopback only, gives it an SRS sender (srscleanup)
+# and queues it again for normal delivery. Rspamd already checked it on the
+# way in, so the milter is not run a second time. Mail Rspamd marked as spam
+# is not passed on to other servers (srs-header-checks); the copy for any
+# mailbox here was filed into Junk as usual.
+127.0.0.1:10027 inet n  -       n       -       -       smtpd
+  -o syslog_name=postfix/srs
+  -o cleanup_service_name=srscleanup
+  -o mynetworks=127.0.0.0/8
+  -o smtpd_tls_security_level=none
+  -o smtpd_sasl_auth_enable=no
+  -o smtpd_client_restrictions=permit_mynetworks,reject
+  -o smtpd_helo_restrictions=
+  -o smtpd_sender_restrictions=
+  -o smtpd_relay_restrictions=permit_mynetworks,reject
+  -o smtpd_recipient_restrictions=
+  -o smtpd_data_restrictions=
+  -o smtpd_milters=
+srscleanup unix n -     n       -       0       cleanup
+  -o syslog_name=postfix/srs
+  -o sender_canonical_maps=socketmap:inet:postsrsd:10003:forward
+  -o sender_canonical_classes=envelope_sender
+  -o header_checks=regexp:/etc/postfix/srs-header-checks
+
+# --- campaigns ---------------------------------------------------------------
+# Campaign mail from the API, accepted only from the rexo_campaigns network,
+# and only with an envelope sender on a verified sending subdomain whose
+# domain and organisation are not suspended. Rspamd signs it with that
+# subdomain's DKIM key because it comes from that network (sign_networks)
+# and requires the From header's domain to match the envelope sender's, so
+# nothing else can be signed this way.
+2525      inet  n       -       n       -       -       smtpd
+  -o syslog_name=postfix/campaigns
+  -o mynetworks=$rexo_campaign_networks
+  -o smtpd_client_restrictions=permit_mynetworks,reject
+  -o smtpd_helo_restrictions=
+  -o smtpd_sender_restrictions=reject_non_fqdn_sender,check_sender_access,pgsql:/etc/postfix/pgsql/campaign-senders.cf,reject
+  -o smtpd_relay_restrictions=permit_mynetworks,reject
+  -o smtpd_recipient_restrictions=reject_non_fqdn_recipient,$rexo_receive_restrictions
+  -o smtpd_sasl_auth_enable=no
+  -o smtpd_tls_security_level=none
+  -o smtpd_recipient_limit=1
+  -o milter_macro_daemon_name=ORIGINATING
+# Delivery reports and complaints for sending subdomains, handed to the API.
+rexo-campaign-inbound unix -  n       n       -       4       pipe
+  flags=Rq user=rexocampaign argv=/usr/local/bin/rexo-campaign-inbound ${recipient}
+
+# --- multi-ip ---------------------------------------------------------------
+# One smtp transport per extra public address, rexo-ip-<slot>, with its own
+# smtp_bind_address and smtp_helo_name. Not written here: outbound-ips.sh
+# adds them at start (postconf -M/-P) from what the host passed, and removes
+# any left from an earlier start. Campaign mail from port 2525 uses them too:
+# the address picked from the campaign's IP pool is looked up per message.

@@ -1,0 +1,89 @@
+# Rexo.email: Radicale configuration (written for Radicale 3.9.3).
+#
+# Phones and desktop apps reach Radicale through Caddy at
+# https://<host>/dav/; webmail talks to it directly on the private network.
+# Usernames are full mailbox addresses, and each person's data lives under
+# /<address>/.
+
+[server]
+# Reachable only on the private rexo_dav network (Caddy and webmail); the
+# port is never published.
+hosts = 0.0.0.0:5232
+type = cheroot
+# With cheroot this is the number of worker threads.
+max_connections = 20
+# Requests larger than 10 MB are refused. A single event or contact (a
+# contact photo, an event with an attachment) may be up to 8 MB; Radicale
+# caps it at 80% of the request size anyway, to leave room for encoding.
+max_content_length = 10000000
+max_resource_size = 8000000
+
+[auth]
+# Passwords are checked by Dovecot, so they are always the same as for mail
+# and a suspended mailbox cannot sign in here either. The connection crosses
+# only the private rexo_davauth network, shared with Dovecot alone.
+type = dovecot
+dovecot_connection_type = AF_INET
+dovecot_host = dovecot-dav
+dovecot_port = 12346
+# Caddy sets this header to the real client address (and overwrites any
+# value a client sent). Radicale passes it to Dovecot, whose sign-in delay
+# for repeated failures then applies to the phone or browser that failed,
+# not to Caddy's address, which every visitor shares.
+remote_ip_source = X-Remote-Addr
+# Mailbox addresses are stored in lower case, so Hana@Example.org and
+# hana@example.org must open the same calendars.
+lc_username = True
+# Some phones send the @ in the address as %40.
+urldecode_username = True
+# A phone syncs many collections in a row; remembering a checked password
+# for a minute saves asking Dovecot each time. A changed or suspended
+# password stops working here within that minute.
+cache_logins = True
+cache_successful_logins_expiry = 60
+cache_failed_logins_expiry = 90
+# At most two password checks per address at the same time, so guessing
+# cannot be done in parallel. Dovecot adds its own growing delay after
+# repeated failures from one address.
+concurrency_limit_enabled = True
+concurrency_per_user_limit = 2
+# Below max_connections, so requests with an already-checked password are
+# still served while checks are queued.
+concurrency_total_limit = 6
+concurrency_active_limit = 4
+concurrency_wait_timeout = 5.0
+delay = 1
+failed_auth_delay_min = 0.5
+failed_auth_delay_max = 3.0
+realm = Rexo.email
+
+[rights]
+# Everyone sees and changes only their own calendars and address books.
+type = owner_only
+
+[storage]
+filesystem_folder = /var/lib/radicale/collections
+folder_umask = 0077
+# Created the first time someone signs in. Webmail opens
+# /<address>/calendar/ and /<address>/contacts/, so these names must not
+# change.
+predefined_collections = {
+    "calendar": {
+      "D:displayname": "Calendar",
+      "tag": "VCALENDAR",
+      "C:supported-calendar-component-set": "VEVENT,VTODO"
+    },
+    "contacts": {
+      "D:displayname": "Contacts",
+      "tag": "VADDRESSBOOK"
+    }
+  }
+
+[web]
+# No web pages of Radicale's own; calendars and contacts are managed in
+# webmail and in people's apps.
+type = none
+
+[logging]
+level = info
+mask_passwords = True

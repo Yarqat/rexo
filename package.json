@@ -1,0 +1,6 @@
+{
+  "name": "rexo",
+  "private": true,
+  "license": "AGPL-3.0-only",
+  "packageManager": "pnpm@10.33.2"
+}
