@@ -43,6 +43,7 @@ import { describeWindow, HEALTH_DAYS, nextWindowOpen, type SendingWindow, workfl
 import { clockMinutes, dateTriggerTarget, localDay, localMinutes, waitUntil } from './lib/workflow-time';
 import { SENDING_SUSPENDED, sendingAllowed } from './engine.service';
 import { CampaignMailer } from './mailer.service';
+import { ProviderRouting } from './providers/routing.service';
 import { slowdownsOf, todayCapOf } from './sending-domains.service';
 import { CampaignsSupport } from './support.service';
 import { WorkflowStepActions } from './workflows.actions';
@@ -175,6 +176,7 @@ export class WorkflowEngine implements OnModuleInit, OnModuleDestroy {
     private readonly support: CampaignsSupport,
     private readonly actions: WorkflowStepActions,
     private readonly outbox: WorkflowOutbox,
+    private readonly routing: ProviderRouting,
   ) {}
 
   onModuleInit(): void {
@@ -812,6 +814,8 @@ export class WorkflowEngine implements OnModuleInit, OnModuleDestroy {
     subscriber: Pick<CampaignSubscriber, 'id' | 'email' | 'name' | 'fields'>,
     links: string[],
     context: Prisma.JsonValue = {},
+    /** Send through: the provider's headers for this message's bounce token. */
+    providerHeaders?: (token: string) => Array<[string, string]>,
   ): { message: OutgoingMessage; from: string; envid: string } {
     const domain = wf.sendingDomain.name;
     const token = this.mailer.bounceToken(messageId);
@@ -851,6 +855,7 @@ export class WorkflowEngine implements OnModuleInit, OnModuleDestroy {
           ['Feedback-ID', `${uuidToHex(wf.id).slice(0, 16)}:${uuidToHex(wf.organizationId).slice(0, 16)}:workflows:rexo`],
           ['X-Rexo-Message', token],
           ['Precedence', 'bulk'],
+          ...(providerHeaders ? providerHeaders(token) : []),
         ],
       },
     };
@@ -954,6 +959,13 @@ export class WorkflowEngine implements OnModuleInit, OnModuleDestroy {
     }
     if (!(await sendingAllowed(this.prisma, domain.id))) {
       await this.setWaiting(wf.id, SENDING_SUSPENDED);
+      return 0;
+    }
+    // Send through: nothing leaves from this server's own address while the provider route is not in place.
+    const route = queuedCount > 0 ? await this.routing.forDomain(domain) : null;
+    if (route && !route.ready) {
+      await this.setWaiting(wf.id, route.waiting);
+      wakeIn(60_000);
       return 0;
     }
     const window = windowOf(wf);
@@ -1080,7 +1092,7 @@ export class WorkflowEngine implements OnModuleInit, OnModuleDestroy {
         budget.set(provider, (budget.get(provider) ?? 0) - 1);
         await paceCount(this.redis.client, domain.id, provider, minute);
 
-        const built = this.build(full, row.id, cleanConfig('email', row.config) as EmailConfig, msg.id, subscriber, links.get(row.id) ?? [], run.context);
+        const built = this.build(full, row.id, cleanConfig('email', row.config) as EmailConfig, msg.id, subscriber, links.get(row.id) ?? [], run.context, route?.headers);
         try {
           conn ??= await this.mailer.open();
           const response = await conn.send({ from: built.from, to: msg.email, envid: built.envid }, this.mailer.render(built.message));

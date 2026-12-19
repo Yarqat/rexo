@@ -25,6 +25,8 @@ import { CampaignSettingsService } from './sending/settings.service';
 import { CampaignsSupport } from './support.service';
 // multi-ip: which address of the campaign's IP pool each message goes from.
 import { SendingIpsService } from '../network/sending-ips.service';
+// Send through: a sending domain that goes through an outside provider.
+import { ProviderRouting } from './providers/routing.service';
 
 export const SEND_QUEUE = 'rexo:campaigns:send';
 
@@ -97,6 +99,7 @@ export class CampaignEngine implements OnModuleInit, OnModuleDestroy {
     private readonly campaignEvents: CampaignEvents,
     private readonly resends: ResendService,
     private readonly sendingIps: SendingIpsService,
+    private readonly routing: ProviderRouting,
   ) {}
 
   onModuleInit(): void {
@@ -244,7 +247,14 @@ export class CampaignEngine implements OnModuleInit, OnModuleDestroy {
   }
 
   /** The message one recipient gets, and its envelope. */
-  build(campaign: FullCampaign, messageId: string, subscriber: CampaignSubscriber, links: string[]): { message: OutgoingMessage; from: string; envid: string } {
+  build(
+    campaign: FullCampaign,
+    messageId: string,
+    subscriber: CampaignSubscriber,
+    links: string[],
+    /** Send through: the provider's headers for this message's bounce token. */
+    providerHeaders?: (token: string) => Array<[string, string]>,
+  ): { message: OutgoingMessage; from: string; envid: string } {
     const domain = campaign.sendingDomain.name;
     const token = this.mailer.bounceToken(messageId);
     const unsubscribeUrl = this.support.unsubscribeUrl(subscriber.id, campaign.id);
@@ -289,6 +299,7 @@ export class CampaignEngine implements OnModuleInit, OnModuleDestroy {
           // Lets a complaint report that quotes the message be matched to it.
           ['X-Rexo-Message', token],
           ['Precedence', 'bulk'],
+          ...(providerHeaders ? providerHeaders(token) : []),
         ],
       },
     };
@@ -313,6 +324,13 @@ export class CampaignEngine implements OnModuleInit, OnModuleDestroy {
       if (!(await sendingAllowed(this.prisma, domain.id))) {
         await this.setWaiting(campaign.id, SENDING_SUSPENDED);
         next = 15 * 60_000;
+        return;
+      }
+      // Send through: never let mail meant for a provider leave from this server's own address.
+      const route = await this.routing.forDomain(domain);
+      if (route && !route.ready) {
+        await this.setWaiting(campaign.id, route.waiting);
+        next = 60_000;
         return;
       }
       // A subject-line test waits between its test group and the winner.
@@ -392,7 +410,8 @@ export class CampaignEngine implements OnModuleInit, OnModuleDestroy {
       const fallbackZone = isTimeZone(campaign.timeZone) ? campaign.timeZone : 'UTC';
 
       // multi-ip: null when the campaign has no IP pool (Postfix then follows the domain, organisation and server default).
-      const pickIp = await this.sendingIps.picker(campaign.ipPoolId);
+      // Send through: a provider wins over the pool (Postfix asks the relay map first), so no address is picked.
+      const pickIp = route ? null : await this.sendingIps.picker(campaign.ipPoolId);
 
       let paced: MailboxProvider | null = null;
       let sent = 0;
@@ -447,7 +466,7 @@ export class CampaignEngine implements OnModuleInit, OnModuleDestroy {
         budget.set(provider, (budget.get(provider) ?? 0) - 1);
         await this.redis.client.multi().incr(this.paceKey(domain.id, provider, minute)).expire(this.paceKey(domain.id, provider, minute), 120).exec();
 
-        const built = this.build({ ...prepared, ...this.abTests.contentOf(campaign, variants, msg.variant) }, msg.id, subscriber, links);
+        const built = this.build({ ...prepared, ...this.abTests.contentOf(campaign, variants, msg.variant) }, msg.id, subscriber, links, route?.headers);
         try {
           conn ??= await this.mailer.open();
           const response = await conn.send({ from: built.from, to: msg.email, envid: built.envid }, this.mailer.render(built.message));
