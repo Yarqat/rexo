@@ -685,6 +685,136 @@ test_config_file_flags_win() {
   assert_eq "$OPT_ANTIVIRUS" 0 "command line wins"
 }
 
+# ---------------------------------------------------------------------------
+# Newsletters and marketing email (REXO_CAMPAIGNS)
+# ---------------------------------------------------------------------------
+
+test_campaigns_flags_help_and_config() {
+  local out f="$WORK/campaigns.conf"
+  parse_args --hostname mail.example.org --campaigns
+  assert_eq "$OPT_CAMPAIGNS" 1
+  parse_args --no-campaigns
+  assert_eq "$OPT_CAMPAIGNS" 0
+  out="$(run_installer debian-12 "$WORK/h0" --help)" || fail "--help failed"
+  assert_contains "$out" "--campaigns"
+  assert_contains "$out" "--no-campaigns"
+  # Listed right after the antivirus options.
+  assert_contains "$(printf '%s\n' "$out" | grep -A1 -e '--no-antivirus')" "--campaigns"
+  assert_contains "$out" "campaigns = no"
+  # The config file, where the command line wins.
+  OPT_CAMPAIGNS=""
+  printf 'campaigns = yes\n' >"$f"
+  load_config_file "$f"
+  assert_eq "$OPT_CAMPAIGNS" 1
+  OPT_CAMPAIGNS=0
+  load_config_file "$f"
+  assert_eq "$OPT_CAMPAIGNS" 0 "command line wins"
+  printf 'campaigns = sometimes\n' >"$f"
+  OPT_CAMPAIGNS=""
+  out="$( (load_config_file "$f") 2>&1)" || true
+  assert_contains "$out" "campaigns must be yes or no"
+}
+
+# resolve_campaigns on its own, with a fake terminal. Args: install mode,
+# option, --yes (1 or 0), saved value ("none": no REXO_CAMPAIGNS line),
+# terminal answer ("none": no terminal). Prints the output; sets CAMPAIGNS_VALUE.
+campaigns_case() {
+  local mode="$1" option="$2" yes="$3" saved="$4" answer="$5"
+  INSTALL_MODE="$mode" OPT_CAMPAIGNS="$option" OPT_YES="$yes" CAMPAIGNS_VALUE=""
+  REXO_ENV_FILE="$WORK/campaigns.env"
+  if [[ "$saved" == "none" ]]; then : >"$REXO_ENV_FILE"; else printf 'REXO_CAMPAIGNS=%s\n' "$saved" >"$REXO_ENV_FILE"; fi
+  REXO_TTY="$WORK/campaigns-tty"
+  if [[ "$answer" == "none" ]]; then rm -f "$REXO_TTY"; else printf '%s\n' "$answer" >"$REXO_TTY"; fi
+  REXO_TTY_BLOCKED=0
+  resolve_campaigns >"$WORK/campaigns.out" 2>&1
+  cat "$WORK/campaigns.out"
+}
+
+test_campaigns_question_on_a_new_install() {
+  local out
+  campaigns_case fresh "" 0 none "" >/dev/null
+  out="$(cat "$WORK/campaigns.out")"
+  assert_contains "$out" "Will you send newsletters or marketing email from this server? [y/N]"
+  assert_eq "$CAMPAIGNS_VALUE" 0 "Enter means No"
+  assert_contains "$out" "Newsletters and marketing email: off"
+  campaigns_case fresh "" 0 none "y" >/dev/null
+  assert_eq "$CAMPAIGNS_VALUE" 1 "y means yes"
+  assert_contains "$(cat "$WORK/campaigns.out")" "Newsletters and marketing email: on"
+  campaigns_case fresh "" 0 none "no" >/dev/null
+  assert_eq "$CAMPAIGNS_VALUE" 0
+  # --yes and no terminal both mean No, without asking.
+  campaigns_case fresh "" 1 none "y" >/dev/null
+  assert_eq "$CAMPAIGNS_VALUE" 0 "--yes means No"
+  assert_not_contains "$(cat "$WORK/campaigns.out")" "Will you send"
+  campaigns_case fresh "" 0 none none >/dev/null
+  assert_eq "$CAMPAIGNS_VALUE" 0 "no terminal means No"
+  # The options answer it.
+  campaigns_case fresh 1 1 none none >/dev/null
+  assert_eq "$CAMPAIGNS_VALUE" 1 "--campaigns"
+  campaigns_case fresh 0 0 none "y" >/dev/null
+  assert_eq "$CAMPAIGNS_VALUE" 0 "--no-campaigns"
+  assert_not_contains "$(cat "$WORK/campaigns.out")" "Will you send"
+}
+
+test_campaigns_rerun_keeps_the_choice() {
+  campaigns_case rerun "" 0 0 "y" >/dev/null
+  assert_eq "$CAMPAIGNS_VALUE" 0 "a saved No is kept"
+  assert_not_contains "$(cat "$WORK/campaigns.out")" "Will you send" "never asked again"
+  campaigns_case rerun "" 1 1 none >/dev/null
+  assert_eq "$CAMPAIGNS_VALUE" 1 "a saved yes is kept"
+  # The admin panel's switch decides after installation: options change nothing.
+  campaigns_case rerun 1 1 0 none >/dev/null
+  assert_eq "$CAMPAIGNS_VALUE" 0
+  assert_contains "$(cat "$WORK/campaigns.out")" "--campaigns and --no-campaigns change nothing"
+  assert_contains "$(cat "$WORK/campaigns.out")" "Server settings"
+}
+
+test_campaigns_existing_install_defaults_on() {
+  # Installed before the question: no REXO_CAMPAIGNS in .env.
+  campaigns_case rerun "" 1 none none >/dev/null
+  assert_eq "$CAMPAIGNS_VALUE" 1 "kept on"
+  campaigns_case rerun 0 1 none none >/dev/null
+  assert_eq "$CAMPAIGNS_VALUE" 1 "--no-campaigns does not turn off what was in use"
+  # .env: the saved answer, written back as it is; never empty.
+  printf 'REXO_HOSTNAME=mail.example.org\n' >"$WORK/old.env"
+  assert_eq "$(render_env "$WORK/old.env" mail.example.org v1 "" 0 "" "" | grep '^REXO_CAMPAIGNS=')" "REXO_CAMPAIGNS=1"
+  printf 'REXO_CAMPAIGNS=0\n' >"$WORK/old.env"
+  assert_eq "$(render_env "$WORK/old.env" mail.example.org v1 "" 0 "" "" | grep '^REXO_CAMPAIGNS=')" "REXO_CAMPAIGNS=0"
+  assert_eq "$(render_env "$WORK/none" mail.example.org v1 "" 0 "" 0 | grep '^REXO_CAMPAIGNS=')" "REXO_CAMPAIGNS=0"
+}
+
+test_campaigns_full_install_and_rerun_of_an_older_server() {
+  local out home="$WORK/h-campaigns"
+  rm -rf "$home" "${WORK:?}/bin"
+  make_source_tarball "$WORK/campaigns.tar.gz" one
+  out="$(EXTRA_STUBS="$DOCKER_STUBS" STUB_TARBALL="$WORK/campaigns.tar.gz" \
+    run_installer ubuntu-24.04 "$home" --yes --campaigns --hostname mail.example.org --ref main)" || fail "install failed: $out"
+  assert_eq "$(env_get "$home/.env" REXO_CAMPAIGNS)" 1 "--campaigns"
+  assert_contains "$out" "Newsletters and marketing email turned on"
+  # A server installed before the question has no REXO_CAMPAIGNS: a re-run keeps marketing on.
+  grep -v '^REXO_CAMPAIGNS=' "$home/.env" >"$WORK/env-no-campaigns"
+  cat "$WORK/env-no-campaigns" >"$home/.env"
+  out="$(EXTRA_STUBS="$DOCKER_STUBS" STUB_TARBALL="$WORK/campaigns.tar.gz" \
+    run_installer ubuntu-24.04 "$home" --yes --no-campaigns --ref main)" || fail "re-run failed: $out"
+  assert_eq "$(env_get "$home/.env" REXO_CAMPAIGNS)" 1 "an existing install stays on"
+  assert_contains "$out" "change nothing"
+}
+
+test_cli_update_keeps_the_campaigns_choice() {
+  local out
+  setup_cli_release_home v1.1.0
+  make_release v1.3.0 newer
+  printf 'REXO_CAMPAIGNS=0\n' >>"$CLI_HOME/.env"
+  grep -v '^REXO_CAMPAIGNS=1' "$CLI_HOME/.env" >"$WORK/cli-env" && cat "$WORK/cli-env" >"$CLI_HOME/.env"
+  out="$(STUB_RELEASE_DIR="$TEST_RELEASES" STUB_RELEASE_LATEST=v1.3.0 run_cli update --yes)" || fail "update failed: $out"
+  assert_eq "$(env_get "$CLI_HOME/.env" REXO_CAMPAIGNS)" 0 "an update keeps No"
+  # Older servers: no REXO_CAMPAIGNS at all, written as on.
+  setup_cli_release_home v1.1.0
+  grep -v '^REXO_CAMPAIGNS=' "$CLI_HOME/.env" >"$WORK/cli-env" && cat "$WORK/cli-env" >"$CLI_HOME/.env"
+  out="$(STUB_RELEASE_DIR="$TEST_RELEASES" STUB_RELEASE_LATEST=v1.3.0 run_cli update --yes)" || fail "update failed: $out"
+  assert_eq "$(env_get "$CLI_HOME/.env" REXO_CAMPAIGNS)" 1 "an older server stays on"
+}
+
 test_config_file_is_not_executed() {
   local f="$WORK/evil.conf" out rc=0
   # shellcheck disable=SC2016
@@ -1787,6 +1917,7 @@ test_terminal_output_in_a_pty() {
     "Hostname|rexo-demo.rexo.email" \
     "(R/c/q)|c" \
     "Email:|admin@example.org" \
+    "Will you send newsletters or marketing email from this server?|" \
     "Continue anyway?|y" \
     "Go ahead?|" \
     "Send security alerts|" >"$answers"
@@ -1802,6 +1933,11 @@ test_terminal_output_in_a_pty() {
   assert_contains "$plain" "╭─ DNS for rexo-demo.rexo.email"
   assert_contains "$plain" "╭─ The plan"
   assert_contains "$plain" "Thank you for installing Rexo.email."
+  # Newsletters and marketing email: asked once, No when Enter is pressed.
+  assert_contains "$plain" "? Will you send newsletters or marketing email from this server? [y/N]"
+  assert_contains "$plain" "✓ Newsletters and marketing email: off"
+  assert_contains "$plain" "Newsletters and marketing email left off"
+  assert_eq "$(env_get "$WORK/h-pty/.env" REXO_CAMPAIGNS)" 0 "Enter means No"
   # The end: the banner, then the setup link as the very last lines, with
   # the DNS note above it (the name points elsewhere in this run).
   assert_eq "$(printf '%s\n' "$plain" | sed '/^[[:space:]]*$/d' | tail -n 4 | sed 's/token=[0-9a-f]*/token=T/')" \
@@ -1835,6 +1971,7 @@ preview_pty() {
     "Hostname|rexo-demo.rexo.email" \
     "(R/c/q)|r" \
     "Email:|admin@example.org" \
+    "Will you send newsletters or marketing email from this server?|" \
     "Go ahead?|" \
     "Send security alerts|" >"$answers"
   PTY_CWD="$dir" PTY_ENV="LANG=en_US.UTF-8 STUB_A_SEQ=37.27.246.168;203.0.113.25 STUB_PTR=rexo-demo.rexo.email. STUB_TARBALL=$WORK/preview.tar.gz REXO_HOME=opt/rexo REXO_BIN_PATH=usr/local/bin/rexo REXO_LOG_FILE=var/log/rexo-install.log REXO_SYSTEMD_UNIT_DIR=etc/systemd/system ${PREVIEW_ENV:-}" \
@@ -2009,6 +2146,8 @@ test_full_install_then_rerun() {
   assert_eq "$(env_get "$home/.env" REXO_HOSTNAME)" mail.example.org
   assert_eq "$(env_get "$home/.env" ACME_EMAIL)" admin@example.org
   assert_eq "$(env_get "$home/.env" REXO_ANTIVIRUS)" 0
+  assert_eq "$(env_get "$home/.env" REXO_CAMPAIGNS)" 0 "--yes leaves marketing off"
+  assert_contains "$out" "Newsletters and marketing email: off"
   assert_contains "$(cat "$home/src/deployment/compose.yaml")" "# one"
   [[ -x "$WORK/bin/rexo" ]] || fail "the rexo command was not installed"
   [[ -d "$home/backups" ]] || fail "backups folder missing"
@@ -2032,6 +2171,8 @@ test_full_install_then_rerun() {
   assert_eq "$(env_get "$home/.env" REXO_HOSTNAME)" mail.example.org "hostname remembered"
   assert_eq "$(env_get "$home/.env" ACME_EMAIL)" admin@example.org "email remembered"
   assert_eq "$(env_get "$home/.env" REXO_ANTIVIRUS)" 1 "antivirus turned on"
+  assert_eq "$(env_get "$home/.env" REXO_CAMPAIGNS)" 0 "the marketing answer kept by a re-run"
+  assert_not_contains "$out" "Will you send newsletters" "not asked again"
   assert_contains "$(cat "$home/src/deployment/compose.yaml")" "# two"
   assert_contains "$(cat "$home/src.previous/deployment/compose.yaml")" "# one"
   assert_contains "$(cat "$STUB_LOG")" "--profile antivirus up -d --build"

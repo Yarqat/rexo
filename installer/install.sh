@@ -91,7 +91,7 @@ REXO_API_GID=10001
 REXO_NEWS_URL="${REXO_NEWS_URL:-https://rexo.email/api/installs}"
 REXO_NEWS_CONTACT="fahad@yarqat.com"
 
-ENV_KEYS="REXO_HOSTNAME REXO_VERSION REXO_COMMIT ACME_EMAIL POSTGRES_PASSWORD REXO_DB_APP_PASSWORD REXO_DB_MAIL_PASSWORD REDIS_PASSWORD REXO_SECRET_KEY REXO_BOOTSTRAP_TOKEN REXO_QUEUE_AGENT_TOKEN RSPAMD_CONTROLLER_PASSWORD REXO_WEBMAIL_SECRET_KEY REDIS_WEBMAIL_PASSWORD REXO_ANTIVIRUS REXO_INTERNAL_TOKEN REXO_SRS_SECRET REXO_MIGRATION_AGENT_TOKEN REXO_BACKUP_AGENT_TOKEN"
+ENV_KEYS="REXO_HOSTNAME REXO_VERSION REXO_COMMIT ACME_EMAIL POSTGRES_PASSWORD REXO_DB_APP_PASSWORD REXO_DB_MAIL_PASSWORD REDIS_PASSWORD REXO_SECRET_KEY REXO_BOOTSTRAP_TOKEN REXO_QUEUE_AGENT_TOKEN RSPAMD_CONTROLLER_PASSWORD REXO_WEBMAIL_SECRET_KEY REDIS_WEBMAIL_PASSWORD REXO_ANTIVIRUS REXO_INTERNAL_TOKEN REXO_SRS_SECRET REXO_MIGRATION_AGENT_TOKEN REXO_BACKUP_AGENT_TOKEN REXO_CAMPAIGNS"
 ENV_SECRET_KEYS="POSTGRES_PASSWORD REXO_DB_APP_PASSWORD REXO_DB_MAIL_PASSWORD REDIS_PASSWORD REXO_SECRET_KEY REXO_BOOTSTRAP_TOKEN REXO_QUEUE_AGENT_TOKEN RSPAMD_CONTROLLER_PASSWORD REXO_WEBMAIL_SECRET_KEY REDIS_WEBMAIL_PASSWORD REXO_INTERNAL_TOKEN REXO_SRS_SECRET REXO_MIGRATION_AGENT_TOKEN REXO_BACKUP_AGENT_TOKEN"
 # Settings that are never generated, only kept when an administrator set
 # them. mail-ops: REXO_RESOLVER_NET moves the DNS resolver's private network.
@@ -115,6 +115,7 @@ OPT_EMAIL=""
 OPT_EMAIL_SET=0
 OPT_REF=""
 OPT_ANTIVIRUS=""
+OPT_CAMPAIGNS=""
 OPT_CONFIG=""
 OPT_SCHEDULED_BACKUPS=""
 OPT_NEWS_EMAIL=""
@@ -161,6 +162,9 @@ READY_PORT25="unknown"
 HOSTNAME_FQDN=""
 ACME_EMAIL_VALUE=""
 ANTIVIRUS_VALUE="0"
+# Newsletters and marketing email (REXO_CAMPAIGNS): 1 or 0. Only the first
+# value of the admin panel's switch; see resolve_settings.
+CAMPAIGNS_VALUE=""
 SOURCE_REF=""
 SOURCE_MODE="remote"
 SOURCE_LOCAL_DIR=""
@@ -1254,6 +1258,11 @@ Options:
                       against its signature; anything else is installed unverified
   --antivirus         Turn on virus scanning (ClamAV). Needs 4 GB of memory
   --no-antivirus      Turn virus scanning off
+  --campaigns         Turn on newsletters and marketing email (lists, campaigns,
+                      workflows) without asking. Off unless you say yes
+  --no-campaigns      Leave newsletters and marketing email off without asking.
+                      Either way, the owner can change it later in the admin
+                      panel, under Server settings
   --no-scheduled-backups
                       Do not make a daily backup (on by default: 03:30, the
                       newest 7 are kept). Later: rexo backup --schedule on|off
@@ -1274,6 +1283,7 @@ Config file (one setting per line, # starts a comment):
   hostname = mail.example.org
   email = admin@example.org
   antivirus = no
+  campaigns = no
   scheduled_backups = yes
   news_email = admin@example.org
   yes = true
@@ -1319,6 +1329,8 @@ parse_args() {
       --yes | -y) OPT_YES=1 ;;
       --antivirus) OPT_ANTIVIRUS=1 ;;
       --no-antivirus) OPT_ANTIVIRUS=0 ;;
+      --campaigns) OPT_CAMPAIGNS=1 ;;
+      --no-campaigns) OPT_CAMPAIGNS=0 ;;
       --scheduled-backups) OPT_SCHEDULED_BACKUPS=1 ;;
       --no-scheduled-backups) OPT_SCHEDULED_BACKUPS=0 ;;
       --swap) OPT_SWAP=1 ;;
@@ -1403,6 +1415,10 @@ load_config_file() {
       antivirus | rexo_antivirus)
         b="$(parse_bool "$value")" || usage_error "$file line $n: antivirus must be yes or no."
         if [[ -z "$OPT_ANTIVIRUS" ]]; then OPT_ANTIVIRUS="$b"; fi
+        ;;
+      campaigns | rexo_campaigns)
+        b="$(parse_bool "$value")" || usage_error "$file line $n: campaigns must be yes or no."
+        if [[ -z "$OPT_CAMPAIGNS" ]]; then OPT_CAMPAIGNS="$b"; fi
         ;;
       scheduled_backups | backups)
         b="$(parse_bool "$value")" || usage_error "$file line $n: scheduled_backups must be yes or no."
@@ -1707,9 +1723,10 @@ secret_bytes_for() {
 
 # Prints the full .env text. Secrets already in the existing file are kept
 # exactly; only missing ones are generated. Args: existing file, hostname,
-# version, ACME email, antivirus flag, commit (empty when not known).
+# version, ACME email, antivirus flag, commit (empty when not known),
+# campaigns flag (empty: what the existing file has, otherwise 1).
 render_env() {
-  local existing="$1" hostname="$2" version="$3" email="$4" antivirus="$5" commit="${6:-}"
+  local existing="$1" hostname="$2" version="$3" email="$4" antivirus="$5" commit="${6:-}" campaigns="${7:-}"
   local key value
   printf '# Rexo.email settings. Written by the installer; keep this file private.\n'
   printf '# The passwords and keys below are never regenerated. Back this file up.\n'
@@ -1720,6 +1737,11 @@ render_env() {
       REXO_COMMIT) value="$commit" ;;
       ACME_EMAIL) value="$email" ;;
       REXO_ANTIVIRUS) value="$antivirus" ;;
+      # Never empty: an install that has no answer saved keeps marketing on.
+      REXO_CAMPAIGNS)
+        value="${campaigns:-$(env_get "$existing" REXO_CAMPAIGNS)}"
+        if [[ "$value" != "0" ]]; then value="1"; fi
+        ;;
       *)
         value="$(env_get "$existing" "$key")"
         if [[ -z "$value" ]]; then
@@ -1774,7 +1796,7 @@ write_env_file() {
     fi
     return 0
   fi
-  content="$(render_env "$REXO_ENV_FILE" "$HOSTNAME_FQDN" "$SOURCE_VERSION" "$ACME_EMAIL_VALUE" "$ANTIVIRUS_VALUE" "$SOURCE_COMMIT")" ||
+  content="$(render_env "$REXO_ENV_FILE" "$HOSTNAME_FQDN" "$SOURCE_VERSION" "$ACME_EMAIL_VALUE" "$ANTIVIRUS_VALUE" "$SOURCE_COMMIT" "$CAMPAIGNS_VALUE")" ||
     die "Could not generate secrets: no source of secure random numbers was found (/dev/urandom or openssl)."
   printf '%s\n' "$content" | write_file "$REXO_ENV_FILE" 600
   load_redact_values "$REXO_ENV_FILE"
@@ -5276,6 +5298,8 @@ resolve_settings() {
     ANTIVIRUS_VALUE="0"
   fi
 
+  resolve_campaigns
+
   # Daily backups: option, then what this server had (a re-run must not turn
   # back on what `rexo backup --schedule off` turned off), otherwise on.
   existing_sched="$(env_get "$REXO_STATE_FILE" scheduled_backups)"
@@ -5302,6 +5326,45 @@ resolve_settings() {
     SOURCE_LOCAL_DIR=""
     SOURCE_MODE="release"
     SOURCE_REF=""
+  fi
+}
+
+# Newsletters and marketing email (the campaigns part of Rexo). The answer is
+# saved in .env as REXO_CAMPAIGNS and only gives the admin panel's switch
+# its first value: once Rexo has started, the owner's switch (Server
+# settings) is what counts, and neither a re-run nor `rexo update` changes it.
+#   re-run: the saved answer, or 1 for a server installed before the question
+#           (it keeps what it had); never asked again; an option is not applied.
+#   new:    the option, then No with --yes or without a terminal, else asked.
+resolve_campaigns() {
+  local existing
+  existing="$(env_get "$REXO_ENV_FILE" REXO_CAMPAIGNS)"
+  if [[ "$INSTALL_MODE" == "rerun" ]]; then
+    if [[ "$existing" == "0" ]]; then CAMPAIGNS_VALUE="0"; else CAMPAIGNS_VALUE="1"; fi
+    if [[ -n "$OPT_CAMPAIGNS" ]]; then
+      info "Rexo is already installed here, so --campaigns and --no-campaigns change nothing. Newsletters and marketing email are turned on or off in the admin panel, under Server settings."
+    fi
+    return 0
+  fi
+  if [[ -n "$OPT_CAMPAIGNS" ]]; then
+    CAMPAIGNS_VALUE="$OPT_CAMPAIGNS"
+  elif [[ "$OPT_YES" == "1" ]] || ! tty_available; then
+    CAMPAIGNS_VALUE="0"
+  else
+    say ""
+    say "  Rexo can also send newsletters and marketing email: lists, campaigns and"
+    say "  automated workflows, from sending subdomains of your own. Everyday mail"
+    say "  does not need it. The owner can change this later in the admin panel."
+    if confirm "Will you send newsletters or marketing email from this server?" n; then
+      CAMPAIGNS_VALUE="1"
+    else
+      CAMPAIGNS_VALUE="0"
+    fi
+  fi
+  if [[ "$CAMPAIGNS_VALUE" == "1" ]]; then
+    ok "Newsletters and marketing email: on"
+  else
+    ok "Newsletters and marketing email: off"
   fi
 }
 
@@ -5359,6 +5422,14 @@ print_plan() {
     l+=("  $b Rexo's containers, built on this server (the first build takes a while): PostgreSQL, Redis, API, admin panel, webmail, Postfix, Dovecot, Rspamd, Caddy, Radicale, backups")
   fi
   l+=("  $b The rexo command at $REXO_BIN_PATH")
+  # On a re-run the admin panel's switch decides, so there is nothing to plan.
+  if [[ "$INSTALL_MODE" != "rerun" ]]; then
+    if [[ "$CAMPAIGNS_VALUE" == "1" ]]; then
+      l+=("  $b Newsletters and marketing email turned on (the owner can turn them off in the admin panel, Server settings)")
+    else
+      l+=("  $b Newsletters and marketing email left off (the owner can turn them on in the admin panel, Server settings)")
+    fi
+  fi
   if [[ "$SCHEDULED_BACKUPS_VALUE" == "1" ]]; then
     case "$(backup_schedule_kind)" in
       systemd) l+=("  $b A daily backup around $REXO_BACKUP_TIME (systemd timer), keeping the newest $BACKUP_KEEP_VALUE") ;;

@@ -239,6 +239,11 @@ load_settings_from_env() {
   ACME_EMAIL_VALUE="$(env_get "$REXO_ENV_FILE" ACME_EMAIL)"
   ANTIVIRUS_VALUE="$(env_get "$REXO_ENV_FILE" REXO_ANTIVIRUS)"
   ANTIVIRUS_VALUE="${ANTIVIRUS_VALUE:-0}"
+  # The saved answer about newsletters and marketing email; a server installed
+  # before the question keeps marketing on. Only ever written back as it is:
+  # the admin panel's switch is what counts, and an update never changes it.
+  CAMPAIGNS_VALUE="$(env_get "$REXO_ENV_FILE" REXO_CAMPAIGNS)"
+  if [[ "$CAMPAIGNS_VALUE" != "0" ]]; then CAMPAIGNS_VALUE="1"; fi
   # Older servers keep only a commit id or a release tag in REXO_VERSION.
   normalize_version "$(env_get "$REXO_ENV_FILE" REXO_VERSION)" "$(env_get "$REXO_ENV_FILE" REXO_COMMIT)"
   SOURCE_VERSION="$NORM_VERSION"
