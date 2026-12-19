@@ -206,9 +206,12 @@ const PAGE_KEYWORDS: Record<string, string[]> = {
   "campaign-people": ["campaign access", "agency"],
 };
 
-/** Every page the menu shows these roles, exactly as the menu filters them. */
-export function pageItems(roles: RoleGrant[]): PaletteItem[] {
-  return visibleNav(roles).flatMap((section) =>
+/**
+ * Every page the menu shows these roles, exactly as the menu filters them.
+ * While marketing is off (`campaignsOn` false) no campaign page is offered.
+ */
+export function pageItems(roles: RoleGrant[], campaignsOn = true): PaletteItem[] {
+  return visibleNav(roles, { campaignsOn }).flatMap((section) =>
     section.items.map<PaletteItem>((item) => ({
       key: `page:${item.id}`,
       kind: "page",

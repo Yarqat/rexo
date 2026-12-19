@@ -222,6 +222,7 @@ describe("permissions", () => {
       "updates",
       // multi-ip
       "ip-addresses",
+      "server-settings",
       "admins",
       "tokens",
       "audit",

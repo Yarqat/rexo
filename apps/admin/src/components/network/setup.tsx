@@ -288,6 +288,7 @@ export function AssignmentsCard({
   campaigns,
   serverRelay,
   onChanged,
+  campaignsOn = true,
 }: {
   ips: ServerIp[];
   pools: IpPool[];
@@ -296,6 +297,8 @@ export function AssignmentsCard({
   campaigns: CampaignPoolRow[];
   serverRelay: string | null;
   onChanged: () => void;
+  /** False while marketing is off for the server: the campaigns part is left out. */
+  campaignsOn?: boolean;
 }) {
   const toast = useToast();
   const [error, setError] = useState<ApiError | undefined>();
@@ -370,26 +373,28 @@ export function AssignmentsCard({
           ))}
         />
       </div>
-      <div className={cx("border-t border-line", campaigns.length === 0 && "pb-2")}>
-        <AssignTable
-          title="Campaigns"
-          rows={campaigns.length}
-          render={campaigns.map((row) => (
-            <li key={row.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-5 py-3">
-              <p className="min-w-0 text-sm">
-                <span className="font-semibold">{row.name}</span> <span className="text-muted">{orgName.get(row.organizationId) ?? ""}, {row.status}</span>
-              </p>
-              <AssignSelect
-                label={`IP pool for ${row.name}`}
-                value={row.poolId}
-                options={pools.map((p) => ({ value: p.id, label: p.name }))}
-                followLabel="No pool"
-                onSave={(v) => save(() => api.network.assignCampaign(row.id, v))()}
-              />
-            </li>
-          ))}
-        />
-      </div>
+      {campaignsOn ? (
+        <div className={cx("border-t border-line", campaigns.length === 0 && "pb-2")}>
+          <AssignTable
+            title="Campaigns"
+            rows={campaigns.length}
+            render={campaigns.map((row) => (
+              <li key={row.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-5 py-3">
+                <p className="min-w-0 text-sm">
+                  <span className="font-semibold">{row.name}</span> <span className="text-muted">{orgName.get(row.organizationId) ?? ""}, {row.status}</span>
+                </p>
+                <AssignSelect
+                  label={`IP pool for ${row.name}`}
+                  value={row.poolId}
+                  options={pools.map((p) => ({ value: p.id, label: p.name }))}
+                  followLabel="No pool"
+                  onSave={(v) => save(() => api.network.assignCampaign(row.id, v))()}
+                />
+              </li>
+            ))}
+          />
+        </div>
+      ) : null}
     </Card>
   );
 }

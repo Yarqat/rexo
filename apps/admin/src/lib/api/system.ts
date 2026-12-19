@@ -149,6 +149,18 @@ export interface SetupChecklist {
   testEmail: SetupTestEmail;
 }
 
+/* Marketing on or off (Server settings). Shapes match apps/api/src/campaigns-switch/campaigns-switch.dto.ts. */
+
+export interface CampaignsSetting {
+  enabled: boolean;
+  /** Where the value came from. owner: changed in the admin panel. */
+  source: "existing-server" | "existing-data" | "installer" | "default" | "owner";
+  changedAt: string | null;
+  changedBy: string | null;
+  /** What is stored. Turning marketing off deletes none of it. */
+  kept: { lists: number; subscribers: number; campaigns: number; workflows: number; sendingDomains: number };
+}
+
 export function createSystemApi(http: Http) {
   return {
     /** Owner and organisation administrators. */
@@ -173,6 +185,10 @@ export function createSystemApi(http: Http) {
     setSetupHidden: (hidden: boolean) => http.put<SetupChecklist>("/system/setup-checklist/hidden", { body: { hidden } }),
     /** Owner only. Notes that a test message was sent from webmail; 5 times an hour. */
     recordTestEmail: () => http.post<SetupChecklist>("/system/setup-checklist/test-email"),
+    /** Owner only. Whether marketing is on, and what is kept. */
+    campaigns: () => http.get<CampaignsSetting>("/system/campaigns"),
+    /** Owner only. Turns marketing on or off; off deletes nothing. */
+    saveCampaigns: (enabled: boolean) => http.put<CampaignsSetting>("/system/campaigns", { body: { enabled } }),
   };
 }
 

@@ -43,6 +43,8 @@ import {
   Sparkles,
   // multi-ip
   Network,
+  // server settings (marketing on or off)
+  SlidersHorizontal,
   type LucideIcon,
 } from "lucide-react";
 import type { RoleGrant } from "./api/types";
@@ -102,6 +104,8 @@ export const NAV: NavSection[] = [
       { id: "updates", href: "/updates", label: "Updates", icon: CircleArrowUp, requires: "services" },
       // multi-ip: the server's public addresses, owner only.
       { id: "ip-addresses", href: "/ip-addresses", label: "IP addresses", icon: Network, requires: "services" },
+      // Server-wide choices, owner only: whether marketing is on.
+      { id: "server-settings", href: "/settings", label: "Server settings", icon: SlidersHorizontal, requires: "services" },
     ],
   },
   {
@@ -140,10 +144,17 @@ export const NAV: NavSection[] = [
 /** All an account with campaign access only is shown: campaigns, and its own account. */
 const CAMPAIGN_ONLY_SECTIONS = new Set(["campaigns", "account"]);
 
+export interface NavOptions {
+  /** Whether marketing is on for the server (GET /auth/me). Off removes the Campaigns section. Default on. */
+  campaignsOn?: boolean;
+  nav?: NavSection[];
+}
+
 /** The menu for these roles, with empty sections removed. */
-export function visibleNav(roles: RoleGrant[], nav: NavSection[] = NAV): NavSection[] {
+export function visibleNav(roles: RoleGrant[], { campaignsOn = true, nav = NAV }: NavOptions = {}): NavSection[] {
   const campaignOnly = isCampaignOnly(roles);
   return nav
+    .filter((section) => campaignsOn || section.id !== "campaigns")
     .filter((section) => !campaignOnly || CAMPAIGN_ONLY_SECTIONS.has(section.id))
     .map((section) => ({
       ...section,

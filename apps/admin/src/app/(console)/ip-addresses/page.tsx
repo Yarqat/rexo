@@ -14,6 +14,7 @@ import type { ApiError } from "@/lib/api/client";
 import type { NetworkApply } from "@/lib/api/network";
 import { DOCS_URL } from "@/lib/help";
 import { useQuery } from "@/lib/hooks";
+import { marketingOn } from "@/lib/marketing";
 import { applyInProgress, applyPollDelay } from "@/lib/network";
 import { can } from "@/lib/permissions";
 
@@ -21,6 +22,7 @@ export default function IpAddressesPage() {
   const me = useMe();
   const toast = useToast();
   const allowed = can(me.roles, "services");
+  const campaignsOn = marketingOn(me);
   const overview = useQuery(allowed ? "network" : null, () => api.network.overview());
   const [live, setLive] = useState<NetworkApply | null>(null);
   const [busy, setBusy] = useState<"apply" | "detect" | null>(null);
@@ -119,8 +121,10 @@ export default function IpAddressesPage() {
                 campaigns={data.campaigns}
                 serverRelay={data.serverRelay}
                 onChanged={overview.reload}
+                campaignsOn={campaignsOn}
               />
-              <PoolsCard pools={data.pools} ips={data.ips} onChanged={overview.reload} />
+              {/* IP pools exist for campaigns: hidden while marketing is off (the API refuses them too). */}
+              {campaignsOn ? <PoolsCard pools={data.pools} ips={data.ips} onChanged={overview.reload} /> : null}
               {error && busy === null && !apply ? <WarnError error={error} /> : null}
             </div>
           )}

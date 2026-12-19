@@ -28,6 +28,7 @@ import {
   type PaletteItem,
   type Tone,
 } from "@/lib/palette/items";
+import { marketingOn, withoutMarketing } from "@/lib/marketing";
 import { paletteKey } from "@/lib/palette/keys";
 import { highlightParts, type Ranges } from "@/lib/palette/match";
 import { loadRecent, pushRecent, saveRecent, type StoredRecent } from "@/lib/palette/recent";
@@ -115,9 +116,10 @@ export default function Palette({ open, onClose, mac }: { open: boolean; onClose
 
   const roles = me.roles;
   const dark = currentTheme() === "dark";
-  const pages = useMemo(() => pageItems(roles), [roles]);
+  const campaignsOn = marketingOn(me);
+  const pages = useMemo(() => pageItems(roles, campaignsOn), [roles, campaignsOn]);
   const actions = useMemo(() => actionItems(roles, dark), [roles, dark]);
-  const recent = useMemo(() => resolveRecent(stored, [...pages, ...actions]), [stored, pages, actions]);
+  const recent = useMemo(() => withoutMarketing(resolveRecent(stored, [...pages, ...actions]), campaignsOn), [stored, pages, actions, campaignsOn]);
   const showOrganization = organizations.length > 1;
 
   const q = normalize(query);

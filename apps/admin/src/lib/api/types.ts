@@ -91,6 +91,11 @@ export interface Me {
   roles: RoleGrant[];
   /** From GET /auth/me only: the organisations the roles refer to, by name. */
   organizations?: { id: string; name: string }[];
+  /**
+   * From GET /auth/me only: whether marketing (lists, campaigns, workflows,
+   * sending domains) is turned on for this server. Off hides Campaigns.
+   */
+  campaignsEnabled?: boolean;
 }
 
 export interface Paged<T> {

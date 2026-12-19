@@ -8,6 +8,7 @@ import { api } from "@/lib/api";
 import type { ApiError } from "@/lib/api/client";
 import type { Me, Organization } from "@/lib/api/types";
 import { useAction, useQuery, useStored } from "@/lib/hooks";
+import { marketingOn } from "@/lib/marketing";
 import { isActivePath, visibleNav, type NavSection } from "@/lib/nav";
 import { ROLE_LABEL, highestRole, isCampaignOnly, isOwner } from "@/lib/permissions";
 import { sidebarVersion } from "@/lib/updates";
@@ -265,7 +266,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const [collapsedText, setCollapsed] = useStored("rexo-admin-sidebar", "");
   const collapsed = collapsedText === "collapsed";
   const [menuOpen, setMenuOpen] = useState(false);
-  const sections = useMemo(() => visibleNav(me.roles), [me.roles]);
+  const campaignsOn = marketingOn(me);
+  const sections = useMemo(() => visibleNav(me.roles, { campaignsOn }), [me.roles, campaignsOn]);
   const role = highestRole(me.roles);
 
   const leave = useAction(async () => {

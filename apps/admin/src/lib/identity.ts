@@ -38,6 +38,8 @@ export function ssoErrorMessage(code: string | null | undefined): string | null 
       return "Your identity provider has not confirmed your email address, so it cannot be used to sign in here.";
     case "sso_expired":
       return "The sign-in took too long or was started in another browser. Start again.";
+    case "campaigns_off":
+      return "Marketing is turned off on this server, so campaign access cannot sign in. Ask the server owner to turn it back on.";
     default:
       return "Single sign-on did not work. Try again, or ask the server owner to check the settings.";
   }

@@ -254,7 +254,9 @@ describe("admin panel client against the real API", () => {
       expect(owner.cookies.has("rexo_session")).toBe(true);
       expect(owner.cookies.has("rexo_csrf")).toBe(true);
       const me = await owner.api.auth.me();
-      expectShape(me, ["admin", "roles", "organizations"]);
+      expectShape(me, ["admin", "roles", "organizations", "campaignsEnabled"]);
+      // No REXO_CAMPAIGNS here (a server installed before the question): marketing stays on.
+      expect(me.campaignsEnabled).toBe(true);
       expectShape(me.admin, ADMIN_PROFILE);
       expect(me.admin.id).toBe(result.admin.id);
       expect(me.admin.createdAt).toMatch(ISO);
